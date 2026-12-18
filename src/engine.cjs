@@ -217,14 +217,23 @@ async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer
   }
 }
 
-function createEnvFailureReport({ flow, adapter, mode, durationMs, check, message }) {
+function normalizeEnvChecks(list) {
+  const raw = Array.isArray(list) ? list : []
+  return raw.map((item) => ({
+    check: item && item.check !== undefined ? String(item.check) : '',
+    ok: !!(item && item.ok),
+    hint: item && item.hint !== undefined ? String(item.hint) : '',
+  }))
+}
+
+function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks }) {
   return buildReport({
     flow,
     target: flow.target || adapter.name,
     pass: false,
     env: true,
     mode,
-    envChecks: [{ check, ok: false, hint: message }],
+    envChecks: normalizeEnvChecks(envChecks),
     failedStep: null,
     steps: [],
     network: { total: 0, requests: [] },
@@ -262,11 +271,27 @@ async function executeRun(flow, shared) {
   const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length
   writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
-  const finishEnvFailure = (check, message, durationMs = Date.now() - runStart) => {
-    const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, check, message })
-    writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, error: message })
+  const finishEnvFailure = (envChecks, message, durationMs = Date.now() - runStart) => {
+    const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks })
+    writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
     writer.close()
     return { report: runReport, exitCode: exitCodeForReport(runReport) }
+  }
+
+  // 启动前预检（P2a）：适配器 preflight 返回机器可读清单 { check, ok, hint }[]；
+  // 任一失败 → env:true + envChecks 清单 + exit 2，不启动浏览器 / Electron。
+  try {
+    const preflightResult = typeof adapter.preflight === 'function' ? await adapter.preflight() : []
+    if (!Array.isArray(preflightResult)) throw new Error('preflight 必须返回 { check, ok, hint }[] 数组')
+    const checks = normalizeEnvChecks(preflightResult)
+    const failedChecks = checks.filter((item) => !item.ok)
+    if (failedChecks.length) {
+      const message = 'preflight 未通过: ' + failedChecks.map((item) => item.check).join('; ')
+      return finishEnvFailure(checks, message)
+    }
+  } catch (err) {
+    const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'preflight 失败'
+    return finishEnvFailure([{ check: 'adapter.preflight (' + adapter.name + ')', ok: false, hint: message }], message)
   }
 
   let handle
@@ -276,7 +301,7 @@ async function executeRun(flow, shared) {
     if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
   } catch (err) {
     const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '适配器启动失败'
-    return finishEnvFailure('adapter.launch (' + adapter.name + ')', message)
+    return finishEnvFailure([{ check: 'adapter.launch (' + adapter.name + ')', ok: false, hint: message }], message)
   }
 
   let handleClosed = false
@@ -298,7 +323,7 @@ async function executeRun(flow, shared) {
   } catch (err) {
     await closeHandle()
     const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '执行器初始化失败'
-    return finishEnvFailure('executor.init (' + adapter.name + ')', message)
+    return finishEnvFailure([{ check: 'executor.init (' + adapter.name + ')', ok: false, hint: message }], message)
   }
 
   if (flow.locale !== undefined && typeof adapter.castLocale === 'function') {
@@ -308,7 +333,10 @@ async function executeRun(flow, shared) {
       try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
       await closeHandle()
       const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'castLocale 失败'
-      return finishEnvFailure('adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', message)
+      return finishEnvFailure(
+        [{ check: 'adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', ok: false, hint: message }],
+        message,
+      )
     }
   }
 

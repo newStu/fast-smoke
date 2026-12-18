@@ -81,9 +81,14 @@ function makeHarness() {
 }
 
 function makeAdapter(options = {}) {
-  const state = { closeCount: 0, launchCalls: [], castLocaleCalls: [] }
+  const state = { closeCount: 0, launchCalls: [], castLocaleCalls: [], preflightCalls: 0 }
   const spec = {
     name: options.name || 'fake',
+    async preflight() {
+      state.preflightCalls += 1
+      if (options.preflightImpl) return options.preflightImpl()
+      return options.preflight || []
+    },
     async launch(opts) {
       state.launchCalls.push(opts)
       if (options.launchImpl) return options.launchImpl(opts, state)
@@ -624,4 +629,84 @@ test('--repeat 与 --keep：只有最后一遍保留进程，前几遍照常 clo
   assert.equal(result.report.pass, true)
   assert.deepEqual(state.launchCalls.map((call) => call.keep), [false, true])
   assert.equal(state.closeCount, 1)
+})
+
+test('preflight：启动前调用，全部通过才 launch；失败清单进报告 envChecks / env:true / exit 2', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter({
+    preflight: [
+      { check: 'service 在线', ok: true, hint: '' },
+      { check: 'console 已部署', ok: false, hint: 'cd tools/agent-console && npm run build && npm run deploy' },
+    ],
+  })
+  const harness = makeHarness()
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), { adapter, harness, options: { tmp } })
+  assert.equal(result.exitCode, 2)
+  assert.equal(result.report.env, true)
+  assert.equal(result.report.pass, false)
+  assert.equal(result.report.failedStep, null)
+  assert.deepEqual(result.report.steps, [])
+  assert.equal(state.preflightCalls, 1)
+  assert.equal(state.launchCalls.length, 0)
+  assert.equal(harness.calls.length, 0)
+  assert.equal(result.report.envChecks.length, 2)
+  assert.deepEqual(result.report.envChecks[0], { check: 'service 在线', ok: true, hint: '' })
+  assert.deepEqual(result.report.envChecks[1], {
+    check: 'console 已部署',
+    ok: false,
+    hint: 'cd tools/agent-console && npm run build && npm run deploy',
+  })
+  const events = readEvents(result.livePath)
+  assert.equal(events.some((e) => e.type === 'step-start'), false)
+  const done = events.find((e) => e.type === 'done')
+  assert.equal(done.env, true)
+  assert.equal(done.pass, false)
+  assert.match(done.error, /console 已部署/)
+})
+
+test('preflight 全过 → 继续 launch，envChecks 为空', async (t) => {
+  const tmp = makeTempDir(t)
+  const order = []
+  const spec = {
+    name: 'fake',
+    async preflight() { order.push('preflight'); return [{ check: 'ok', ok: true, hint: '' }] },
+    async launch() { order.push('launch'); return { page: { fake: true }, close: async () => { order.push('close') } } },
+  }
+  const adapter = defineAdapter(spec)
+  const harness = makeHarness()
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), { adapter, harness, options: { tmp } })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.report.pass, true)
+  assert.deepEqual(result.report.envChecks, [])
+  assert.deepEqual(order, ['preflight', 'launch', 'close'])
+})
+
+test('preflight 抛错 → env:true + 单条失败项，不 launch', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter({
+    preflightImpl: async () => { throw new Error('discovery 读不了') },
+  })
+  const harness = makeHarness()
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), { adapter, harness, options: { tmp } })
+  assert.equal(result.exitCode, 2)
+  assert.equal(result.report.env, true)
+  assert.equal(result.report.envChecks.length, 1)
+  assert.equal(result.report.envChecks[0].check, 'adapter.preflight (fake)')
+  assert.equal(result.report.envChecks[0].ok, false)
+  assert.match(result.report.envChecks[0].hint, /discovery 读不了/)
+  assert.equal(state.launchCalls.length, 0)
+})
+
+test('preflight 返回非数组 → 按 env 问题处理', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter({ preflight: { check: 'bad shape' } })
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), {
+    adapter,
+    harness: makeHarness(),
+    options: { tmp },
+  })
+  assert.equal(result.exitCode, 2)
+  assert.equal(result.report.env, true)
+  assert.match(result.report.envChecks[0].hint, /数组/)
+  assert.equal(state.launchCalls.length, 0)
 })
