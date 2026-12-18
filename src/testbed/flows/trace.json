@@ -1,0 +1,13 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "trace",
+  "target": "testbed",
+  "trace": true,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "wait", "target": "#title", "timeout": 2000 },
+    { "op": "assert", "target": "#title", "text": "Testbed Fixture" },
+    { "op": "screenshot", "name": "trace-shot" }
+  ]
+}

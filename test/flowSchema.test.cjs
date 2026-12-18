@@ -174,8 +174,7 @@ test('变量扫描：引用未定义 / 前向引用报错，先 save 后引用�
   assert.ok(hasError(crossPhase, 'setup[0].message', '未定义'))
 })
 
-test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setViewport / sleep 数值', () => {
-  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'request' }] })), 'urlPattern', '缺少'))
+test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setViewport / sleep 数值', () => {  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'request' }] })), 'urlPattern', '缺少'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'request', urlPattern: '/[a-/i' }] })), 'urlPattern', '无效'))
   assert.deepEqual(errorsOf(baseFlow({ steps: [{ op: 'request', urlPattern: '/\\/api\\/echo/i' }] })), [])
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'request', urlPattern: '/x', atLeast: 0 }] })), 'atLeast'))
@@ -185,4 +184,21 @@ test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setVie
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'setViewport', width: 0, height: 10 }] })), 'width'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'sleep', ms: -5 }] })), 'ms'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'log' }] })), 'message'))
+  // P2b：mock json / bodyFile 互斥；stallAfter / settledQuiet / trace 顶层字段
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'mock', urlPattern: '/x', action: 'fulfill', json: { a: 1 }, bodyFile: 'b.json' }] })), 'steps[0]', '不能同时'))
+  assert.deepEqual(errorsOf(baseFlow({ steps: [{ op: 'mock', urlPattern: '/x', action: 'fulfill', json: { a: 1 }, status: 201 }] })), [])
+  assert.ok(hasError(errorsOf(baseFlow({ stallAfter: 0 })), 'stallAfter'))
+  assert.ok(hasError(errorsOf(baseFlow({ settledQuiet: -1 })), 'settledQuiet'))
+  assert.ok(hasError(errorsOf(baseFlow({ trace: 'yes' })), 'trace'))
+  assert.deepEqual(errorsOf(baseFlow({ stallAfter: 500, settledQuiet: 100, trace: true })), [])
+})
+
+test('validateSingleOp：live 控制通道临时插 op 复用同一份 op 校验', () => {
+  const { validateSingleOp } = require('../src/flowSchema.cjs')
+  assert.deepEqual(validateSingleOp({ op: 'evaluate', js: '() => 1' }), { ok: true, errors: [] })
+  const bad = validateSingleOp({ op: 'click', target: '#a', wat: 1 })
+  assert.equal(bad.ok, false)
+  assert.ok(bad.errors.some((e) => e.path === 'op.wat'))
+  assert.equal(validateSingleOp({ op: 'nope' }).ok, false)
+  assert.equal(validateSingleOp(null).ok, false)
 })

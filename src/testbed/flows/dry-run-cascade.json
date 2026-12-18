@@ -1,0 +1,14 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "dry-run-cascade",
+  "target": "testbed",
+  "settledQuiet": 150,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "click", "target": "#missing-first" },
+    { "op": "sleep", "ms": 600 },
+    { "op": "click", "target": "#missing-second" },
+    { "op": "screenshot", "name": "dry-run-cascade-shot" }
+  ]
+}

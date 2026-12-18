@@ -19,6 +19,7 @@
 </head>
 <body>
 <div id="title">Testbed Fixture</div>
+<div id="locale-label">default</div>
 <div id="loading-mask" class="loading-mask"></div>
 
 <div id="delayed-slot"></div>
@@ -80,20 +81,47 @@
 
 <div id="vw"></div>
 
+<button id="mock-btn">加载伪数据</button>
+<div id="mock-result"></div>
+
 <script>
 (function () {
-  var mask = document.getElementById('loading-mask')
-  setTimeout(function () { mask.style.display = 'none' }, 150)
+  try {
+    var savedLocale = localStorage.getItem('smoke-testbed-locale')
+    if (savedLocale) document.getElementById('locale-label').textContent = savedLocale
+  } catch (_err) { /* ignore */ }
 
-  setTimeout(function () {
-    var btn = document.createElement('button')
-    btn.id = 'delayed-btn'
-    btn.textContent = '延迟按钮'
-    btn.addEventListener('click', function () {
-      document.getElementById('delayed-result').textContent = 'delayed-clicked'
-    })
-    document.getElementById('delayed-slot').appendChild(btn)
-  }, 500)
+  // ?quiet=1：跳过启动计时器与慢请求，页面对 stall / 时序敏感场景保持完全静止
+  var quiet = /[?&]quiet=1/.test(location.search)
+
+  // 慢接口（300ms）：dry-run 在它 in-flight 时能判出 pending (loading)；同时给 stalled 测一个收尾请求
+  if (!quiet) fetch('/api/slow').then(function (r) { return r.json() }).catch(function () {})
+
+  document.getElementById('mock-btn').addEventListener('click', function () {
+    var out = document.getElementById('mock-result')
+    out.textContent = 'loading'
+    fetch('/api/mock-target')
+      .then(function (r) { return r.json() })
+      .then(function (body) { out.textContent = 'data:' + (body && body.title ? body.title : '') })
+      .catch(function () { out.textContent = 'mock-failed' })
+  })
+
+  var mask = document.getElementById('loading-mask')
+  if (quiet) {
+    mask.style.display = 'none'
+  } else {
+    setTimeout(function () { mask.style.display = 'none' }, 150)
+
+    setTimeout(function () {
+      var btn = document.createElement('button')
+      btn.id = 'delayed-btn'
+      btn.textContent = '延迟按钮'
+      btn.addEventListener('click', function () {
+        document.getElementById('delayed-result').textContent = 'delayed-clicked'
+      })
+      document.getElementById('delayed-slot').appendChild(btn)
+    }, 500)
+  }
 
   document.getElementById('hidden-real').addEventListener('click', function () {
     document.getElementById('hidden-result').textContent = 'clicked-visible'

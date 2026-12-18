@@ -1,0 +1,13 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "dry-run-loading",
+  "target": "testbed",
+  "settledQuiet": 5000,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "click", "target": "#title" },
+    { "op": "click", "target": "#no-such-target" },
+    { "op": "screenshot", "name": "dry-run-shot" }
+  ]
+}

@@ -163,8 +163,7 @@ test('writeReport：落盘 JSON 可回读（目录自动创建）', (t) => {
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), report)
 })
 
-test('describeValue：字符串加引号、对象 JSON、undefined 字面量、超长截断带省略号', () => {
-  assert.equal(describeValue(undefined), 'undefined')
+test('describeValue：字符串加引号、对象 JSON、undefined 字面量、超长截断带省略号', () => {  assert.equal(describeValue(undefined), 'undefined')
   assert.equal(describeValue('hi'), '"hi"')
   assert.equal(describeValue({ a: 1 }), '{"a":1}')
   assert.equal(describeValue(42), '42')
@@ -172,4 +171,19 @@ test('describeValue：字符串加引号、对象 JSON、undefined 字面量、�
   assert.equal(long.length, 20)
   assert.ok(long.endsWith('…'))
   assert.equal(describeValue(42, 2), '42')
+})
+
+test('buildReport：P2b 可选字段（dry-run pending / stalled / stopped）按需出现', () => {
+  const batch = baseReport()
+  assert.equal('pending' in batch, false)
+  assert.equal('stalled' in batch, false)
+  assert.equal('stopped' in batch, false)
+  const dry = baseReport({ mode: 'dry-run', pending: [{ index: 1, op: 'click', target: '#a', classification: 'loading' }] })
+  assert.equal(dry.mode, 'dry-run')
+  assert.equal(dry.pending.length, 1)
+  const stalledReport = baseReport({ stalled: [{ stepIndex: 0, op: 'sleep', snapshot: { step: 0 } }], stopped: true })
+  assert.equal(stalledReport.stalled.length, 1)
+  assert.equal(stalledReport.stopped, true)
+  const emptyPending = baseReport({ pending: [] })
+  assert.deepEqual(emptyPending.pending, [])
 })

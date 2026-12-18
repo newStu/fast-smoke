@@ -9,21 +9,26 @@
  *   失败时截 `fail-step<N>.png` 并附诊断包 snapshot（URL / readyState / 请求尾部 / in-flight /
  *   可见元素摘要 / console 错误 / 截图路径）；flow 结束无论成败截 `final.png`。
  * - setup 失败直接判环境问题（env: true，退出码 2），不算断言失败。
+ * - batch（默认）/ dry-run（只找不点 + 0 matches 三分判据）/ live（控制通道 + stall 暂停）。
+ * - trace（flow.trace 或 --trace）产 `smoke-out/<name>/trace.zip`。
  * - 报告落 `smoke-out/<name>.json`；事件流落 `smoke-out/<name>.live.jsonl`。
- * - P1 仅实现 batch 模式；dry-run / live / trace 归 P2b。
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
 const C = require('./constants.cjs')
-const { validateFlow, FLOW_VERSION } = require('./flowSchema.cjs')
+const { validateFlow } = require('./flowSchema.cjs')
 const { assertExecutorShape } = require('./executor.cjs')
 const { FlowValidationError, SmokeError, classifyPlaywrightError, stripAnsi } = require('./errors.cjs')
 const { interpolateStep } = require('./lib/vars.cjs')
+const { classifyZeroMatches, describeFound, describePending, describeSuspect } = require('./lib/dryRun.cjs')
 const { buildReport, exitCodeForReport, combineRepeatReports, writeReport } = require('./report.cjs')
 
 const EVENT_KIND = 'smoke-event'
 const EVENT_VERSION = 1
+
+const DISPATCH_OPS = new Set(['click', 'move', 'input', 'key', 'selectOption', 'scroll', 'evaluate', 'request', 'mock'])
+const TARGET_DISPATCH_OPS = new Set(['click', 'move', 'input', 'selectOption', 'scroll'])
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -68,7 +73,7 @@ function normalizeStepError(err) {
   return classifyPlaywrightError(err)
 }
 
-/** 逐 op 分发：engine 自带 sleep / log / screenshot / mock 占位，其余一律走 executor 抽象面。 */
+/** 逐 op 分发：engine 自带 sleep / log / screenshot，其余一律走 executor 抽象面。 */
 async function dispatchOp(executor, op, ctx, vars) {
   switch (op.op) {
     case 'goto': return executor.goto(op, ctx)
@@ -91,6 +96,7 @@ async function dispatchOp(executor, op, ctx, vars) {
       return ''
     }
     case 'request': return executor.request(op, ctx)
+    case 'mock': return executor.mock(op, ctx)
     case 'setViewport': return executor.setViewport(op, ctx)
     case 'sleep': {
       await delay(op.ms)
@@ -104,14 +110,215 @@ async function dispatchOp(executor, op, ctx, vars) {
       if (Array.isArray(ctx.screenshots)) ctx.screenshots.push(rel)
       return 'screenshot ' + rel
     }
-    case 'mock':
-      throw new SmokeError('not-implemented', 'mock op 尚未实现（P2b）')
     default:
       throw new SmokeError('not-implemented', '未实现的 op: ' + op.op)
   }
 }
 
-async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer, vars, heartbeatMs, retryDelayMs }) {
+/** 采集诊断包（失败 / stalled 共用）：截当前步截图 + executor.diagnostics()。 */
+async function captureSnapshot(executor, ctx, index, shotName) {
+  let shotRel = null
+  try {
+    const shotPath = path.join(ctx.flowOutDir, shotName)
+    await executor.screenshotTo(shotPath, { fullPage: false })
+    shotRel = toRelPosix(ctx.cwd, shotPath)
+    if (Array.isArray(ctx.screenshots)) ctx.screenshots.push(shotRel)
+  } catch (_shotErr) { /* 截图失败不掩盖主错误 */ }
+  let diagnostics = {}
+  try {
+    diagnostics = await executor.diagnostics()
+  } catch (diagErr) {
+    diagnostics = { error: stripAnsi(diagErr && diagErr.message ? diagErr.message : String(diagErr)) }
+  }
+  return {
+    step: index,
+    url: diagnostics.url === undefined ? null : diagnostics.url,
+    readyState: diagnostics.readyState === undefined ? null : diagnostics.readyState,
+    requestsTail: diagnostics.requestsTail || [],
+    inFlight: !!diagnostics.inFlight,
+    visibleCount: diagnostics.visibleCount === undefined ? 0 : diagnostics.visibleCount,
+    visibleSummary: diagnostics.visibleSummary || [],
+    consoleErrors: diagnostics.consoleErrors || [],
+    screenshot: shotRel,
+  }
+}
+
+/**
+ * 卡死检测（方案「卡死检测（主动求助）」）：
+ * 步骤进行中超过 stallAfter 无进展（无新网络请求 + DOM 无变化）→ 发 stalled 事件并附全量 snapshot；
+ * live 模式调 live.noteStall() 就地暂停，batch 只记录不打断。
+ */
+function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, opName, targetField, stallAfter, live, startedAt }) {
+  if (!(stallAfter > 0)) {
+    return { stop: async () => {}, records: () => [] }
+  }
+  let stopped = false
+  let stallReported = false
+  let lastProgressAt = Date.now()
+  let lastUrl = null
+  let lastMutations = null
+  let lastNetActivity = null
+  let tickPromise = null
+  const records = []
+  const pollMs = Math.max(C.STALL_POLL_MIN_MS, Math.min(C.STALL_POLL_MAX_MS, Math.floor(stallAfter / 3) || C.STALL_POLL_MIN_MS))
+
+  const readProbe = async () => {
+    if (typeof executor.progressProbe !== 'function') return null
+    try { return await executor.progressProbe() } catch (_err) { return null }
+  }
+  const readNet = async () => {
+    if (typeof executor.getNetworkState !== 'function') return null
+    try { return await executor.getNetworkState() } catch (_err) { return null }
+  }
+  const baseline = (async () => {
+    const probe = await readProbe()
+    if (probe) { lastUrl = probe.url; lastMutations = probe.mutations }
+    const net = await readNet()
+    if (net) lastNetActivity = net.lastActivityAt
+  })()
+
+  const timer = setInterval(() => {
+    if (stopped || tickPromise) return
+    tickPromise = (async () => {
+      try {
+        await baseline.catch(() => {})
+        if (stopped) return
+        if (live && typeof live.consumeRearm === 'function' && live.consumeRearm()) {
+          lastProgressAt = Date.now()
+          stallReported = false
+          const probe = await readProbe()
+          if (probe) { lastUrl = probe.url; lastMutations = probe.mutations }
+          const net = await readNet()
+          if (net) lastNetActivity = net.lastActivityAt
+          return
+        }
+        const now = Date.now()
+        const probe = await readProbe()
+        const net = await readNet()
+        let progressed = false
+        if (probe) {
+          if (lastMutations === null) {
+            lastUrl = probe.url
+            lastMutations = probe.mutations
+          } else if (probe.url !== lastUrl || probe.mutations !== lastMutations) {
+            progressed = true
+            lastUrl = probe.url
+            lastMutations = probe.mutations
+          }
+        }
+        if (net && net.lastActivityAt != null && net.lastActivityAt !== lastNetActivity) {
+          progressed = true
+          lastNetActivity = net.lastActivityAt
+        }
+        if (progressed) {
+          lastProgressAt = now
+          stallReported = false
+        }
+        if (stopped) return
+        if (now - lastProgressAt >= stallAfter && !stallReported) {
+          stallReported = true
+          const snapshot = await captureSnapshot(executor, ctx, index, 'stall-step' + index + '.png')
+          if (stopped) return
+          const record = {
+            stepIndex: index,
+            op: opName,
+            phase,
+            atMs: now - startedAt,
+            stallAfterMs: stallAfter,
+            snapshot,
+          }
+          records.push(record)
+          writer.emit({
+            type: 'stalled',
+            stepIndex: index,
+            totalSteps,
+            op: opName,
+            phase,
+            ...targetField,
+            atMs: record.atMs,
+            stallAfterMs: stallAfter,
+            snapshot,
+          })
+          if (live && typeof live.noteStall === 'function') live.noteStall(record)
+        }
+      } finally {
+        tickPromise = null
+      }
+    })()
+  }, pollMs)
+  if (typeof timer.unref === 'function') timer.unref()
+
+  return {
+    records: () => records,
+    async stop() {
+      stopped = true
+      clearInterval(timer)
+      if (tickPromise) {
+        try { await tickPromise } catch (_err) { /* ignore */ }
+      }
+    },
+  }
+}
+
+/** dry-run 下的派发类 op：只找目标 + 可见性判定，不派发事件 / 不触发业务动作。 */
+async function dryRunDispatch({ executor, op, index, dryRunState, settledQuiet }) {
+  const opName = op.op
+  if (!TARGET_DISPATCH_OPS.has(opName) || typeof op.target !== 'string') {
+    const suffix = opName === 'mock' ? '（不注册路由）' : '（无目标，未派发）'
+    return { ok: true, detail: 'skipped (dry-run): ' + opName + suffix, dryRun: { classification: 'skipped' } }
+  }
+  const inspect = await executor.inspectTarget(op)
+  const matched = inspect && inspect.matched !== undefined ? inspect.matched : (inspect && inspect.total) || 0
+  const visible = inspect && inspect.visible !== undefined ? inspect.visible : 0
+  if (matched > 0) {
+    return {
+      ok: true,
+      detail: describeFound(opName, matched, visible),
+      dryRun: { classification: 'found', matched, visible },
+    }
+  }
+  const earlierZeroMatch = dryRunState.hadZeroMatchDispatch
+  dryRunState.hadZeroMatchDispatch = true
+  let net = { inFlight: 0, lastCompletedAt: null }
+  try {
+    if (typeof executor.getNetworkState === 'function') net = await executor.getNetworkState()
+  } catch (_err) { /* 拿不到网络态按静默处理 */ }
+  const classification = classifyZeroMatches({
+    inFlight: net.inFlight || 0,
+    lastCompletedAt: net.lastCompletedAt === undefined ? null : net.lastCompletedAt,
+    settledQuiet,
+    earlierZeroMatch,
+    now: Date.now(),
+  })
+  if (classification === 'loading' || classification === 'cascade') {
+    const detail = describePending(classification, opName, op.target)
+    dryRunState.pending.push({ index, op: opName, target: op.target, classification, detail })
+    return { ok: true, detail, dryRun: { classification: 'pending', reason: classification, matched: 0, visible: 0 } }
+  }
+  return {
+    ok: false,
+    detail: describeSuspect(opName, op.target),
+    dryRun: { classification: 'suspect', matched: 0, visible: 0 },
+  }
+}
+
+async function executeStep({
+  executor,
+  ctx,
+  op,
+  index,
+  phase,
+  totalSteps,
+  writer,
+  vars,
+  heartbeatMs,
+  retryDelayMs,
+  mode,
+  dryRunState,
+  settledQuiet,
+  stallAfter,
+  live,
+}) {
   const startedAt = Date.now()
   const opName = op.op
   const targetField = typeof op.target === 'string' ? { target: op.target } : {}
@@ -125,6 +332,23 @@ async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer
     if (typeof heartbeat.unref === 'function') heartbeat.unref()
   }
 
+  let monitor = null
+  if (mode !== 'dry-run' && stallAfter > 0) {
+    monitor = createStallMonitor({
+      executor,
+      ctx,
+      writer,
+      index,
+      phase,
+      totalSteps,
+      opName,
+      targetField,
+      stallAfter,
+      live,
+      startedAt,
+    })
+  }
+
   let retried = 0
   try {
     let resolvedOp
@@ -134,10 +358,24 @@ async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer
       throw normalizeStepError(err)
     }
     let detail = ''
+    let dryRunMeta
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const result = await dispatchOp(executor, resolvedOp, ctx, vars)
-        detail = result === undefined || result === null ? '' : String(result)
+        if (mode === 'dry-run' && DISPATCH_OPS.has(resolvedOp.op)) {
+          const dry = await dryRunDispatch({ executor, op: resolvedOp, index, dryRunState, settledQuiet })
+          dryRunMeta = dry.dryRun
+          // evaluate 不执行：给 save 变量占位，后续 op 的 ${var} 插值不至于炸（占位值明示 dry-run）
+          if (resolvedOp.op === 'evaluate' && resolvedOp.save) vars[resolvedOp.save] = '<dry-run>'
+          if (!dry.ok) {
+            const err = new SmokeError('selector-suspect', dry.detail, { target: resolvedOp.target })
+            err.dryRun = dry.dryRun
+            throw err
+          }
+          detail = dry.detail
+        } else {
+          const result = await dispatchOp(executor, resolvedOp, ctx, vars)
+          detail = result === undefined || result === null ? '' : String(result)
+        }
         break
       } catch (err) {
         const normalized = normalizeStepError(err)
@@ -154,40 +392,27 @@ async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer
       clearInterval(heartbeat)
       heartbeat = null
     }
+    if (monitor) await monitor.stop()
     const ms = Date.now() - startedAt
     writer.emit({ type: 'step-ok', stepIndex: index, totalSteps, op: opName, ms, detail, ...(retried ? { retried } : {}) })
-    return { ok: true, ms, detail, retried }
+    return {
+      ok: true,
+      ms,
+      detail,
+      retried,
+      dryRun: dryRunMeta,
+      stalled: monitor ? monitor.records() : [],
+    }
   } catch (err) {
     const se = normalizeStepError(err)
     if (heartbeat) {
       clearInterval(heartbeat)
       heartbeat = null
     }
-    let shotRel = null
-    try {
-      const failPath = path.join(ctx.flowOutDir, 'fail-step' + index + '.png')
-      await executor.screenshotTo(failPath, { fullPage: false })
-      shotRel = toRelPosix(ctx.cwd, failPath)
-      if (Array.isArray(ctx.screenshots)) ctx.screenshots.push(shotRel)
-    } catch (_shotErr) { /* 失败截图失败不掩盖主错误 */ }
-    let diagnostics = {}
-    try {
-      diagnostics = await executor.diagnostics()
-    } catch (diagErr) {
-      diagnostics = { error: stripAnsi(diagErr && diagErr.message ? diagErr.message : String(diagErr)) }
-    }
-    const snapshot = {
-      step: index,
-      url: diagnostics.url === undefined ? null : diagnostics.url,
-      readyState: diagnostics.readyState === undefined ? null : diagnostics.readyState,
-      requestsTail: diagnostics.requestsTail || [],
-      inFlight: !!diagnostics.inFlight,
-      visibleCount: diagnostics.visibleCount === undefined ? 0 : diagnostics.visibleCount,
-      visibleSummary: diagnostics.visibleSummary || [],
-      consoleErrors: diagnostics.consoleErrors || [],
-      screenshot: shotRel,
-    }
+    if (monitor) await monitor.stop()
+    const snapshot = await captureSnapshot(executor, ctx, index, 'fail-step' + index + '.png')
     const ms = Date.now() - startedAt
+    const dryRun = se.dryRun || (mode === 'dry-run' ? { classification: 'failed' } : null)
     writer.emit({
       type: 'step-fail',
       stepIndex: index,
@@ -210,7 +435,9 @@ async function executeStep({ executor, ctx, op, index, phase, totalSteps, writer
       retried: se.retried || 0,
       expected: se.expected,
       actual: se.actual,
+      dryRun,
       snapshot,
+      stalled: monitor ? monitor.records() : [],
     }
   } finally {
     if (heartbeat) clearInterval(heartbeat)
@@ -245,9 +472,9 @@ function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks }) 
 }
 
 /**
- * 执行一遍 flow（完整环境生命周期：launch → executor → locale → steps → 截图 → close）。
- * shared 由 runFlow 组装：cwd / outDir / livePath / stream / keep（本遍是否保留进程）/ executorFactory 等。
- * 返回 { report, exitCode }（落盘与 repeat 汇总由 runFlow 负责）。
+ * 执行一遍 flow（完整环境生命周期：preflight → live 控制服务 → launch → executor → locale → trace → steps → 收尾）。
+ * shared 由 runFlow 组装：cwd / outDir / livePath / stream / keep / executorFactory 等。
+ * 返回 { report, exitCode, control? }（落盘与 repeat 汇总由 runFlow 负责）。
  */
 async function executeRun(flow, shared) {
   const {
@@ -264,6 +491,9 @@ async function executeRun(flow, shared) {
     executorFactory,
     runIndex,
     totalRuns,
+    traceRequested,
+    controlPort,
+    onControlReady,
   } = shared
 
   const writer = createEventWriter({ flowName, livePath, stream, append: runIndex > 0, runIndex, totalRuns })
@@ -271,188 +501,323 @@ async function executeRun(flow, shared) {
   const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length
   writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
-  const finishEnvFailure = (envChecks, message, durationMs = Date.now() - runStart) => {
-    const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks })
-    writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
-    writer.close()
-    return { report: runReport, exitCode: exitCodeForReport(runReport) }
+  const stallAfter = flow.stallAfter !== undefined ? flow.stallAfter : C.DEFAULT_STALL_AFTER_MS
+  const settledQuiet = flow.settledQuiet !== undefined ? flow.settledQuiet : C.DEFAULT_SETTLED_QUIET_MS
+  const traceEnabled = flow.trace === true || traceRequested === true
+
+  let live = null
+  let controlInfo = null
+  const closeLive = async () => {
+    if (!live) return
+    const current = live
+    live = null
+    try { await current.close() } catch (_err) { /* ignore */ }
   }
 
-  // 启动前预检（P2a）：适配器 preflight 返回机器可读清单 { check, ok, hint }[]；
-  // 任一失败 → env:true + envChecks 清单 + exit 2，不启动浏览器 / Electron。
   try {
-    const preflightResult = typeof adapter.preflight === 'function' ? await adapter.preflight() : []
-    if (!Array.isArray(preflightResult)) throw new Error('preflight 必须返回 { check, ok, hint }[] 数组')
-    const checks = normalizeEnvChecks(preflightResult)
-    const failedChecks = checks.filter((item) => !item.ok)
-    if (failedChecks.length) {
-      const message = 'preflight 未通过: ' + failedChecks.map((item) => item.check).join('; ')
-      return finishEnvFailure(checks, message)
+    if (mode === 'live') {
+      try {
+        const { createLiveController } = require('./live.cjs')
+        live = await createLiveController({ flowName, flow, mode, writer, requestedPort: controlPort, cwd })
+        controlInfo = { port: live.port, token: live.token, url: live.url, header: live.tokenHeader }
+        if (typeof onControlReady === 'function') {
+          try { onControlReady(controlInfo) } catch (_err) { /* 回调失败不影响执行 */ }
+        }
+      } catch (err) {
+        live = null
+        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'live 控制服务启动失败'
+        const checks = [{ check: 'live 控制服务启动', ok: false, hint: message }]
+        const durationMs = Date.now() - runStart
+        const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks: checks })
+        writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
+        writer.close()
+        return { report: runReport, exitCode: exitCodeForReport(runReport), control: controlInfo }
+      }
     }
-  } catch (err) {
-    const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'preflight 失败'
-    return finishEnvFailure([{ check: 'adapter.preflight (' + adapter.name + ')', ok: false, hint: message }], message)
-  }
 
-  let handle
-  try {
-    handle = await adapter.launch({ flow, keep, mode })
-    if (!handle || !handle.page) throw new Error('adapter.launch 未返回 { page, close }')
-    if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
-  } catch (err) {
-    const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '适配器启动失败'
-    return finishEnvFailure([{ check: 'adapter.launch (' + adapter.name + ')', ok: false, hint: message }], message)
-  }
+    const finishEnvFailure = (envChecks, message, durationMs = Date.now() - runStart) => {
+      const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks })
+      writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
+      writer.close()
+      return { report: runReport, exitCode: exitCodeForReport(runReport), control: controlInfo }
+    }
 
-  let handleClosed = false
-  const closeHandle = async () => {
-    if (handleClosed || keep) return
-    handleClosed = true
-    try { await handle.close() } catch (_closeErr) {}
-  }
-
-  let executor
-  try {
-    executor = executorFactory({
-      page: handle.page,
-      baseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
-      onEvent: (payload) => writer.emit(payload),
-      flow,
-    })
-    assertExecutorShape(executor)
-  } catch (err) {
-    await closeHandle()
-    const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '执行器初始化失败'
-    return finishEnvFailure([{ check: 'executor.init (' + adapter.name + ')', ok: false, hint: message }], message)
-  }
-
-  if (flow.locale !== undefined && typeof adapter.castLocale === 'function') {
+    // 启动前预检（P2a）：适配器 preflight 返回机器可读清单 { check, ok, hint }[]；
+    // 任一失败 → env:true + envChecks 清单 + exit 2，不启动浏览器 / Electron。
     try {
-      await adapter.castLocale(handle.page, flow.locale)
+      const preflightResult = typeof adapter.preflight === 'function' ? await adapter.preflight() : []
+      if (!Array.isArray(preflightResult)) throw new Error('preflight 必须返回 { check, ok, hint }[] 数组')
+      const checks = normalizeEnvChecks(preflightResult)
+      const failedChecks = checks.filter((item) => !item.ok)
+      if (failedChecks.length) {
+        const message = 'preflight 未通过: ' + failedChecks.map((item) => item.check).join('; ')
+        return finishEnvFailure(checks, message)
+      }
     } catch (err) {
-      try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
-      await closeHandle()
-      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'castLocale 失败'
-      return finishEnvFailure(
-        [{ check: 'adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', ok: false, hint: message }],
-        message,
-      )
+      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'preflight 失败'
+      return finishEnvFailure([{ check: 'adapter.preflight (' + adapter.name + ')', ok: false, hint: message }], message)
     }
-  }
 
-  const vars = Object.create(null)
-  const screenshots = []
-  const ctx = {
-    waitTimeout: flow.waitTimeout !== undefined ? flow.waitTimeout : C.DEFAULT_WAIT_TIMEOUT_MS,
-    flowBaseUrl: flow.baseUrl,
-    adapterBaseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
-    flowName,
-    flowOutDir,
-    cwd,
-    mode,
-    screenshots,
-  }
-  const allOps = []
-  for (const op of flow.setup || []) allOps.push({ op, phase: 'setup' })
-  for (const op of flow.steps) allOps.push({ op, phase: 'steps' })
-  const stopOnFailure = flow.stopOnFailure !== false
-  const steps = []
-  let failedStep = null
-  let envFailed = false
-  let aborted = false
+    let handle
+    try {
+      handle = await adapter.launch({ flow, keep, mode })
+      if (!handle || !handle.page) throw new Error('adapter.launch 未返回 { page, close }')
+      if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
+    } catch (err) {
+      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '适配器启动失败'
+      return finishEnvFailure([{ check: 'adapter.launch (' + adapter.name + ')', ok: false, hint: message }], message)
+    }
 
-  try {
-    for (let index = 0; index < allOps.length && !aborted; index += 1) {
-      const { op, phase } = allOps[index]
-      const result = await executeStep({
+    let handleClosed = false
+    const closeHandle = async () => {
+      if (handleClosed || keep) return
+      handleClosed = true
+      try { await handle.close() } catch (_closeErr) {}
+    }
+
+    let executor
+    try {
+      executor = executorFactory({
+        page: handle.page,
+        baseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
+        onEvent: (payload) => writer.emit(payload),
+        flow,
+      })
+      assertExecutorShape(executor)
+    } catch (err) {
+      await closeHandle()
+      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '执行器初始化失败'
+      return finishEnvFailure([{ check: 'executor.init (' + adapter.name + ')', ok: false, hint: message }], message)
+    }
+
+    let tracingStarted = false
+    const finishTrace = async () => {
+      if (!tracingStarted) return null
+      tracingStarted = false
+      try {
+        if (typeof executor.stopTracing !== 'function') return null
+        const abs = path.join(flowOutDir, 'trace.zip')
+        const ok = await executor.stopTracing(abs)
+        if (ok && fs.existsSync(abs)) return toRelPosix(cwd, abs)
+      } catch (_traceErr) { /* trace 落盘失败不掩盖主结果 */ }
+      return null
+    }
+
+    if (traceEnabled) {
+      try {
+        if (typeof executor.startTracing !== 'function') throw new Error('executor 未实现 startTracing')
+        await executor.startTracing()
+        tracingStarted = true
+      } catch (err) {
+        try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_e) {}
+        await closeHandle()
+        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'trace 启动失败'
+        return finishEnvFailure([{ check: 'executor.startTracing (' + adapter.name + ')', ok: false, hint: message }], message)
+      }
+    }
+
+    if (flow.locale !== undefined && typeof adapter.castLocale === 'function') {
+      try {
+        await adapter.castLocale(handle.page, flow.locale)
+      } catch (err) {
+        await finishTrace()
+        try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
+        await closeHandle()
+        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'castLocale 失败'
+        return finishEnvFailure(
+          [{ check: 'adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', ok: false, hint: message }],
+          message,
+        )
+      }
+    }
+
+    const vars = Object.create(null)
+    const screenshots = []
+    const ctx = {
+      waitTimeout: flow.waitTimeout !== undefined ? flow.waitTimeout : C.DEFAULT_WAIT_TIMEOUT_MS,
+      flowBaseUrl: flow.baseUrl,
+      adapterBaseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
+      flowName,
+      flowOutDir,
+      cwd,
+      mode,
+      screenshots,
+    }
+    const allOps = []
+    for (const op of flow.setup || []) allOps.push({ op, phase: 'setup' })
+    for (const op of flow.steps) allOps.push({ op, phase: 'steps' })
+    const stopOnFailure = flow.stopOnFailure !== false
+    const dryRunState = mode === 'dry-run' ? { hadZeroMatchDispatch: false, pending: [] } : null
+
+    if (live) {
+      live.attach({
         executor,
         ctx,
-        op,
-        index,
-        phase,
-        totalSteps,
-        writer,
         vars,
-        heartbeatMs,
-        retryDelayMs,
+        runOp: async (op) => {
+          let resolvedOp
+          try {
+            resolvedOp = interpolateStep(op, vars)
+          } catch (err) {
+            throw normalizeStepError(err)
+          }
+          try {
+            const result = await dispatchOp(executor, resolvedOp, ctx, vars)
+            return result === undefined || result === null ? '' : String(result)
+          } catch (err) {
+            throw normalizeStepError(err)
+          }
+        },
       })
-      const record = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
-      if (result.retried) record.retried = result.retried
-      if (!result.ok) {
-        record.reason = result.reason
-        if (result.expected !== undefined) record.expected = result.expected
-        if (result.actual !== undefined) record.actual = result.actual
-        if (result.snapshot) record.snapshot = result.snapshot
-      }
-      steps.push(record)
-      if (!result.ok) {
-        if (failedStep === null) failedStep = index
-        if (phase === 'setup') {
-          envFailed = true
-          aborted = true
-        } else if (stopOnFailure) {
-          aborted = true
-        }
-      }
     }
 
-    let finalShot = null
+    const steps = []
+    const stalledRecords = []
+    let failedStep = null
+    let envFailed = false
+    let aborted = false
+    let stoppedByControl = false
+
     try {
-      const abs = path.join(flowOutDir, 'final.png')
-      await executor.screenshotTo(abs, { fullPage: true })
-      finalShot = toRelPosix(cwd, abs)
-      screenshots.push(finalShot)
-    } catch (_shotErr) { /* 终态截图失败不掩盖主结果 */ }
+      for (let index = 0; index < allOps.length && !aborted; index += 1) {
+        if (live) {
+          const canContinue = await live.waitBoundary()
+          if (!canContinue) {
+            stoppedByControl = true
+            aborted = true
+            break
+          }
+        }
+        if (aborted) break
+        const { op, phase } = allOps[index]
+        if (live) {
+          live.setStepRunning(true)
+          live.setProgress({ stepIndex: index, totalSteps, op: op.op, phase, startedAt: Date.now() })
+        }
+        const result = await executeStep({
+          executor,
+          ctx,
+          op,
+          index,
+          phase,
+          totalSteps,
+          writer,
+          vars,
+          heartbeatMs,
+          retryDelayMs,
+          mode,
+          dryRunState,
+          settledQuiet,
+          stallAfter,
+          live,
+        })
+        if (live) live.setStepRunning(false)
+        const record = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
+        if (result.retried) record.retried = result.retried
+        if (result.dryRun) record.dryRun = result.dryRun
+        if (Array.isArray(result.stalled) && result.stalled.length) {
+          record.stalled = true
+          for (const item of result.stalled) stalledRecords.push(item)
+        }
+        if (!result.ok) {
+          record.reason = result.reason
+          if (result.expected !== undefined) record.expected = result.expected
+          if (result.actual !== undefined) record.actual = result.actual
+          if (result.snapshot) record.snapshot = result.snapshot
+        }
+        steps.push(record)
+        if (!result.ok) {
+          if (failedStep === null) failedStep = index
+          if (phase === 'setup') {
+            envFailed = true
+            aborted = true
+          } else if (stopOnFailure) {
+            aborted = true
+          }
+          if (live && !live.aborted) {
+            live.pauseForFailure()
+            await live.waitWhilePaused()
+          }
+          if (live && live.aborted) {
+            stoppedByControl = true
+            aborted = true
+          }
+        }
+      }
+      // stop 指令在最后一步执行期间到达：步骤跑完后同样按用户中止记账
+      if (live && live.aborted && !envFailed) stoppedByControl = true
 
-    let network = { total: 0, requests: [] }
-    let consoleErrors = []
-    try { network = executor.getNetworkSummary() } catch (_err) {}
-    try { consoleErrors = executor.getConsoleErrors() } catch (_err) {}
+      let finalShot = null
+      try {
+        const abs = path.join(flowOutDir, 'final.png')
+        await executor.screenshotTo(abs, { fullPage: true })
+        finalShot = toRelPosix(cwd, abs)
+        screenshots.push(finalShot)
+      } catch (_shotErr) { /* 终态截图失败不掩盖主结果 */ }
 
-    try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
-    await closeHandle()
+      const traceRel = await finishTrace()
 
-    const durationMs = Date.now() - runStart
-    const report = buildReport({
-      flow,
-      target: flow.target || adapter.name,
-      pass: failedStep === null && !envFailed,
-      env: envFailed,
-      mode,
-      envChecks: [],
-      failedStep,
-      steps,
-      network,
-      consoleErrors,
-      screenshots,
-      trace: null,
-      durationMs,
-    })
-    const exitCode = exitCodeForReport(report)
-    writer.emit({
-      type: 'done',
-      pass: report.pass,
-      env: report.env,
-      failedStep: report.failedStep,
-      durationMs: report.durationMs,
-      screenshot: finalShot,
-    })
-    writer.close()
-    return { report, exitCode }
-  } catch (err) {
-    // 兜底：非预期异常时也收掉执行器与页面，避免残留进程
-    try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
-    await closeHandle()
-    writer.close()
-    throw err
+      let network = { total: 0, requests: [] }
+      let consoleErrors = []
+      try { network = executor.getNetworkSummary() } catch (_err) {}
+      try { consoleErrors = executor.getConsoleErrors() } catch (_err) {}
+
+      try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
+      await closeHandle()
+      await closeLive()
+
+      const durationMs = Date.now() - runStart
+      const pass = failedStep === null && !envFailed && !stoppedByControl
+      const report = buildReport({
+        flow,
+        target: flow.target || adapter.name,
+        pass,
+        env: envFailed,
+        mode,
+        envChecks: [],
+        failedStep,
+        steps,
+        network,
+        consoleErrors,
+        screenshots,
+        trace: traceRel,
+        pending: dryRunState ? dryRunState.pending : undefined,
+        stalled: stalledRecords.length ? stalledRecords : undefined,
+        stopped: stoppedByControl ? true : undefined,
+        durationMs,
+      })
+      const exitCode = exitCodeForReport(report)
+      writer.emit({
+        type: 'done',
+        pass: report.pass,
+        env: report.env,
+        failedStep: report.failedStep,
+        durationMs: report.durationMs,
+        screenshot: finalShot,
+        trace: traceRel,
+        ...(stoppedByControl ? { stopped: true } : {}),
+      })
+      writer.close()
+      return { report, exitCode, control: controlInfo }
+    } catch (err) {
+      // 兜底：非预期异常时也尽量落 trace 并收掉执行器与页面，避免残留进程
+      await finishTrace()
+      try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
+      await closeHandle()
+      await closeLive()
+      writer.close()
+      throw err
+    }
+  } finally {
+    await closeLive()
   }
 }
 
 /**
  * 运行一份已校验的 flow（支持 --repeat N：每遍完整重启环境，只比结论）。
  * options: { adapter, cwd?, outDir?, mode?='batch', keep?, repeat?, heartbeatMs?, retryDelayMs?,
- *            stream?=process.stdout, executorFactory?（测试注入）}
- * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs }。
+ *            trace?, controlPort?, onControlReady?, stream?=process.stdout, executorFactory?（测试注入）}
+ * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs, control? }。
  */
 async function runFlow(flow, options = {}) {
   const adapter = options.adapter
@@ -466,11 +831,16 @@ async function runFlow(flow, options = {}) {
   if (!validation.ok) throw new FlowValidationError(validation.errors)
 
   const mode = options.mode || 'batch'
-  if (mode !== 'batch') throw new SmokeError('not-implemented', '当前只实现 batch 模式（dry-run / live 在 P2b）')
+  if (!['batch', 'dry-run', 'live'].includes(mode)) {
+    throw new SmokeError('invalid-mode', '未知运行模式: ' + mode + '（支持 batch / dry-run / live）')
+  }
 
   const repeatCount = options.repeat === undefined ? C.DEFAULT_REPEAT : Number(options.repeat)
   if (!Number.isInteger(repeatCount) || repeatCount < 1) {
     throw new Error('runFlow: repeat 必须是 ≥1 的整数')
+  }
+  if (mode === 'live' && repeatCount > 1) {
+    throw new Error('runFlow: live 模式不支持 --repeat')
   }
 
   const cwd = options.cwd || process.cwd()
@@ -503,6 +873,9 @@ async function runFlow(flow, options = {}) {
     heartbeatMs,
     retryDelayMs,
     executorFactory,
+    traceRequested: options.trace === true,
+    controlPort: options.controlPort,
+    onControlReady: options.onControlReady,
   }
   const runs = []
   for (let runIndex = 0; runIndex < repeatCount; runIndex += 1) {
@@ -532,12 +905,21 @@ async function runFlow(flow, options = {}) {
     exitCode = combined.exitCode
   }
   writeReport(finalReport, reportPath)
-  return { report: finalReport, exitCode, reportPath, livePath, flowOutDir, runs }
+  return {
+    report: finalReport,
+    exitCode,
+    reportPath,
+    livePath,
+    flowOutDir,
+    runs,
+    control: runs[0] ? runs[0].control : undefined,
+  }
 }
 
 module.exports = {
   EVENT_KIND,
   EVENT_VERSION,
+  DISPATCH_OPS,
   createEventWriter,
   executeStep,
   dispatchOp,

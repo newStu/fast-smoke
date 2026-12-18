@@ -42,6 +42,11 @@ function buildReport(input = {}) {
     durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
   }
   if (input.repeat !== undefined && input.repeat !== null) report.repeat = input.repeat
+  // P2b 扩展（按需出现，保持 batch 报告形状不变）：
+  // - dry-run 的 pending 清单；- stalled 记录；- stopped（live stop 指令中止）
+  if (input.pending !== undefined) report.pending = Array.isArray(input.pending) ? input.pending : []
+  if (Array.isArray(input.stalled) && input.stalled.length) report.stalled = input.stalled
+  if (input.stopped) report.stopped = true
   return report
 }
 
@@ -127,6 +132,9 @@ function combineRepeatReports(entries, expectedRuns) {
     trace: first.trace,
     durationMs,
     repeat,
+    pending: first.pending,
+    stalled: first.stalled,
+    stopped: first.stopped,
   })
   return { report, exitCode: exitCodeForReport(report) }
 }

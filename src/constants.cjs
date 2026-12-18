@@ -23,4 +23,16 @@ module.exports = Object.freeze({
   VISIBLE_SUMMARY_LIMIT: 20,
   /** evaluate 返回值在 detail 中的截断长度 */
   EVALUATE_DETAIL_LIMIT: 200,
+  /** 卡死检测：某步进行中超过该时长无进展（无新网络请求 + DOM 无变化）→ stalled（默认 20s） */
+  DEFAULT_STALL_AFTER_MS: 20000,
+  /** dry-run 0 matches 判据：`settledQuiet` 内刚有请求完成视为仍在 loading（默认 2s） */
+  DEFAULT_SETTLED_QUIET_MS: 2000,
+  /** 卡死检测轮询间隔上下限（随 stallAfter 收紧：poll = clamp(stallAfter/3, 50, 500)） */
+  STALL_POLL_MIN_MS: 50,
+  STALL_POLL_MAX_MS: 500,
+  /** live 控制通道端口段起点（未指定 --control-port 时从 39800 向后扫 100 个） */
+  DEFAULT_CONTROL_PORT_START: 39800,
+  CONTROL_PORT_RANGE: 100,
+  /** 控制通道请求体上限（字节） */
+  CONTROL_MAX_BODY_BYTES: 256 * 1024,
 })

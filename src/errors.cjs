@@ -14,6 +14,8 @@ const ERROR_KINDS = Object.freeze([
   'target-closed',
   'not-implemented',
   'invalid-url',
+  'invalid-mode',
+  'selector-suspect',
 ])
 
 class SmokeError extends Error {

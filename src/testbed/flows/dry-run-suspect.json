@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "dry-run-suspect",
+  "target": "testbed",
+  "settledQuiet": 100,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "sleep", "ms": 600 },
+    { "op": "click", "target": "#missing-suspect" }
+  ]
+}

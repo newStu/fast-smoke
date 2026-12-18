@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "stalled-batch",
+  "target": "testbed",
+  "stallAfter": 200,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "sleep", "ms": 700 },
+    { "op": "assert", "target": "#title", "text": "Testbed Fixture" }
+  ]
+}

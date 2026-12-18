@@ -15,25 +15,45 @@ const { FlowValidationError } = require('../src/errors.cjs')
 const { formatValidationErrors } = require('../src/flowSchema.cjs')
 
 const USAGE = [
-  '用法: node bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N]',
-  '  --adapter <path>   项目适配器（defineAdapter 的导出）',
-  '  --keep             跑完保留浏览器 / Electron 进程供人工排查',
-  '  --repeat <N>       连跑 N 遍（每遍完整重启环境，只比结论）',
-  '  --dry-run          保留（P2b 实现）',
-  '  --live             保留（P2b 实现）',
-  '  --trace            保留（P2b 实现）',
-  '  --help             显示本帮助',
+  '用法: node bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace]',
+  '  --adapter <path>       项目适配器（defineAdapter 的导出）',
+  '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
+  '  --repeat <N>           连跑 N 遍（每遍完整重启环境，只比结论；live 不支持）',
+  '  --dry-run              只找不点：选择器校验 + 0 matches 三分判据（pending / suspect）',
+  '  --live                 交互模式：起本机回环控制通道（127.0.0.1 + x-smoke-token 头）',
+  '  --control-port <N>     live 控制端口（缺省 39800 起后扫；0 = 随机）',
+  '  --trace                用 Playwright tracing 产 smoke-out/<name>/trace.zip',
+  '  --help                 显示本帮助',
 ].join('\n')
 
 function parseArgs(argv) {
-  const parsed = { adapter: null, flow: null, keep: false, repeat: 1, help: false }
+  const parsed = {
+    adapter: null,
+    flow: null,
+    keep: false,
+    repeat: 1,
+    dryRun: false,
+    live: false,
+    trace: false,
+    controlPort: undefined,
+    help: false,
+  }
   const args = argv.slice()
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]
     if (arg === '--help' || arg === '-h') { parsed.help = true; continue }
     if (arg === '--keep') { parsed.keep = true; continue }
-    if (arg === '--dry-run' || arg === '--live' || arg === '--trace') {
-      return { error: '未实现：' + arg + ' 将在 P2b 实现（P1 只支持 batch 模式）' }
+    if (arg === '--dry-run') { parsed.dryRun = true; continue }
+    if (arg === '--live') { parsed.live = true; continue }
+    if (arg === '--trace') { parsed.trace = true; continue }
+    if (arg === '--control-port' || arg.startsWith('--control-port=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      const port = Number(value)
+      if (value === undefined || value === '' || !Number.isInteger(port) || port < 0 || port > 65535) {
+        return { error: '--control-port 需要 0–65535 的整数（0 = 随机端口）' }
+      }
+      parsed.controlPort = port
+      continue
     }
     if (arg === '--adapter' || arg.startsWith('--adapter=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
@@ -53,6 +73,9 @@ function parseArgs(argv) {
     parsed.flow = arg
   }
   if (parsed.help) return parsed
+  if (parsed.dryRun && parsed.live) return { error: '--dry-run 与 --live 不能同时使用' }
+  if (parsed.live && parsed.repeat > 1) return { error: '--live 不支持 --repeat（live 为交互会话）' }
+  if (parsed.controlPort !== undefined && !parsed.live) return { error: '--control-port 只能与 --live 一起用' }
   if (!parsed.adapter) return { error: '缺少 --adapter <adapter.cjs>' }
   if (!parsed.flow) return { error: '缺少 <flow.json>' }
   return parsed
@@ -100,12 +123,23 @@ async function main(argv) {
     return 1
   }
   let result
+  const mode = parsed.live ? 'live' : (parsed.dryRun ? 'dry-run' : 'batch')
   try {
     result = await runFlow(flow, {
       adapter,
       cwd,
       keep: parsed.keep,
       repeat: parsed.repeat,
+      mode,
+      trace: parsed.trace,
+      controlPort: parsed.controlPort,
+      onControlReady: (info) => {
+        // token 只走 stderr（不进 URL query、不进报告）；后台任务读这行拿控制入口。
+        process.stderr.write(
+          '[smoke-run] live control ready: ' + info.url + '/command token=' + info.token
+          + ' header=' + info.header + '\n',
+        )
+      },
     })
   } catch (err) {
     if (err instanceof FlowValidationError) {

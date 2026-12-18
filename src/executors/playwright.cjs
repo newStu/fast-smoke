@@ -18,7 +18,7 @@ const { SmokeError, classifyPlaywrightError } = require('../errors.cjs')
 const { normalizeText, matchesText, pickMinimalMatches } = require('../lib/textSelector.cjs')
 const { parseTargetSelector, TEXT_ENGINE, TEXT_CONTAINS_ENGINE } = require('../lib/targetSelector.cjs')
 const { buildEvaluateExpression } = require('../lib/vars.cjs')
-const { redactUrl, redactText, summarizeNetwork, countMatchedRequests, recentRequests } = require('../lib/network.cjs')
+const { redactUrl, redactText, summarizeNetwork, countMatchedRequests, recentRequests, parseUrlPattern } = require('../lib/network.cjs')
 const { resolveGotoUrl } = require('../lib/navigation.cjs')
 const { describeValue } = require('../report.cjs')
 const C = require('../constants.cjs')
@@ -105,13 +105,15 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
     if (typeof onEvent === 'function') onEvent(payload)
   }
 
-  /** 捕获的请求条目：{ url, method, status, ts, finished }；status null = 尚无响应。 */
+  /** 捕获的请求条目：{ url, method, status, ts, finishedAt, finished }；status null = 尚无响应。 */
   const requests = []
   const requestMap = new WeakMap()
   const consoleErrors = []
+  /** mock 路由表：urlPattern 原串 → [{ matcher, handler, action }]（可叠加、可按 pattern 清除）。 */
+  const mockRoutes = new Map()
 
   const onRequest = (request) => {
-    const entry = { url: request.url(), method: request.method(), status: null, ts: Date.now(), finished: false }
+    const entry = { url: request.url(), method: request.method(), status: null, ts: Date.now(), finishedAt: null, finished: false }
     requests.push(entry)
     requestMap.set(request, entry)
   }
@@ -121,6 +123,7 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
     if (!entry) return
     entry.status = response.status()
     entry.finished = true
+    entry.finishedAt = Date.now()
     if (entry.status >= 500) {
       emit({ type: 'request', url: redactUrl(entry.url), method: entry.method, status: entry.status })
     }
@@ -130,6 +133,7 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
     if (!entry) return
     entry.status = 0
     entry.finished = true
+    entry.finishedAt = Date.now()
     emit({ type: 'request', url: redactUrl(entry.url), method: entry.method, status: 0 })
   }
   const onConsole = (message) => {
@@ -424,6 +428,155 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
       } catch (err) {
         throw wrap(err)
       }
+    },
+
+    async mock(op, ctx) {
+      const pattern = String(op.urlPattern)
+      if (op.clear) {
+        const list = mockRoutes.get(pattern) || []
+        for (const item of list) {
+          try { await page.unroute(item.matcher, item.handler) } catch (_err) { /* 路由已卸载 */ }
+        }
+        mockRoutes.delete(pattern)
+        return 'mock clear ' + pattern
+      }
+      let body = ''
+      let contentType = 'text/plain; charset=utf-8'
+      const status = op.status === undefined ? 200 : op.status
+      if (op.action === 'fulfill') {
+        if (op.bodyFile !== undefined) {
+          const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
+          const abs = path.isAbsolute(op.bodyFile) ? op.bodyFile : path.resolve(base, op.bodyFile)
+          try {
+            body = fs.readFileSync(abs)
+          } catch (err) {
+            throw new SmokeError('page-error', 'mock bodyFile 读取失败: ' + op.bodyFile + ' (' + (err && err.message ? err.message : err) + ')')
+          }
+          const ext = path.extname(abs).toLowerCase()
+          if (ext === '.json') contentType = 'application/json; charset=utf-8'
+          else if (ext === '.html' || ext === '.htm') contentType = 'text/html; charset=utf-8'
+          else if (ext === '.txt' || ext === '.md') contentType = 'text/plain; charset=utf-8'
+          else contentType = 'application/octet-stream'
+        } else if (op.json !== undefined) {
+          body = JSON.stringify(op.json)
+          contentType = 'application/json; charset=utf-8'
+        }
+      }
+      // 自己的 urlPattern 语义（子串 / `/pattern/flags` 正则）转成 Playwright 接受的 RegExp。
+      const parsed = parseUrlPattern(pattern)
+      let matcher
+      if (parsed.type === 'regex') {
+        matcher = new RegExp(parsed.source, parsed.flags.replace(/[gy]/g, ''))
+      } else {
+        const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        matcher = new RegExp(escaped)
+      }
+      const action = op.action
+      const handler = async (route) => {
+        try {
+          if (action === 'abort') await route.abort()
+          else await route.fulfill({ status, body, contentType })
+        } catch (_err) {
+          try { await route.abort() } catch (_err2) { /* ignore */ }
+        }
+      }
+      try {
+        await page.route(matcher, handler)
+      } catch (err) {
+        throw wrap(err)
+      }
+      if (!mockRoutes.has(pattern)) mockRoutes.set(pattern, [])
+      mockRoutes.get(pattern).push({ matcher, handler, action })
+      return 'mock ' + action + ' ' + pattern + (action === 'fulfill' ? ' ' + status : '')
+    },
+
+    async inspectTarget(op) {
+      const parsed = parseTargetSelector(op.target)
+      const base = page.locator(parsed.selector)
+      let info
+      try {
+        info = await base.evaluateAll((els) => {
+          const flags = els.map((el) => {
+            const rect = el.getBoundingClientRect()
+            if (!(rect.width > 0 && rect.height > 0)) return false
+            const style = getComputedStyle(el)
+            return !!style && style.visibility !== 'hidden' && style.visibility !== 'collapse'
+          })
+          return { total: els.length, flags }
+        })
+      } catch (err) {
+        throw wrap(err, { target: op.target })
+      }
+      const total = info.total || 0
+      const flags = info.flags || []
+      if (op.index !== undefined) {
+        const exists = op.index >= 0 && op.index < total
+        const visible = exists && flags[op.index] ? 1 : 0
+        return { total, matched: exists ? 1 : 0, visible }
+      }
+      const visibleCount = flags.filter(Boolean).length
+      return { total, matched: total, visible: visibleCount }
+    },
+
+    async progressProbe() {
+      try {
+        return await page.evaluate(() => {
+          if (!window.__smokeDomMutationState) {
+            const state = { count: 0 }
+            try {
+              const observer = new MutationObserver((list) => { state.count += list.length })
+              // 只观察节点 / 文本级变化；不观察 attributes——Playwright 截图会临时改 INPUT 的 style，
+              // 把自家诊断动作误判成页面进展会让 stalled 永不触发（实测）。
+              observer.observe(document.documentElement || document, {
+                subtree: true,
+                childList: true,
+                characterData: true,
+              })
+            } catch (_err) { /* 极端文档结构忽略 */ }
+            window.__smokeDomMutationState = state
+          }
+          return {
+            url: location.href,
+            mutations: window.__smokeDomMutationState.count,
+            readyState: document.readyState,
+          }
+        })
+      } catch (_err) {
+        return { url: null, mutations: 0, readyState: null }
+      }
+    },
+
+    async getNetworkState() {
+      let inFlight = 0
+      let lastCompletedAt = null
+      let lastActivityAt = null
+      for (const entry of requests) {
+        if (!entry.finished) inFlight += 1
+        if (typeof entry.ts === 'number' && (lastActivityAt === null || entry.ts > lastActivityAt)) lastActivityAt = entry.ts
+        if (entry.finishedAt != null) {
+          const at = entry.finishedAt
+          if (lastCompletedAt === null || at > lastCompletedAt) lastCompletedAt = at
+          if (lastActivityAt === null || at > lastActivityAt) lastActivityAt = at
+        }
+      }
+      return { inFlight, lastCompletedAt, lastActivityAt }
+    },
+
+    async startTracing() {
+      const context = page.context ? page.context() : null
+      if (!context || !context.tracing || typeof context.tracing.start !== 'function') {
+        throw new Error('当前页面 context 不支持 Playwright tracing')
+      }
+      await context.tracing.start({ screenshots: true, snapshots: true, sources: false })
+      return 'tracing started'
+    },
+
+    async stopTracing(absPath) {
+      const context = page.context ? page.context() : null
+      if (!context || !context.tracing || typeof context.tracing.stop !== 'function') return false
+      fs.mkdirSync(path.dirname(absPath), { recursive: true })
+      await context.tracing.stop({ path: absPath })
+      return fs.existsSync(absPath)
     },
 
     async setViewport(op) {

@@ -15,7 +15,7 @@ const FLOW_VERSION = 1
 
 const FLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SHOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'setup', 'steps']
+const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'trace', 'setup', 'steps']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
 
 /** 每个 op 允许的字段（不含 op 自身）。新增原语先在这里与 validateOp 补定义，再补方案表格。 */
@@ -272,6 +272,9 @@ function validateOp(op, path, errors) {
         pushError(errors, path + '.status', 'status 必须是非负整数')
       }
       if (op.bodyFile !== undefined) checkNonEmptyString(op.bodyFile, path + '.bodyFile', errors, 'bodyFile')
+      if (op.json !== undefined && op.bodyFile !== undefined) {
+        pushError(errors, path, 'mock 的 json 与 bodyFile 不能同时出现')
+      }
       if (op.clear !== undefined) checkBoolean(op.clear, path + '.clear', errors, 'clear')
       break
     }
@@ -373,6 +376,9 @@ function validateFlow(flow, options = {}) {
   }
   if (flow.stopOnFailure !== undefined) checkBoolean(flow.stopOnFailure, 'stopOnFailure', errors, 'stopOnFailure')
   if (flow.waitTimeout !== undefined) checkPositiveNumber(flow.waitTimeout, 'waitTimeout', errors, 'waitTimeout')
+  if (flow.stallAfter !== undefined) checkPositiveNumber(flow.stallAfter, 'stallAfter', errors, 'stallAfter')
+  if (flow.settledQuiet !== undefined) checkPositiveNumber(flow.settledQuiet, 'settledQuiet', errors, 'settledQuiet')
+  if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
 
   const savedVars = new Set()
   validateOps(flow.setup, 'setup', errors, savedVars)
@@ -381,6 +387,13 @@ function validateFlow(flow, options = {}) {
   else if (flow.steps.length === 0) pushError(errors, 'steps', 'steps 不能为空数组')
   else validateOps(flow.steps, 'steps', errors, savedVars)
 
+  return { ok: errors.length === 0, errors }
+}
+
+/** 校验单个 op（live 控制通道临时插 op 复用同一份定义）。 */
+function validateSingleOp(op, pathPrefix = 'op') {
+  const errors = []
+  validateOp(op, pathPrefix, errors)
   return { ok: errors.length === 0, errors }
 }
 
@@ -395,5 +408,6 @@ module.exports = {
   OP_DEFS,
   TOP_LEVEL_FIELDS,
   validateFlow,
+  validateSingleOp,
   formatValidationErrors,
 }

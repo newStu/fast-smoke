@@ -493,7 +493,7 @@ test('--keep：不调用 adapter.close；不 keep 时失败也会关', async (t)
   assert.equal(state2.closeCount, 1)
 })
 
-test('mock op 在 P1 报 not-implemented（不自救直接失败）', async (t) => {
+test('mock op 路由到 executor.mock（P2b 已实现，不再 not-implemented）', async (t) => {
   const tmp = makeTempDir(t)
   const { adapter } = makeAdapter()
   const harness = makeHarness()
@@ -502,16 +502,18 @@ test('mock op 在 P1 报 not-implemented（不自救直接失败）', async (t) 
     harness,
     options: { tmp },
   })
-  assert.equal(result.exitCode, 1)
-  assert.equal(result.report.steps[0].reason, 'not-implemented')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.report.pass, true)
+  assert.equal(harness.calls.some((c) => c.name === 'mock'), true)
+  assert.equal(result.report.steps[0].detail, 'mock ok')
 })
 
-test('非 batch 模式报未实现', async (t) => {
+test('未知运行模式报 invalid-mode（dry-run / live 已实现）', async (t) => {
   const tmp = makeTempDir(t)
   const { adapter } = makeAdapter()
   await assert.rejects(
-    () => run(makeFlow([{ op: 'log', message: 'x' }]), { adapter, harness: makeHarness(), options: { tmp, extra: { mode: 'dry-run' } } }),
-    (err) => err instanceof SmokeError && err.kind === 'not-implemented',
+    () => run(makeFlow([{ op: 'log', message: 'x' }]), { adapter, harness: makeHarness(), options: { tmp, extra: { mode: 'nope' } } }),
+    (err) => err instanceof FlowValidationError || (err instanceof SmokeError && err.kind === 'invalid-mode'),
   )
 })
 

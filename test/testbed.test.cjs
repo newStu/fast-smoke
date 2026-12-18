@@ -52,7 +52,7 @@ test('testbed：所有回归 flow 通过 schema 校验，preflight 恒过', asyn
   for (const name of names) {
     const flow = loadFlow(name)
     assert.equal(flow.name, name)
-    const result = validateFlow(flow, { adapterName: 'testbed', adapterHasCastLocale: false })
+    const result = validateFlow(flow, { adapterName: 'testbed', adapterHasCastLocale: true })
     assert.deepEqual(result, { ok: true, errors: [] }, name + ' 校验失败: ' + JSON.stringify(result.errors))
   }
   const checks = await testbedAdapter.preflight()
@@ -314,4 +314,174 @@ test('setup-fail：setup 失败直接判环境问题（env:true / exit 2），st
   const done = events.find((e) => e.type === 'done')
   assert.equal(done.env, true)
   assert.equal(done.pass, false)
+})
+
+test('mock-fulfill：fulfill 伪造响应 → clear 恢复真实响应（网络记录仍分层捕获）', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'mock-fulfill')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  assert.equal(report.steps.find((s) => s.op === 'mock').detail, 'mock fulfill /api/mock-target 200')
+  const mocked = report.network.requests.find((r) => r.url.includes('/api/mock-target'))
+  assert.ok(mocked, 'mock 请求仍进网络捕获清单: ' + JSON.stringify(report.network.requests))
+  assert.equal(mocked.status, 200)
+  assert.equal(mocked.count, 2)
+})
+
+test('mock-abort：abort 拦截 → 页面 fetch 失败走错误态', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'mock-abort')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  assert.equal(report.steps.find((s) => s.op === 'mock').detail, 'mock abort /api/mock-target')
+  const failedReq = report.network.requests.find((r) => r.url.includes('/api/mock-target'))
+  assert.ok(failedReq, '失败请求也记录: ' + JSON.stringify(report.network.requests))
+  assert.equal(failedReq.status, 0)
+})
+
+test('mock bodyFile：按 cwd 读文件伪造 JSON 响应（Content-Type 由扩展名推导）', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-mock-body-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(tmp, 'mock-body.json'), JSON.stringify({ title: '文件标题' }))
+  const flow = {
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'mock-bodyfile',
+    target: 'testbed',
+    steps: [
+      { op: 'goto', path: '/fixture.html' },
+      { op: 'wait', target: '#mock-btn', timeout: 2000 },
+      { op: 'mock', urlPattern: '/api/mock-target', action: 'fulfill', bodyFile: 'mock-body.json' },
+      { op: 'click', target: 'text=加载伪数据' },
+      { op: 'wait', target: '#mock-result', timeout: 2000 },
+      { op: 'assert', target: '#mock-result', text: 'data:文件标题' },
+    ],
+  }
+  const result = await runFlow(flow, {
+    adapter: testbedAdapter,
+    cwd: tmp,
+    outDir: path.join(tmp, 'smoke-out'),
+    stream: null,
+    heartbeatMs: 0,
+    retryDelayMs: 5,
+  })
+  assert.equal(result.exitCode, 0, JSON.stringify(result.report.steps.filter((s) => !s.ok)))
+  assert.equal(result.report.pass, true)
+})
+
+test('locale 锁：flow.locale 经 adapter.castLocale 在 steps 前生效（reload 后读新语言）', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'locale')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  const assertStep = report.steps.find((s) => s.op === 'assert')
+  assert.equal(assertStep.ok, true)
+})
+
+test('trace：flow.trace 产 smoke-out/<name>/trace.zip，路径写进报告与 done 事件', async (t) => {
+  const { tmp, report, exitCode, events } = await runTestbed(t, 'trace')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.trace, 'smoke-out/trace/trace.zip')
+  const zip = path.join(tmp, report.trace)
+  assert.ok(fs.existsSync(zip), 'trace.zip 应存在')
+  assert.ok(fs.statSync(zip).size > 0)
+  const done = events.find((e) => e.type === 'done')
+  assert.equal(done.trace, 'smoke-out/trace/trace.zip')
+})
+
+test('stalled-batch：batch 模式下长时间无进展发 stalled 事件并记入报告，不打断流程', async (t) => {
+  const { report, exitCode, events } = await runTestbed(t, 'stalled-batch')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  assert.ok(Array.isArray(report.stalled) && report.stalled.length >= 1, JSON.stringify(report.stalled))
+  const stall = report.stalled[0]
+  assert.equal(stall.op, 'sleep')
+  assert.equal(stall.stepIndex, 1)
+  assert.ok(stall.snapshot && typeof stall.snapshot.url === 'string')
+  assert.ok(stall.snapshot.visibleSummary.length > 0)
+  assert.ok(stall.snapshot.screenshot.startsWith('smoke-out/stalled-batch/stall-step'))
+  assert.equal(report.steps[1].stalled, true)
+  const stallEvent = events.find((e) => e.type === 'stalled')
+  assert.ok(stallEvent)
+  assert.equal(stallEvent.stepIndex, 1)
+  assert.equal(stallEvent.op, 'sleep')
+  assert.ok(stallEvent.snapshot && stallEvent.snapshot.step === 1)
+})
+
+test('dry-run：found visible + pending (loading)，只找不点、只读 op 照常、pass 仅代表选择器校验通过', async (t) => {
+  const { tmp, report, exitCode, events } = await runTestbed(t, 'dry-run-loading', { mode: 'dry-run' })
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.mode, 'dry-run')
+  assert.equal(report.pass, true)
+  assert.equal(report.steps[1].detail, 'would click: found 1 (visible)')
+  assert.equal(report.steps[1].dryRun.classification, 'found')
+  assert.match(report.steps[2].detail, /pending \(loading\): click 0 matches for #no-such-target/)
+  assert.equal(report.steps[2].dryRun.classification, 'pending')
+  assert.equal(report.pending.length, 1)
+  assert.equal(report.pending[0].index, 2)
+  assert.equal(report.pending[0].classification, 'loading')
+  // 只读 screenshot 照常执行
+  assert.ok(report.screenshots.includes('smoke-out/dry-run-loading/dry-run-shot.png'))
+  assert.ok(fs.existsSync(path.join(tmp, 'smoke-out/dry-run-loading/dry-run-shot.png')))
+  assert.equal(events[0].mode, 'dry-run')
+})
+
+test('dry-run 三分判据②：cascade（前序派发已 0 matches，网络静默后仍 pending 不判 suspect）', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'dry-run-cascade', { mode: 'dry-run' })
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  assert.deepEqual(report.pending.map((p) => p.classification), ['loading', 'cascade'])
+  assert.match(report.steps[1].detail, /pending \(loading\)/)
+  assert.match(report.steps[3].detail, /pending \(cascade\)/)
+})
+
+test('dry-run 三分判据③：网络静默且更早派发全命中 → 0 matches (suspect) 判失败', async (t) => {
+  const { report, exitCode, events } = await runTestbed(t, 'dry-run-suspect', { mode: 'dry-run' })
+  assert.equal(exitCode, 1)
+  assert.equal(report.pass, false)
+  assert.equal(report.mode, 'dry-run')
+  assert.equal(report.failedStep, 2)
+  assert.equal(report.steps[2].reason, 'selector-suspect')
+  assert.match(report.steps[2].detail, /0 matches \(suspect\) for #missing-suspect/)
+  assert.equal(report.steps[2].dryRun.classification, 'suspect')
+  assert.deepEqual(report.pending, [])
+  const failEvent = events.find((e) => e.type === 'step-fail')
+  assert.equal(failEvent.reason, 'selector-suspect')
+})
+
+test('dry-run：mock / evaluate / request 等无目标派发 op 整条跳过、不注册路由', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-dryrun-skip-'))
+  try {
+    const flow = {
+      kind: 'smoke-flow',
+      version: 1,
+      name: 'dry-run-skip',
+      target: 'testbed',
+      steps: [
+        { op: 'goto', path: '/fixture.html' },
+        { op: 'mock', urlPattern: '/api/mock-target', action: 'fulfill', json: { title: 'x' } },
+        { op: 'evaluate', js: '() => 1', save: 'dryVal' },
+        { op: 'log', message: 'dryVal=${dryVal}' },
+        { op: 'request', urlPattern: '/api/echo', status: 200, timeout: 100 },
+        { op: 'key', key: 'Escape' },
+        { op: 'screenshot', name: 'skip-shot' },
+      ],
+    }
+    const result = await runFlow(flow, {
+      adapter: testbedAdapter,
+      cwd: tmp,
+      outDir: path.join(tmp, 'smoke-out'),
+      stream: null,
+      heartbeatMs: 0,
+      retryDelayMs: 5,
+      mode: 'dry-run',
+    })
+    assert.equal(result.exitCode, 0, JSON.stringify(result.report.steps.filter((s) => !s.ok)))
+    assert.equal(result.report.pass, true)
+    assert.equal(result.report.steps[1].detail, 'skipped (dry-run): mock（不注册路由）')
+    assert.match(result.report.steps[2].detail, /skipped \(dry-run\): evaluate/)
+    assert.equal(result.report.steps[3].detail, 'dryVal=<dry-run>')
+    assert.match(result.report.steps[4].detail, /skipped \(dry-run\): request/)
+    assert.match(result.report.steps[5].detail, /skipped \(dry-run\): key/)
+    assert.ok(fs.existsSync(path.join(tmp, 'smoke-out', 'dry-run-skip', 'skip-shot.png')))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })

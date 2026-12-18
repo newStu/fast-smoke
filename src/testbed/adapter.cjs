@@ -38,6 +38,14 @@ function handler(req, res) {
     sendJson(res, 200, { ok: true, q: url.searchParams.get('q') || '' })
     return
   }
+  if (url.pathname === '/api/mock-target') {
+    sendJson(res, 200, { title: '真实标题' })
+    return
+  }
+  if (url.pathname === '/api/slow') {
+    setTimeout(() => sendJson(res, 200, { ok: true }), 300)
+    return
+  }
   sendJson(res, 404, { ok: false, error: 'not found' })
 }
 
@@ -67,6 +75,8 @@ module.exports = defineAdapter({
       })
       const context = await browser.newContext({ viewport })
       const page = await context.newPage()
+      const base = 'http://127.0.0.1:' + port
+      await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 15000 })
       let closed = false
       const close = async () => {
         if (closed) return
@@ -78,12 +88,20 @@ module.exports = defineAdapter({
       return {
         page,
         close,
-        baseUrl: 'http://127.0.0.1:' + port,
+        baseUrl: base,
       }
     } catch (err) {
       try { if (browser) await browser.close() } catch (_err) { /* ignore */ }
       await new Promise((resolve) => server.close(() => resolve()))
       throw err
     }
+  },
+
+  /** 模拟 locale 锁：写 localStorage 后 reload 生效（fixture 把值渲染到 #locale-label）。 */
+  async castLocale(page, locale) {
+    await page.evaluate((value) => {
+      try { localStorage.setItem('smoke-testbed-locale', String(value)) } catch (_err) { /* ignore */ }
+    }, locale)
+    await page.reload({ waitUntil: 'load', timeout: 15000 })
   },
 })
