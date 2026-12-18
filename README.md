@@ -1,48 +1,57 @@
 # smoke-runner — 通用冒烟流程 Runner 公共核
 
-> 方案：[tools/docs/处理中/通用冒烟流程Runner方案.md](../docs/处理中/通用冒烟流程Runner方案.md)（P1 公共核已落地；P2a/P2b/P3/P4 未做）。
+> 方案：[tools/docs/已处理/通用冒烟流程Runner方案.md](../docs/已处理/通用冒烟流程Runner方案.md)（最终态快照 [最终需求](../docs/最终需求/通用冒烟流程Runner方案.md)）。
 > 反向依赖：公共核零项目知识，各项目自带 `scripts/smoke-adapter.cjs` 引入本核；不建 workspace、不装 `file:` 依赖。
+> 使用配方见 skill [.claude/skills/smoke-flow/SKILL.md](../../.claude/skills/smoke-flow/SKILL.md)。
 
 ## 用法
 
 ```bash
-# 跑一份 flow（事件流 JSONL 写 stdout，摘要写 stderr；报告/截图/事件流落 <cwd>/smoke-out/）
+# 在项目 cwd 跑 flow（事件流 JSONL 写 stdout，摘要写 stderr；报告/截图/事件流落 <cwd>/smoke-out/）
 node ../smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
 
-# 其他开关（P1 已实现）
-#   --keep        跑完保留浏览器 / Electron 进程供人工排查（不 close、不清临时目录；进程常驻，Ctrl+C 结束）
-#   --repeat N    连跑 N 遍（每遍完整重启环境，只比结论 pass/failedStep/exitCode）
-# 占位未实现（P2b）：--dry-run / --live / --trace（当前报「未实现」退出 1）
+# 项目入口（各项目 package.json "smoke"）
+cd tools/agent-console && npm run smoke -- scripts/flows/runs-score-filter.json
+cd tools/learning-hub && npm run smoke -- scripts/flows/boot-files.json
 
-# 自测（node --test，含 testbed 真实 Edge 回归）
+# 开关
+#   --keep              跑完保留浏览器 / Electron 进程供排查（不 close、不清临时目录）
+#   --repeat N          连跑 N 遍（每遍完整重启环境，只比结论 pass/failedStep/exitCode；live 不支持）
+#   --dry-run           只找不点：选择器分诊 + 0 matches 三分判据（pending / suspect）
+#   --live              交互模式：本机回环控制通道（127.0.0.1 + x-smoke-token 头）
+#   --control-port N    live 控制端口（缺省 39800 起后扫；0 = 随机）
+#   --trace             Playwright tracing → smoke-out/<name>/trace.zip
+
+# 公共核自测（node --test：纯函数 + 假 executor 协议层 + 真 Edge testbed + live）
 cd tools/smoke-runner && npm test
 ```
 
-退出码：`0` pass / `1` 功能失败或 flow 校验失败 / `2` 环境起不来（`env: true`，含适配器 launch 失败、setup 失败）。
+退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
 
-程序化入口：`require('./tools/smoke-runner/src/export.cjs')` 导出 `defineAdapter` / `runFlow(flow, { adapter, ... })` / `validateFlow` / 报告纯函数。
+程序化入口：`require('./tools/smoke-runner/src/export.cjs')`。
 
 ## 落点与文件地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N`；`--dry-run` / `--live` / `--trace` 占位报未实现 |
-| `src/export.cjs` | 公共核程序化出口 |
-| `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行 |
-| `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 JSONL + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + repeat 汇总 |
+| `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace`；live 就绪时 stderr 打控制入口（含 token） |
+| `src/export.cjs` | 公共核程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
+| `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
+| `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + 预检 + dry-run 分流 + stall 监视 + trace 生命周期 + live 边界/暂停/失败暂停/停止 + repeat 汇总 |
+| `src/live.cjs` | live 控制服务：127.0.0.1 + Host 校验 + `x-smoke-token` 头；`state/op/pause/resume/stop`；op 队列边界执行（paused/stalled 即消化）；控制事件镜像事件流 |
 | `src/executor.cjs` | 执行器抽象面方法清单 + `defineAdapter` 适配器契约 |
-| `src/executors/playwright.cjs` | 执行内核实现 #1：op → Playwright API；`smoke-text` / `smoke-text-contains` 自定义选择器引擎；网络 / console 捕获；diagnostics |
-| `src/report.cjs` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、落盘（纯函数 + 写文件） |
-| `src/constants.cjs` | 默认超时 / 心跳 / 重试间隔 / 诊断条数单源 |
-| `src/lib/textSelector.cjs` | `text=` / `text*=` 匹配纯函数（trim + 空白折叠 + 大小写敏感；可见；后代数最少） |
-| `src/lib/targetSelector.cjs` | target → Playwright 选择器翻译（`text=` → `smoke-text=`，payload encodeURIComponent） |
+| `src/executors/playwright.cjs` | 执行内核实现 #1：op → Playwright API；`smoke-text` / `smoke-text-contains` 选择器引擎；网络 / console 捕获；`mock` / `inspectTarget` / `progressProbe` / `getNetworkState` / tracing；diagnostics |
+| `src/report.cjs` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、可选 `pending` / `stalled` / `stopped`、落盘 |
+| `src/constants.cjs` | 阈值单源：wait 10s / heartbeat 5s / retry 500ms / stallAfter 20s / settledQuiet 2s / 控制端口 39800+100 / 诊断条数等 |
+| `src/lib/dryRun.cjs` | dry-run 0 matches 三分判据纯函数（loading / cascade / suspect）与文案 |
+| `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
 | `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |
 | `src/lib/navigation.cjs` | goto URL 解析（`flow.baseUrl` > launch `baseUrl` > adapter `baseUrl`） |
-| `src/testbed/` | 内部适配器 + 埋坑 fixture 页 + `flows/*.json` 回归面 |
-| `test/*.test.cjs` | `node --test`：schema / 选择器 / 网络 / 报告 / engine 假 executor / testbed 真 Edge / CLI |
+| `src/testbed/` | 内部适配器 + 埋坑 fixture 页（`?quiet=1` 静止模式）+ `flows/*.json` 回归面（18 份） |
+| `test/*.test.cjs` | node --test：schema / 选择器 / 网络 / 报告 / dryRun / 假 executor 协议层 / 真 Edge testbed / live / CLI |
 
-第三方依赖仅 `playwright-core` 一个，`package.json` 钉精确版本 `1.65.1`（与 `tools/mycompany` 的 `^1.49.0` 对齐，升级两侧同批升；升级先跑 `npm test` 全套）。
+第三方依赖仅 `playwright-core` 一个，`package.json` 钉精确 `1.65.1`（与 `tools/mycompany` 的 `^1.49.0` 对齐；升级先跑 `npm test` 全套）。
 
 ## 适配器契约（项目侧）
 
@@ -51,56 +60,75 @@ cd tools/smoke-runner && npm test
 const { defineAdapter } = require('../../smoke-runner/src/executor.cjs')
 module.exports = defineAdapter({
   name: 'my-project',                       // flow.target 若写必须等于它
-  baseUrl: 'http://127.0.0.1:2815',         // 可选默认入口
-  async preflight() { return [{ check, ok, hint }] },  // P1 不调用（P2a 做 envChecks）
-  async launch({ flow, keep, mode }) {      // 起浏览器 / Electron，返回已连的 Playwright page
-    return { page, close: async () => {}, baseUrl }   // baseUrl 可覆盖 adapter.baseUrl；close 杀整树 + 清临时目录
+  baseUrl: 'http://127.0.0.1:2815',         // 可选默认入口（launch 返回的 baseUrl 可覆盖）
+  async preflight() { return [{ check, ok, hint }] }, // 启动前逐项查前置；失败 → env:true + envChecks 清单 + exit 2
+  async launch({ flow, keep, mode }) {      // 起浏览器 / Electron，返回已连且就绪的 Playwright page
+    return { page, close: async () => {}, baseUrl }
   },
   async castLocale(page, locale) {},        // 可选；flow 写 locale 但适配器没实现 → 校验期报错
 })
 ```
 
-`launch` 负责起进程；executor 拿到 `page` 后只走 Playwright page API。`--keep` 时 engine 不调 `close()`（repeat 只有最后一遍保留进程）。
+- engine 在 `launch` 前调 `preflight()`；任一 `ok:false` 即退 2、不启动浏览器 / Electron，`envChecks` 放完整清单；preflight 抛错 / 非数组按单条失败。
+- `launch` 负责起进程；executor 拿到 `page` 后只走 Playwright page API。`--keep` 时引擎不调 `close()`。
+- 已有适配器：`tools/agent-console/scripts/smoke-adapter.cjs`（name `agent-console`，6 项 preflight、msedge + 临时 profile、castLocale 写 `agentConsoleLocale`）、`tools/learning-hub/scripts/smoke-adapter.cjs`（name `learning-hub`，3 项 preflight、`_electron.launch` 临时资料根/userData、castLocale 写 `hub:settings.lang`）。
 
-## flow 文件（契约 v1）与 op 清单
+## flow 文件（契约 v1）
 
-顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`setup?[]`、`steps[]`（非空）。
+顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
 
-op 清单同方案「op 原语（V1 清单）」。P1 实现期钉死的细节（完整说明见方案「实现记录（P1）」）：
-- 目标类 op 支持 `index`（0 起始，`locator.nth`）；`click.offset = { x, y }`；`scroll` 用 `to: top|bottom`（置 `scrollTop`）或 `x/y`（hover 后 `mouse.wheel`）；`selectOption.optionTarget` 默认 `[role="option"]`，按归一化文本（trim + 折叠空白 + 大小写敏感）精确匹配可见选项。
-- `assert` 是即时断言（不等）：`exists` / `hidden` / `text` / `contains` / `count` 至少其一；`text` / `contains` 只接受唯一可见匹配，否则报 `assert-mismatch`（`expected` / `actual` 进事件与报告）。
-- `evaluate.js` 支持函数字面量 / IIFE / 表达式 / 语句体；校验期用 `new Function` 只编译不执行（`${var}` 占位先替换）；表达式求值为函数时自动调用；返回值 `save` 进流程变量；detail 截断 200 字符。
-- `${var}` 插值字段：`url` / `path` / `target` / `value` / `label` / `js` / `name` / `message`；引用必须由前面的 `evaluate.save` 定义（setup 在 steps 之前）。
-- `request.urlPattern`：`/pattern/flags`（flags ∈ `dgimsuvy`）按正则，其余按子串；`status` 指定时等响应状态，未指定时 in-flight 也算。
-- P1 未实现：`mock`（schema 通过，运行报 `not-implemented`）；`--dry-run` / `--live` / `--trace`；非 batch 模式。
+op 清单与细节（完整契约见方案「实现记录 P1/P2b」）：
 
-选择器：CSS 直传；`text=xxx` 精确、`text*=xxx` 包含（自定义选择器引擎，仍走 Playwright strict / auto-wait / actionability）。
+- 目标类可选 `index`（0 起始，`locator.nth`）；`click.offset={x,y}`；`scroll` 用 `to: top|bottom` 或 `x/y`；`selectOption.optionTarget` 默认 `[role="option"]`（naive-ui 用 `.n-base-select-option`）。
+- `assert` 即时断言：`exists` / `hidden` / `text` / `contains` / `count` 至少其一；`text/contains` 只接受唯一可见匹配；失败 `assert-mismatch`（带 expected / actual）。
+- `evaluate.js` 支持函数字面量 / IIFE / 表达式 / 语句体；表达式求值为函数时自动调用；`save` 存变量；detail 截断 200 字符；dry-run 中跳过并置占位 `<dry-run>`。
+- `${var}` 插值字段：`url/path/target/value/label/js/name/message`，引用必须由前面的 `evaluate.save` 定义。
+- `request.urlPattern`：`/pattern/flags` 正则，其余子串；`status` 指定时等响应状态，否则 in-flight 也算；超时 `request-missing` 带 `requestsTail`。
+- `mock`：`urlPattern` 同 request 语义；`abort` / `fulfill`（默认 status 200；`json` 或 `bodyFile` 相对 cwd，互斥）；可叠加；`clear:true` 按原 `urlPattern` 卸载已注册路由；与网络捕获分层（mock 响应仍被捕获，abort 记 0）；dry-run 整条跳过不注册。
+- 选择器：CSS 直传；`text=xxx` 精确、`text*=xxx` 包含（自定义引擎，仍走 Playwright strict / auto-wait / actionability）。
 
-## 输出（默认 `<cwd>/smoke-out/`，`tools/smoke-runner/.gitignore` 已忽略）
+### 运行模式
+
+- **batch（默认）**：完整跑 + 报告 + 事件流 `smoke-out/<name>.live.jsonl`；`page-error` 重试 1 次；失败附 `fail-step<N>.png` + 诊断包 snapshot；结束截 `final.png`。
+- **dry-run**：不派发事件 / 不跑 page JS / 不注册 mock；只读 op 照常。派发 op 报 `would <op>: found N (visible|hidden)`、`pending (loading|cascade): ... 0 matches ...`、`would <op>: 0 matches (suspect) for <target>`（失败 `selector-suspect`）；无目标派发报 `skipped (dry-run)`。报告 `mode:'dry-run'` + `pending[]`；`pass` 仅表示选择器校验通过（pending 不算失败；依赖前序派发的只读断言会如实失败）。
+- **live**：控制通道（见下）；`stall` 默认就地暂停等指令；`step-fail` 默认暂停等指令；`stop` 随时生效（`stopped:true`、退出 1）；`--live` 与 `--repeat`/`--dry-run` 互斥。
+- **stall（batch/live）**：步骤进行中超过 `stallAfter` 无进展（无网络活动 + DOM childList/characterData 无变化 + URL 不变）→ 发 `stalled` 事件 + `stall-step<N>.png` + snapshot；batch 不打断记入报告 `stalled[]`，live 额外暂停。
+- **trace**：`flow.trace:true` 或 `--trace` → `smoke-out/<name>/trace.zip`（报告 `trace` 与 `done.trace`）。
+
+### live 控制通道（仅 `--live`）
+
+- 只绑 `127.0.0.1`；端口 `--control-port`（0 随机）或 39800 起后扫；随机 token 走请求头 `x-smoke-token`（不进 query）；要求本机 `Host`（`127.0.0.1` / `localhost` / `[::1]`）。
+- 仅 `POST /command`，JSON body `{ "command": "state" | "op" | "pause" | "resume" | "stop", "op"?: {...} }`。
+- `state` → `{ok,command:'state',state:{...snapshot, flow, mode, paused, stalled, aborted, stepRunning, pendingOps, currentStep, totalSteps, currentOp, phase}}`（另截 `state-<n>.png`）。
+- `op` → 校验 → 入队，步骤边界执行（paused / stalled 即时消化）；响应 `{ok,command:'op',op,detail,ms}` 或 `{ok:false,error,reason,...}`；不写回 flow。
+- `pause` / `resume` 步骤边界生效；`stop` 随时生效。
+- 每条指令结果同步回 JSON 并镜像事件 `{type:'control', id, command, ok, result}` 进事件流（transcript 可回放）；token 不进报告 / 事件 / URL query。
+- CLI live 就绪时 stderr 打：`[smoke-run] live control ready: http://127.0.0.1:<port>/command token=<token> header=x-smoke-token`。
+
+## 输出（默认 `<cwd>/smoke-out/`，各项目 .gitignore 已忽略）
 
 ```
 smoke-out/<name>.json              # smoke-report v1
 smoke-out/<name>.live.jsonl        # 事件流 JSONL（与 stdout 镜像）
 smoke-out/<name>/final.png         # 终态全页截图（无论 pass/fail）
 smoke-out/<name>/fail-step<N>.png  # 失败步时刻截图（N = 报告 steps[].index，0 起始）
+smoke-out/<name>/stall-step<N>.png # stalled 时刻截图
+smoke-out/<name>/state-<n>.png     # live state 指令截图
 smoke-out/<name>/<shot>.png        # screenshot op
+smoke-out/<name>/trace.zip         # --trace / flow.trace
 ```
 
-报告字段见方案「报告契约」；P1 追加字段：失败步带 `reason` / `retried?` / `expected?` / `actual?` / `snapshot`，每步带 `phase: 'setup'|'steps'`；repeat 时附 `repeat: { count, consistent, runs[], steps[{index,op,minMs,maxMs}] }`（顶层主体取第一遍，`durationMs` 为各遍之和）；launch 失败报告 `envChecks` 放 `adapter.launch (<name>)` 失败项。
+报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/durationMs`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`。
 
-事件（`{ kind:'smoke-event', version:1, flow, ts, type, ... }`，`ts` 为 epoch ms；repeat 时每条带 `run`）：`started` / `step-start` / `step-waiting` / `step-ok` / `step-fail` / `console-error` / `request`（仅 5xx 或失败请求）/ `done`。步骤事件带 `stepIndex` / `totalSteps` / `op`（另带 `phase`、`target`），环境事件不带。
+事件（`{ kind:'smoke-event', version:1, flow, ts, type, ... }`，repeat 带 `run`）：`started` / `step-start` / `step-waiting`（长等待心跳，`elapsedMs`）/ `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。步骤事件带 `stepIndex/totalSteps/op/phase`（+`target?`），环境事件不带。
 
 ## 安全与脱敏
 
 - flow 文件按代码对待（`evaluate` 可执行任意页面 JS）；跑外来 flow 前先读。
 - 报告与事件里 URL query 值一律打码为 `***`（保留 path / 参数名 / hash）；console 文本内嵌 URL 同规则。
-- 浏览器实例与临时 profile / 资料根归适配器 `launch` / `close` 管理，用完即杀（`--keep` 除外）。
+- 控制通道三件套：只绑 127.0.0.1 + Host 校验 + 自定义头 token（不进 URL query）。
+- 浏览器实例 / 临时 profile / 临时资料根归适配器 `launch` / `close` 管理，用完即杀（`--keep` 除外）；适配器启动前清扫超过 24h 的同前缀残留。
 
 ## testbed（自测面）
 
-`src/testbed/adapter.cjs` 起临时 http + `fixture.html`，`chromium.launch({ channel: 'msedge', headless: true })`（`SMOKE_RUNNER_CHANNEL` 可覆盖 channel）；`npm test` 里跑 10 份回归 flow：`basic-pass`（auto-wait / 隐藏同名 / 双实例 / 重挂载 / 假下拉 / 输入键盘 / 悬停 / 滚动 / 网络 / 变量插值 / 截图）、`smoke-pass`（repeat / CLI）、`select-option`、`console-error`、`fail-ambiguous`、`fail-not-found`、`fail-assert`、`fail-request`、`fail-page-error`、`setup-fail`。它只验共享引擎 + 执行器映射；适配器层能力（Electron 握手 / 真应用启动 / preflight）留给 P2a/P3 真环境。
-
-## 已知边界（P1 范围）
-
-- 未做 P2a/P2b/P3/P4：agent-console / learning-hub 适配器、preflight envChecks、live 控制通道、trace.zip、mock 拦截、dry-run 三档、locale 锁、`smoke-flow` skill、根文档回写。
-- `--keep` 下 CLI 进程会随 Playwright 子进程常驻，按 Ctrl+C 结束。
+`src/testbed/adapter.cjs` 起临时 http + `fixture.html`（`?quiet=1` 静止模式），`chromium.launch({ channel: 'msedge', headless: true })`（`SMOKE_RUNNER_CHANNEL` 可覆盖）。回归 flow 18 份：`basic-pass` / `smoke-pass` / `select-option` / `console-error` / `fail-ambiguous` / `fail-not-found` / `fail-assert` / `fail-request` / `fail-page-error` / `setup-fail` + `mock-fulfill` / `mock-abort` / `locale` / `trace` / `stalled-batch` / `dry-run-loading` / `dry-run-cascade` / `dry-run-suspect`；live 控制通道在 `test/live.test.cjs` 用内联 flow 覆盖。testbed 只验共享引擎 + 执行器映射；适配器层（Electron 握手 / 真应用启动 / preflight）由 `tools/agent-console` 与 `tools/learning-hub` 的真流程验证。
