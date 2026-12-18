@@ -509,3 +509,119 @@ test('非 batch 模式报未实现', async (t) => {
     (err) => err instanceof SmokeError && err.kind === 'not-implemented',
   )
 })
+
+test('--repeat 3：每遍完整重启环境，只比结论，报告附 repeat 节；事件流带 run', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter()
+  const harness = makeHarness()
+  const flow = makeFlow([
+    { op: 'click', target: '#x' },
+    { op: 'log', message: 'ok' },
+  ])
+  const result = await run(flow, { adapter, harness, options: { tmp, extra: { repeat: 3 } } })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.report.pass, true)
+  assert.equal(state.launchCalls.length, 3)
+  assert.equal(state.closeCount, 3)
+  assert.equal(result.report.repeat.count, 3)
+  assert.equal(result.report.repeat.consistent, true)
+  assert.equal(result.report.repeat.runs.length, 3)
+  assert.deepEqual(result.report.repeat.runs.map((r) => r.run), [0, 1, 2])
+  assert.deepEqual(result.report.repeat.runs.map((r) => r.exitCode), [0, 0, 0])
+  assert.equal(result.report.repeat.steps.length, 2)
+  assert.deepEqual(result.report.repeat.steps.map((s) => s.index), [0, 1])
+  for (const step of result.report.repeat.steps) {
+    assert.ok(step.minMs <= step.maxMs)
+    assert.equal(typeof step.op, 'string')
+  }
+  // 顶层主体取第一遍
+  assert.deepEqual(result.report.steps, result.runs[0].report.steps)
+  // 三遍事件按 append 写进同一 live.jsonl，各带 run
+  const events = readEvents(result.livePath)
+  assert.equal(events.filter((e) => e.type === 'started').length, 3)
+  assert.ok(events.filter((e) => e.type === 'started').every((e) => e.repeat === 3 && typeof e.run === 'number'))
+  const starts = events.filter((e) => e.type === 'step-start')
+  assert.equal(starts.length, 6)
+  assert.deepEqual([...new Set(starts.map((e) => e.run))].sort(), [0, 1, 2])
+  const dones = events.filter((e) => e.type === 'done')
+  assert.equal(dones.length, 3)
+  assert.deepEqual(dones.map((e) => e.run), [0, 1, 2])
+  assert.equal(result.runs.length, 3)
+})
+
+test('--repeat：某遍结论不同 → 整体 fail，consistent:false，failedStep 取失败那遍', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter()
+  const harness = makeHarness()
+  let factoryCalls = 0
+  const flakyFactory = (args) => {
+    const index = factoryCalls
+    factoryCalls += 1
+    const executor = harness.factory(args)
+    if (index === 1) {
+      const original = executor.click
+      executor.click = async (op) => {
+        if (op.target === '#flaky') throw new SmokeError('target-not-found', 'second run flaked')
+        return original(op)
+      }
+    }
+    return executor
+  }
+  const flow = makeFlow([
+    { op: 'click', target: '#flaky' },
+    { op: 'log', message: 'after' },
+  ])
+  const result = await run(flow, {
+    adapter,
+    harness,
+    options: { tmp, extra: { repeat: 3, executorFactory: flakyFactory } },
+  })
+  assert.equal(result.exitCode, 1)
+  assert.equal(result.report.pass, false)
+  assert.equal(result.report.repeat.consistent, false)
+  assert.equal(result.report.failedStep, 0)
+  assert.deepEqual(result.report.repeat.runs.map((r) => r.pass), [true, false, true])
+  assert.deepEqual(result.report.repeat.runs.map((r) => r.failedStep), [null, 0, null])
+  assert.deepEqual(result.report.repeat.runs.map((r) => r.exitCode), [0, 1, 0])
+  assert.equal(state.launchCalls.length, 3)
+  assert.equal(state.closeCount, 3)
+  const events = readEvents(result.livePath)
+  const fails = events.filter((e) => e.type === 'step-fail')
+  assert.equal(fails.length, 1)
+  assert.equal(fails[0].run, 1)
+  assert.equal(fails[0].reason, 'target-not-found')
+})
+
+test('--repeat：首遍环境失败即停，repeat 标遍数不足不一致，exit 2', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter({
+    launchImpl: async () => { throw new Error('no edge') },
+  })
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), {
+    adapter,
+    harness: makeHarness(),
+    options: { tmp, extra: { repeat: 3 } },
+  })
+  assert.equal(result.exitCode, 2)
+  assert.equal(result.report.env, true)
+  assert.equal(result.report.pass, false)
+  assert.equal(result.report.repeat.count, 3)
+  assert.equal(result.report.repeat.consistent, false)
+  assert.equal(result.report.repeat.runs.length, 1)
+  assert.equal(state.launchCalls.length, 1)
+  assert.equal(result.report.envChecks[0].ok, false)
+})
+
+test('--repeat 与 --keep：只有最后一遍保留进程，前几遍照常 close', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter, state } = makeAdapter()
+  const result = await run(makeFlow([{ op: 'log', message: 'x' }]), {
+    adapter,
+    harness: makeHarness(),
+    options: { tmp, extra: { repeat: 2, keep: true } },
+  })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.report.pass, true)
+  assert.deepEqual(state.launchCalls.map((call) => call.keep), [false, true])
+  assert.equal(state.closeCount, 1)
+})

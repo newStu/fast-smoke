@@ -82,10 +82,6 @@ async function main(argv) {
     process.stdout.write(USAGE + '\n')
     return 0
   }
-  if (parsed.repeat > 1) {
-    process.stderr.write('[smoke-run] 未实现：--repeat 将在 repeat 批启用\n')
-    return 1
-  }
   const cwd = process.cwd()
   const adapterPath = path.resolve(cwd, parsed.adapter)
   const flowPath = path.resolve(cwd, parsed.flow)

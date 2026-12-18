@@ -20,7 +20,7 @@ const { validateFlow, FLOW_VERSION } = require('./flowSchema.cjs')
 const { assertExecutorShape } = require('./executor.cjs')
 const { FlowValidationError, SmokeError, classifyPlaywrightError, stripAnsi } = require('./errors.cjs')
 const { interpolateStep } = require('./lib/vars.cjs')
-const { buildReport, exitCodeForReport, writeReport } = require('./report.cjs')
+const { buildReport, exitCodeForReport, combineRepeatReports, writeReport } = require('./report.cjs')
 
 const EVENT_KIND = 'smoke-event'
 const EVENT_VERSION = 1
@@ -44,7 +44,7 @@ function createEventWriter({ flowName, livePath, stream, append = false, runInde
     emit(payload) {
       if (closed) return
       const event = { kind: EVENT_KIND, version: EVENT_VERSION, flow: flowName, ts: Date.now(), ...payload }
-      if (totalRuns > 1 && event.type !== 'started' && event.run === undefined) event.run = runIndex
+      if (totalRuns > 1 && event.run === undefined) event.run = runIndex
       const line = JSON.stringify(event) + '\n'
       try {
         fs.writeSync(fd, line)
@@ -236,56 +236,37 @@ function createEnvFailureReport({ flow, adapter, mode, durationMs, check, messag
 }
 
 /**
- * 运行一份已校验的 flow。
- * options: { adapter, cwd?, outDir?, mode?='batch', keep?, heartbeatMs?, retryDelayMs?,
- *            stream?=process.stdout, executorFactory?（测试注入）}
- * 返回 { report, exitCode, reportPath, livePath, flowOutDir }。
+ * 执行一遍 flow（完整环境生命周期：launch → executor → locale → steps → 截图 → close）。
+ * shared 由 runFlow 组装：cwd / outDir / livePath / stream / keep（本遍是否保留进程）/ executorFactory 等。
+ * 返回 { report, exitCode }（落盘与 repeat 汇总由 runFlow 负责）。
  */
-async function runFlow(flow, options = {}) {
-  const adapter = options.adapter
-  if (!adapter || typeof adapter.launch !== 'function') {
-    throw new Error('runFlow: 缺少 adapter（需传入 defineAdapter 的返回值）')
-  }
-  const validation = validateFlow(flow, {
-    adapterName: adapter.name,
-    adapterHasCastLocale: typeof adapter.castLocale === 'function',
-  })
-  if (!validation.ok) throw new FlowValidationError(validation.errors)
+async function executeRun(flow, shared) {
+  const {
+    adapter,
+    mode,
+    cwd,
+    flowName,
+    flowOutDir,
+    livePath,
+    stream,
+    keep,
+    heartbeatMs,
+    retryDelayMs,
+    executorFactory,
+    runIndex,
+    totalRuns,
+  } = shared
 
-  const mode = options.mode || 'batch'
-  if (mode !== 'batch') throw new SmokeError('not-implemented', '当前只实现 batch 模式（dry-run / live 在 P2b）')
-
-  const cwd = options.cwd || process.cwd()
-  const outDir = options.outDir || path.join(cwd, 'smoke-out')
-  const flowName = flow.name
-  const flowOutDir = path.join(outDir, flowName)
-  const reportPath = path.join(outDir, flowName + '.json')
-  const livePath = path.join(outDir, flowName + '.live.jsonl')
-  const keep = !!options.keep
-  const heartbeatMs = options.heartbeatMs === undefined ? C.DEFAULT_HEARTBEAT_MS : Number(options.heartbeatMs)
-  const retryDelayMs = options.retryDelayMs === undefined ? C.DEFAULT_RETRY_DELAY_MS : Number(options.retryDelayMs)
-  const stream = options.stream === undefined ? process.stdout : options.stream
-  const customFactory = typeof options.executorFactory === 'function' ? options.executorFactory : null
-  const executorFactory = customFactory || ((args) => require('./executors/playwright.cjs').createPlaywrightExecutor(args))
-
-  fs.mkdirSync(flowOutDir, { recursive: true })
-  // 自定义选择器引擎必须在页面创建前注册（先于 adapter.launch）
-  if (!customFactory) {
-    await require('./executors/playwright.cjs').ensureSelectorEngines()
-  }
-
-  const writer = createEventWriter({ flowName, livePath, stream, append: false })
+  const writer = createEventWriter({ flowName, livePath, stream, append: runIndex > 0, runIndex, totalRuns })
   const runStart = Date.now()
   const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length
-  writer.emit({ type: 'started', mode, totalSteps })
+  writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
   const finishEnvFailure = (check, message, durationMs = Date.now() - runStart) => {
     const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, check, message })
-    const exitCode = exitCodeForReport(runReport)
     writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, error: message })
     writer.close()
-    writeReport(runReport, reportPath)
-    return { report: runReport, exitCode, reportPath, livePath, flowOutDir }
+    return { report: runReport, exitCode: exitCodeForReport(runReport) }
   }
 
   let handle
@@ -298,6 +279,13 @@ async function runFlow(flow, options = {}) {
     return finishEnvFailure('adapter.launch (' + adapter.name + ')', message)
   }
 
+  let handleClosed = false
+  const closeHandle = async () => {
+    if (handleClosed || keep) return
+    handleClosed = true
+    try { await handle.close() } catch (_closeErr) {}
+  }
+
   let executor
   try {
     executor = executorFactory({
@@ -308,7 +296,7 @@ async function runFlow(flow, options = {}) {
     })
     assertExecutorShape(executor)
   } catch (err) {
-    try { if (!keep) await handle.close() } catch (_closeErr) {}
+    await closeHandle()
     const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '执行器初始化失败'
     return finishEnvFailure('executor.init (' + adapter.name + ')', message)
   }
@@ -318,7 +306,7 @@ async function runFlow(flow, options = {}) {
       await adapter.castLocale(handle.page, flow.locale)
     } catch (err) {
       try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
-      try { if (!keep) await handle.close() } catch (_closeErr) {}
+      await closeHandle()
       const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'castLocale 失败'
       return finishEnvFailure('adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', message)
     }
@@ -345,86 +333,178 @@ async function runFlow(flow, options = {}) {
   let envFailed = false
   let aborted = false
 
-  for (let index = 0; index < allOps.length && !aborted; index += 1) {
-    const { op, phase } = allOps[index]
-    const result = await executeStep({
-      executor,
-      ctx,
-      op,
-      index,
-      phase,
-      totalSteps,
-      writer,
-      vars,
-      heartbeatMs,
-      retryDelayMs,
-    })
-    const record = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
-    if (result.retried) record.retried = result.retried
-    if (!result.ok) {
-      record.reason = result.reason
-      if (result.expected !== undefined) record.expected = result.expected
-      if (result.actual !== undefined) record.actual = result.actual
-      if (result.snapshot) record.snapshot = result.snapshot
-    }
-    steps.push(record)
-    if (!result.ok) {
-      if (failedStep === null) failedStep = index
-      if (phase === 'setup') {
-        envFailed = true
-        aborted = true
-      } else if (stopOnFailure) {
-        aborted = true
+  try {
+    for (let index = 0; index < allOps.length && !aborted; index += 1) {
+      const { op, phase } = allOps[index]
+      const result = await executeStep({
+        executor,
+        ctx,
+        op,
+        index,
+        phase,
+        totalSteps,
+        writer,
+        vars,
+        heartbeatMs,
+        retryDelayMs,
+      })
+      const record = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
+      if (result.retried) record.retried = result.retried
+      if (!result.ok) {
+        record.reason = result.reason
+        if (result.expected !== undefined) record.expected = result.expected
+        if (result.actual !== undefined) record.actual = result.actual
+        if (result.snapshot) record.snapshot = result.snapshot
+      }
+      steps.push(record)
+      if (!result.ok) {
+        if (failedStep === null) failedStep = index
+        if (phase === 'setup') {
+          envFailed = true
+          aborted = true
+        } else if (stopOnFailure) {
+          aborted = true
+        }
       }
     }
+
+    let finalShot = null
+    try {
+      const abs = path.join(flowOutDir, 'final.png')
+      await executor.screenshotTo(abs, { fullPage: true })
+      finalShot = toRelPosix(cwd, abs)
+      screenshots.push(finalShot)
+    } catch (_shotErr) { /* 终态截图失败不掩盖主结果 */ }
+
+    let network = { total: 0, requests: [] }
+    let consoleErrors = []
+    try { network = executor.getNetworkSummary() } catch (_err) {}
+    try { consoleErrors = executor.getConsoleErrors() } catch (_err) {}
+
+    try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
+    await closeHandle()
+
+    const durationMs = Date.now() - runStart
+    const report = buildReport({
+      flow,
+      target: flow.target || adapter.name,
+      pass: failedStep === null && !envFailed,
+      env: envFailed,
+      mode,
+      envChecks: [],
+      failedStep,
+      steps,
+      network,
+      consoleErrors,
+      screenshots,
+      trace: null,
+      durationMs,
+    })
+    const exitCode = exitCodeForReport(report)
+    writer.emit({
+      type: 'done',
+      pass: report.pass,
+      env: report.env,
+      failedStep: report.failedStep,
+      durationMs: report.durationMs,
+      screenshot: finalShot,
+    })
+    writer.close()
+    return { report, exitCode }
+  } catch (err) {
+    // 兜底：非预期异常时也收掉执行器与页面，避免残留进程
+    try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
+    await closeHandle()
+    writer.close()
+    throw err
+  }
+}
+
+/**
+ * 运行一份已校验的 flow（支持 --repeat N：每遍完整重启环境，只比结论）。
+ * options: { adapter, cwd?, outDir?, mode?='batch', keep?, repeat?, heartbeatMs?, retryDelayMs?,
+ *            stream?=process.stdout, executorFactory?（测试注入）}
+ * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs }。
+ */
+async function runFlow(flow, options = {}) {
+  const adapter = options.adapter
+  if (!adapter || typeof adapter.launch !== 'function') {
+    throw new Error('runFlow: 缺少 adapter（需传入 defineAdapter 的返回值）')
+  }
+  const validation = validateFlow(flow, {
+    adapterName: adapter.name,
+    adapterHasCastLocale: typeof adapter.castLocale === 'function',
+  })
+  if (!validation.ok) throw new FlowValidationError(validation.errors)
+
+  const mode = options.mode || 'batch'
+  if (mode !== 'batch') throw new SmokeError('not-implemented', '当前只实现 batch 模式（dry-run / live 在 P2b）')
+
+  const repeatCount = options.repeat === undefined ? C.DEFAULT_REPEAT : Number(options.repeat)
+  if (!Number.isInteger(repeatCount) || repeatCount < 1) {
+    throw new Error('runFlow: repeat 必须是 ≥1 的整数')
   }
 
-  let finalShot = null
-  try {
-    const abs = path.join(flowOutDir, 'final.png')
-    await executor.screenshotTo(abs, { fullPage: true })
-    finalShot = toRelPosix(cwd, abs)
-    screenshots.push(finalShot)
-  } catch (_shotErr) { /* 终态截图失败不掩盖主结果 */ }
+  const cwd = options.cwd || process.cwd()
+  const outDir = options.outDir || path.join(cwd, 'smoke-out')
+  const flowName = flow.name
+  const flowOutDir = path.join(outDir, flowName)
+  const reportPath = path.join(outDir, flowName + '.json')
+  const livePath = path.join(outDir, flowName + '.live.jsonl')
+  const keep = !!options.keep
+  const heartbeatMs = options.heartbeatMs === undefined ? C.DEFAULT_HEARTBEAT_MS : Number(options.heartbeatMs)
+  const retryDelayMs = options.retryDelayMs === undefined ? C.DEFAULT_RETRY_DELAY_MS : Number(options.retryDelayMs)
+  const stream = options.stream === undefined ? process.stdout : options.stream
+  const customFactory = typeof options.executorFactory === 'function' ? options.executorFactory : null
+  const executorFactory = customFactory || ((args) => require('./executors/playwright.cjs').createPlaywrightExecutor(args))
 
-  let network = { total: 0, requests: [] }
-  let consoleErrors = []
-  try { network = executor.getNetworkSummary() } catch (_err) {}
-  try { consoleErrors = executor.getConsoleErrors() } catch (_err) {}
-
-  try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
-  if (!keep) {
-    try { await handle.close() } catch (_closeErr) {}
+  fs.mkdirSync(flowOutDir, { recursive: true })
+  // 自定义选择器引擎必须在页面创建前注册（先于 adapter.launch）
+  if (!customFactory) {
+    await require('./executors/playwright.cjs').ensureSelectorEngines()
   }
 
-  const durationMs = Date.now() - runStart
-  const report = buildReport({
-    flow,
-    target: flow.target || adapter.name,
-    pass: failedStep === null && !envFailed,
-    env: envFailed,
+  const shared = {
+    adapter,
     mode,
-    envChecks: [],
-    failedStep,
-    steps,
-    network,
-    consoleErrors,
-    screenshots,
-    trace: null,
-    durationMs,
-  })
-  const exitCode = exitCodeForReport(report)
-  writer.emit({
-    type: 'done',
-    pass: report.pass,
-    env: report.env,
-    failedStep: report.failedStep,
-    durationMs: report.durationMs,
-    screenshot: finalShot,
-  })
-  writer.close()
-  writeReport(report, reportPath)
-  return { report, exitCode, reportPath, livePath, flowOutDir }
+    cwd,
+    flowName,
+    flowOutDir,
+    livePath,
+    stream,
+    heartbeatMs,
+    retryDelayMs,
+    executorFactory,
+  }
+  const runs = []
+  for (let runIndex = 0; runIndex < repeatCount; runIndex += 1) {
+    const result = await executeRun(flow, {
+      ...shared,
+      // 只有最后一遍才保留进程（前面几遍必须重启环境）
+      keep: keep && runIndex === repeatCount - 1,
+      runIndex,
+      totalRuns: repeatCount,
+    })
+    runs.push(result)
+    // 启动 / setup 环境失败不再重复起环境（repeat 汇总会按「遍数不足」判不一致）
+    if (result.report.env) break
+  }
+
+  let finalReport
+  let exitCode
+  if (repeatCount === 1 && runs.length === 1) {
+    finalReport = runs[0].report
+    exitCode = runs[0].exitCode
+  } else {
+    const combined = combineRepeatReports(
+      runs.map((run) => ({ report: run.report, exitCode: run.exitCode })),
+      repeatCount,
+    )
+    finalReport = combined.report
+    exitCode = combined.exitCode
+  }
+  writeReport(finalReport, reportPath)
+  return { report: finalReport, exitCode, reportPath, livePath, flowOutDir, runs }
 }
 
 module.exports = {
