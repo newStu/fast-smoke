@@ -92,7 +92,7 @@ function makeFlow(name, steps, overrides = {}) {
 test('live：state 随时取全量现场 + op 进队边界执行（不并发）+ transcript 镜像事件流', async (t) => {
   const flow = makeFlow('live-state-op', [
     { op: 'goto', path: '/fixture.html' },
-    { op: 'sleep', ms: 900 },
+    { op: 'sleep', ms: 1800 },
     { op: 'assert', target: '#title', text: 'Testbed Fixture' },
     { op: 'log', message: 'live-all-done' },
   ])
@@ -139,7 +139,7 @@ test('live：state 随时取全量现场 + op 进队边界执行（不并发）+
 test('live：pause 在步骤边界生效，暂停期间 op 立即消化，resume 继续完成', async (t) => {
   const flow = makeFlow('live-pause', [
     { op: 'goto', path: '/fixture.html' },
-    { op: 'sleep', ms: 350 },
+    { op: 'sleep', ms: 1200 },
     { op: 'log', message: 'after-pause' },
     { op: 'sleep', ms: 150 },
   ])
@@ -176,7 +176,7 @@ test('live：pause 在步骤边界生效，暂停期间 op 立即消化，resume
 test('live：stop 随时生效 → 当前步收尾后落报告退出（stopped:true，后续步不跑）', async (t) => {
   const flow = makeFlow('live-stop', [
     { op: 'goto', path: '/fixture.html' },
-    { op: 'sleep', ms: 600 },
+    { op: 'sleep', ms: 1500 },
     { op: 'log', message: 'never-runs' },
   ])
   const { send, runPromise } = await startLive(t, flow)
@@ -202,7 +202,7 @@ test('live：stop 随时生效 → 当前步收尾后落报告退出（stopped:t
 test('live：stalled 就地暂停等指令，stalled 期间 op 立即执行；resume 后流程继续', async (t) => {
   const flow = makeFlow('live-stalled', [
     { op: 'goto', path: '/fixture.html?quiet=1' },
-    { op: 'sleep', ms: 500 },
+    { op: 'sleep', ms: 800 },
     { op: 'assert', target: '#title', text: 'Testbed Fixture' },
   ], { stallAfter: 200 })
   const { send, runPromise } = await startLive(t, flow)
@@ -214,6 +214,8 @@ test('live：stalled 就地暂停等指令，stalled 期间 op 立即执行；re
   const opElapsed = Date.now() - opStart
   assert.equal(opRes.json.ok, true, JSON.stringify(opRes.json))
   assert.ok(opElapsed < 500, 'stalled 暂停时 op 应立即消化，实际 ' + opElapsed)
+  // 等 sleep 步自然结束（仍保持 paused/stalled 在边界等指令），再 resume，避免未到阈值二次 stalled
+  await waitState(send, (s) => s.stalled === true && s.paused === true && s.stepRunning === false, 4000)
   const resumeRes = await send({ command: 'resume' })
   assert.equal(resumeRes.json.ok, true)
   const result = await runPromise
@@ -254,7 +256,7 @@ test('live：step-fail 默认暂停等指令（不立刻收尾），resume 后�
 test('live 控制通道安全：仅本机 Host + 自定义头 token；token 进 query 无效；GET / 非法', async (t) => {
   const flow = makeFlow('live-security', [
     { op: 'goto', path: '/fixture.html?quiet=1' },
-    { op: 'sleep', ms: 800 },
+    { op: 'sleep', ms: 1500 },
   ])
   const { control, send, runPromise } = await startLive(t, flow)
   await waitState(send, (s) => s.currentStep === 1 && s.currentOp === 'sleep')

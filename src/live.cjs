@@ -129,8 +129,21 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
   }
 
   async function buildState() {
+    // 元信息在开始时快照，避免 diagnostics 跨导航期间 progress 已推进（currentStep 读到下一步
+    // 而 snapshot 是导航期抛 Execution context destroyed 后的空快照，造成 state 自相矛盾）。
+    const meta = {
+      createdStep: progress.stepIndex,
+      totalSteps: progress.totalSteps,
+      op: progress.op,
+      phase: progress.phase,
+      paused,
+      stalled,
+      aborted,
+      stepRunning,
+      pendingOps: queue.length,
+    }
     let snapshot = {
-      step: progress.stepIndex,
+      step: meta.createdStep,
       url: null,
       readyState: null,
       requestsTail: [],
@@ -144,7 +157,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       try {
         const diag = await executor.diagnostics()
         snapshot = {
-          step: progress.stepIndex,
+          step: meta.createdStep,
           url: diag.url === undefined ? null : diag.url,
           readyState: diag.readyState === undefined ? null : diag.readyState,
           requestsTail: diag.requestsTail || [],
@@ -171,15 +184,15 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       ...snapshot,
       flow: flowName,
       mode,
-      paused,
-      stalled,
-      aborted,
-      stepRunning,
-      pendingOps: queue.length,
-      currentStep: progress.stepIndex,
-      totalSteps: progress.totalSteps,
-      currentOp: progress.op,
-      phase: progress.phase,
+      paused: meta.paused,
+      stalled: meta.stalled,
+      aborted: meta.aborted,
+      stepRunning: meta.stepRunning,
+      pendingOps: meta.pendingOps,
+      currentStep: meta.createdStep,
+      totalSteps: meta.totalSteps,
+      currentOp: meta.op,
+      phase: meta.phase,
     }
   }
 
