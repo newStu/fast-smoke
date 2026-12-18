@@ -13,7 +13,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { chromium, selectors } = require('playwright-core')
+const { chromium, _electron, selectors } = require('playwright-core')
 const { SmokeError, classifyPlaywrightError } = require('../errors.cjs')
 const { normalizeText, matchesText, pickMinimalMatches } = require('../lib/textSelector.cjs')
 const { parseTargetSelector, TEXT_ENGINE, TEXT_CONTAINS_ENGINE } = require('../lib/targetSelector.cjs')
@@ -681,6 +681,7 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
 
 module.exports = {
   chromium,
+  _electron,
   ensureSelectorEngines,
   buildTextSelectorEngineSource,
   buildKeyCombo,
