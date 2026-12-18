@@ -71,7 +71,7 @@ module.exports = defineAdapter({
 
 - engine 在 `launch` 前调 `preflight()`；任一 `ok:false` 即退 2、不启动浏览器 / Electron，`envChecks` 放完整清单；preflight 抛错 / 非数组按单条失败。
 - `launch` 负责起进程；executor 拿到 `page` 后只走 Playwright page API。`--keep` 时引擎不调 `close()`。
-- 已有适配器：`tools/agent-console/scripts/smoke-adapter.cjs`（name `agent-console`，6 项 preflight、msedge + 临时 profile、castLocale 写 `agentConsoleLocale`）、`tools/learning-hub/scripts/smoke-adapter.cjs`（name `learning-hub`，3 项 preflight、`_electron.launch` 临时资料根/userData、castLocale 写 `hub:settings.lang`）。
+- 已有适配器：`tools/agent-console/scripts/smoke-adapter.cjs`（name `agent-console`，6 项 preflight、msedge + 临时 profile、castLocale 写 `agentConsoleLocale`）、`tools/learning-hub/scripts/smoke-adapter.cjs`（name `learning-hub`，3 项 preflight、`_electron.launch` 临时资料根/userData、castLocale 写 `hub:settings.lang`）、`tools/mycompany/scripts/smoke-adapter.cjs`（name `mycompany`，`_electron.launch` 静默入口 + 临时 tasks/仓库/stub/userData、强制 `MYCOMPANY_MOCK_AGENT=1`、castLocale 靠 launch 期 `--lang` 开关 + 校验 `navigator.language`——语言跟随 navigator.language 无运行时切换 UI）。
 
 ## flow 文件（契约 v1）
 
