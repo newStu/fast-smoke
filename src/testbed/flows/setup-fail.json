@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "setup-fail",
+  "target": "testbed",
+  "setup": [
+    { "op": "wait", "target": "text=永不出现", "timeout": 200 }
+  ],
+  "steps": [
+    { "op": "log", "message": "setup 失败后不应执行" }
+  ]
+}

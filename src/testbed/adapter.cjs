@@ -1,0 +1,89 @@
+'use strict'
+/**
+ * runner 自带的内部适配器（testbed）：本地静态埋坑页 + 临时 http 服务，离线秒级、零外部前置。
+ * 作用：只验共享引擎 + 执行器映射核心（auto-wait / 可见性过滤 / selectOption 宏 / network 捕获 /
+ * 超时诊断包 / repeat / CLI）。适配器层能力（Electron 握手、真实应用启动、preflight）不在这里验。
+ * 专属：testbed 无前置，preflight 恒过（P1 不调用 preflight，留给 P2a 的报告契约）。
+ */
+
+const fs = require('node:fs')
+const http = require('node:http')
+const path = require('node:path')
+const { defineAdapter } = require('../executor.cjs')
+const { chromium } = require('../executors/playwright.cjs')
+
+const FIXTURE_PATH = path.join(__dirname, 'fixture.html')
+const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(payload)
+}
+
+function handler(req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  if (url.pathname === '/' || url.pathname === '/fixture.html') {
+    try {
+      const html = fs.readFileSync(FIXTURE_PATH, 'utf8')
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(html)
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('fixture read failed: ' + (err && err.message ? err.message : String(err)))
+    }
+    return
+  }
+  if (url.pathname === '/api/echo') {
+    sendJson(res, 200, { ok: true, q: url.searchParams.get('q') || '' })
+    return
+  }
+  sendJson(res, 404, { ok: false, error: 'not found' })
+}
+
+module.exports = defineAdapter({
+  name: 'testbed',
+
+  async preflight() {
+    return [{ check: 'testbed 本地静态页（离线，无前置）', ok: true, hint: '' }]
+  },
+
+  async launch(opts = {}) {
+    const flow = opts.flow || {}
+    const viewport = flow.viewport && flow.viewport.width > 0 && flow.viewport.height > 0
+      ? { width: flow.viewport.width, height: flow.viewport.height }
+      : DEFAULT_VIEWPORT
+    const server = http.createServer(handler)
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const port = server.address().port
+    let browser = null
+    try {
+      browser = await chromium.launch({
+        channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
+        headless: true,
+      })
+      const context = await browser.newContext({ viewport })
+      const page = await context.newPage()
+      let closed = false
+      const close = async () => {
+        if (closed) return
+        closed = true
+        try { await context.close() } catch (_err) { /* ignore */ }
+        try { await browser.close() } catch (_err) { /* ignore */ }
+        await new Promise((resolve) => server.close(() => resolve()))
+      }
+      return {
+        page,
+        close,
+        baseUrl: 'http://127.0.0.1:' + port,
+      }
+    } catch (err) {
+      try { if (browser) await browser.close() } catch (_err) { /* ignore */ }
+      await new Promise((resolve) => server.close(() => resolve()))
+      throw err
+    }
+  },
+})

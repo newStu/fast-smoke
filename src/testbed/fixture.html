@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Testbed Fixture</title>
+<link rel="icon" href="data:,">
+
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  .loading-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.25); z-index: 9999; }
+  .hide { display: none; }
+  .ghost { width: 0; height: 0; overflow: hidden; position: absolute; white-space: nowrap; }
+  #scroll-box { height: 100px; width: 220px; overflow: auto; border: 1px solid #999; }
+  #fake-options { list-style: none; padding: 0; margin: 4px 0; width: 160px; border: 1px solid #999; }
+  #fake-options li { padding: 4px 8px; cursor: pointer; }
+  #tooltip { display: none; border: 1px solid #999; padding: 4px; width: 100px; }
+  button { margin: 2px; }
+</style>
+</head>
+<body>
+<div id="title">Testbed Fixture</div>
+<div id="loading-mask" class="loading-mask"></div>
+
+<div id="delayed-slot"></div>
+<div id="delayed-result"></div>
+
+<div id="ghost-hidden" class="ghost" onclick="window.__ghostClicked = true">隐藏同名</div>
+<button id="hidden-real">隐藏同名</button>
+<div id="hidden-result"></div>
+
+<div class="hide"><button id="dual-hidden-btn">双实例按钮</button></div>
+<div><button id="dual-visible-btn">双实例按钮</button></div>
+<div id="dual-result"></div>
+
+<div id="remount-slot"></div>
+
+<div id="fake-select" role="combobox" tabindex="0">选择项</div>
+<ul id="fake-options" role="listbox">
+  <li role="option" data-value="apple"><span>苹果</span></li>
+  <li role="option" data-value="banana"><span>香蕉</span></li>
+</ul>
+<div id="select-result"></div>
+
+<button id="err-btn">触发错误</button>
+
+<button id="fetch-btn">发请求</button>
+<div id="fetch-result"></div>
+
+<button id="dup-a">重复按钮</button>
+<button id="dup-b">重复按钮</button>
+
+<div id="assert-target">实际文本</div>
+<div id="spaced">你好 <br> 世界</div>
+
+<button id="norm-btn">  空格   按钮  </button>
+<div id="norm-result"></div>
+<button id="contains-btn">包含匹配 的文本</button>
+<div id="contains-result"></div>
+
+<input id="name-input" placeholder="输入名字">
+<div id="name-echo"></div>
+<div id="key-echo"></div>
+
+<button id="hover-target">悬停我</button>
+<div id="tooltip">提示内容</div>
+<div id="mouse-pos">mouse:none</div>
+
+<span id="exist-only" style="display:none">隐藏存在元素</span>
+
+<ul class="item-list">
+  <li class="item">A</li>
+  <li class="item">B</li>
+  <li class="item">C</li>
+</ul>
+
+<div id="scroll-box">
+  <div style="height: 600px">滚动占位</div>
+  <div id="scroll-end">底部元素</div>
+</div>
+
+<div id="vw"></div>
+
+<script>
+(function () {
+  var mask = document.getElementById('loading-mask')
+  setTimeout(function () { mask.style.display = 'none' }, 150)
+
+  setTimeout(function () {
+    var btn = document.createElement('button')
+    btn.id = 'delayed-btn'
+    btn.textContent = '延迟按钮'
+    btn.addEventListener('click', function () {
+      document.getElementById('delayed-result').textContent = 'delayed-clicked'
+    })
+    document.getElementById('delayed-slot').appendChild(btn)
+  }, 500)
+
+  document.getElementById('hidden-real').addEventListener('click', function () {
+    document.getElementById('hidden-result').textContent = 'clicked-visible'
+  })
+  document.getElementById('dual-visible-btn').addEventListener('click', function () {
+    document.getElementById('dual-result').textContent = 'dual-visible'
+  })
+
+  var remountCount = 0
+  var remountSlot = document.getElementById('remount-slot')
+  function renderRemount() {
+    var old = remountSlot.querySelector('button')
+    var btn = document.createElement('button')
+    btn.id = 'remount-btn'
+    btn.textContent = remountCount === 0 ? '重挂载按钮' : '已点击' + remountCount + '次'
+    if (old) remountSlot.replaceChild(btn, old)
+    else remountSlot.appendChild(btn)
+  }
+  renderRemount()
+  remountSlot.addEventListener('click', function (event) {
+    if (event.target && event.target.closest && event.target.closest('#remount-slot')) {
+      remountCount += 1
+      renderRemount()
+    }
+  })
+
+  var fakeSelect = document.getElementById('fake-select')
+  var fakeOptions = document.getElementById('fake-options')
+  fakeOptions.style.display = 'none'
+  fakeSelect.addEventListener('click', function () {
+    setTimeout(function () { fakeOptions.style.display = 'block' }, 100)
+  })
+  fakeOptions.addEventListener('click', function (event) {
+    var li = event.target && event.target.closest ? event.target.closest('li[role="option"]') : null
+    if (!li) return
+    fakeOptions.style.display = 'none'
+    fakeSelect.textContent = '已选:' + li.textContent.trim()
+    fakeSelect.setAttribute('data-value', li.getAttribute('data-value') || '')
+    document.getElementById('select-result').textContent = 'selected'
+  })
+
+  document.getElementById('err-btn').addEventListener('click', function () {
+    console.error('fixture-console-error')
+    setTimeout(function () { throw new Error('fixture-page-error') }, 0)
+  })
+
+  document.getElementById('fetch-btn').addEventListener('click', function () {
+    fetch('/api/echo?token=secret-token&q=hello')
+      .then(function (response) { return response.json() })
+      .then(function (body) {
+        document.getElementById('fetch-result').textContent = 'echo:' + body.q
+      })
+  })
+
+  document.getElementById('norm-btn').addEventListener('click', function () {
+    document.getElementById('norm-result').textContent = 'norm-clicked'
+  })
+  document.getElementById('contains-btn').addEventListener('click', function () {
+    document.getElementById('contains-result').textContent = 'contains-clicked'
+  })
+
+  var nameInput = document.getElementById('name-input')
+  nameInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+      document.getElementById('name-echo').textContent = 'hello ' + nameInput.value
+    }
+    if (event.key === 'a' && event.ctrlKey) {
+      document.getElementById('key-echo').textContent = 'ctrl-a'
+    }
+  })
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      document.getElementById('key-echo').textContent = 'escaped'
+    }
+  })
+
+  document.getElementById('hover-target').addEventListener('mouseenter', function () {
+    document.getElementById('tooltip').style.display = 'block'
+  })
+  document.addEventListener('mousemove', function (event) {
+    document.getElementById('mouse-pos').textContent = 'mouse:' + Math.round(event.clientX) + ',' + Math.round(event.clientY)
+  })
+
+  var vw = document.getElementById('vw')
+  function syncViewport() { vw.textContent = String(window.innerWidth) }
+  syncViewport()
+  window.addEventListener('resize', syncViewport)
+})()
+</script>
+</body>
+</html>
