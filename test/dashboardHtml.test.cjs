@@ -1,0 +1,205 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { aggregateDashboardData, renderDashboardHtml, fmtTime } = require('../src/lib/dashboardHtml.cjs')
+const { main, parseArgs, collectEntries } = require('../bin/dashboard.cjs')
+
+const report = (overrides = {}) => ({
+  kind: 'smoke-report',
+  version: 1,
+  flow: 'demo-flow',
+  target: null,
+  pass: true,
+  env: false,
+  mode: 'batch',
+  envChecks: [],
+  failedStep: null,
+  steps: [
+    { index: 0, op: 'goto', ok: true, ms: 120, detail: '', phase: 'steps' },
+    { index: 1, op: 'assert', ok: true, ms: 40, detail: '', phase: 'steps' },
+    { index: 2, op: 'screenshot', ok: true, ms: 900, detail: '', phase: 'steps' },
+  ],
+  network: { total: 0, requests: [] },
+  consoleErrors: [],
+  screenshots: [],
+  trace: null,
+  video: null,
+  durationMs: 12345,
+  ...overrides,
+})
+
+test('aggregateDashboardData：runs 按项目分组、项目按首次出现排序、同项目按时间新→旧', () => {
+  const data = aggregateDashboardData([
+    { project: 'agent-console', report: report({ flow: 'mcp-view', durationMs: 1000 }), mtimeMs: Date.UTC(2026, 11, 18, 8, 0) },
+    { project: 'learning-hub', report: report({ flow: 'boot-files', durationMs: 46000 }), mtimeMs: Date.UTC(2026, 11, 19, 9, 30) },
+    { project: 'learning-hub', report: report({ flow: 'search-basic', durationMs: 18000 }), mtimeMs: Date.UTC(2026, 11, 18, 7, 0) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  assert.deepEqual(data.projects, ['agent-console', 'learning-hub'])
+  assert.deepEqual(data.runs.map((r) => `${r.p}/${r.flow}`), [
+    'agent-console/mcp-view', 'learning-hub/boot-files', 'learning-hub/search-basic',
+  ])
+  const boot = data.runs[1]
+  assert.equal(boot.steps, 3)
+  assert.equal(boot.ms, 46000)
+  assert.equal(boot.pass, true)
+  assert.equal(boot.env, false)
+  assert.equal(boot.mode, 'batch')
+  assert.match(boot.t, /^2026-12-19T09:30/)
+})
+
+test('aggregateDashboardData：op 分布计数降序；slow 取前 8 带项目与 flow', () => {
+  const entries = []
+  for (let i = 0; i < 10; i += 1) {
+    entries.push({ project: 'p1', report: report({ flow: 'f' + i, steps: [
+      { index: 0, op: 'click', ok: true, ms: 5, detail: '', phase: 'steps' },
+      { index: 1, op: 'wait', ok: true, ms: 800, detail: '', phase: 'steps' },
+    ] }) })
+  }
+  entries.push({ project: 'p2', report: report({ flow: 'big', steps: [
+    { index: 0, op: 'evaluate', ok: true, ms: 8122, detail: '', phase: 'steps' },
+  ] }) })
+  const data = aggregateDashboardData(entries, { now: '2026-12-19T00:00:00.000Z' })
+  // click / wait 同数 10：按名字典序 click 在前
+  assert.deepEqual(data.ops[0], ['click', 10])
+  assert.deepEqual(data.ops.find(([op]) => op === 'wait'), ['wait', 10])
+  assert.deepEqual(data.ops.find(([op]) => op === 'evaluate'), ['evaluate', 1])
+  assert.equal(data.slow.length, 8)
+  assert.deepEqual(data.slow[0], ['evaluate #0', 'p2', 'big', 8122])
+})
+
+test('aggregateDashboardData：env 报告进 fails 带完整 envChecks；失败报告带失败步明细', () => {
+  const data = aggregateDashboardData([
+    { project: 'console', report: report({
+      flow: 'config-view', pass: false, env: true, steps: [],
+      envChecks: [
+        { check: 'discovery 文件存在', ok: true, hint: '' },
+        { check: 'agent-service 在线', ok: false, hint: 'fetch failed' },
+      ],
+    }) },
+    { project: 'hub', report: report({ flow: 'broken', pass: false, failedStep: 1, steps: [
+      { index: 0, op: 'goto', ok: true, ms: 10, detail: '', phase: 'steps' },
+      { index: 1, op: 'assert', ok: false, ms: 5, detail: '', phase: 'steps', reason: 'assert-mismatch', expected: 'a', actual: 'b' },
+    ] }) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  assert.equal(data.fails.length, 2)
+  const envFail = data.fails.find((f) => f.project === 'console')
+  assert.match(envFail.note, /环境挡板/)
+  assert.deepEqual(envFail.checks, [
+    ['discovery 文件存在', true, ''],
+    ['agent-service 在线', false, 'fetch failed'],
+  ])
+  const stepFail = data.fails.find((f) => f.project === 'hub')
+  assert.match(stepFail.note, /失败于 #1（assert）/)
+  assert.match(stepFail.note, /assert-mismatch/)
+  assert.deepEqual(stepFail.checks, [])
+})
+
+test('fmtTime：ISO → 北京时间 MM/DD HH:mm；空值与非法值给占位', () => {
+  assert.equal(fmtTime('2026-12-18T17:38:14Z'), '12/19 01:38')
+  assert.equal(fmtTime(''), '—')
+  assert.equal(fmtTime('not-a-date'), '—')
+})
+
+test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', () => {
+  const data = aggregateDashboardData([
+    { project: 'hub', report: report({ flow: 'boot-files', durationMs: 46198 }), mtimeMs: Date.UTC(2026, 11, 18, 17, 38), reportHref: '../learning-hub/smoke-out/boot-files.report.html' },
+    { project: 'console', report: report({ flow: 'env-block', pass: false, env: true, steps: [], durationMs: 12, envChecks: [{ check: 'agent-service 在线', ok: false, hint: 'fetch failed' }] }) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  const html = renderDashboardHtml(data)
+  assert.match(html, /<title>冒烟数据看板<\/title>/)
+  assert.match(html, /总运行/)
+  assert.match(html, /环境挡板/)
+  assert.match(html, /hub · 1 条 · 步骤 3/) // 项目分组行
+  assert.match(html, /✓ 通过/)
+  assert.match(html, /✕ 环境挡板/)
+  assert.match(html, /href="..\/learning-hub\/smoke-out\/boot-files\.report\.html"/) // 详情链接
+  assert.match(html, /agent-service 在线/) // envChecks 名称
+  assert.match(html, /fetch failed/) // envChecks hint
+  assert.match(html, /id="durChart"/)
+  assert.match(html, /id="opChart"/)
+  assert.match(html, /id="slowChart"/)
+  assert.match(html, /46\.2 s/) // boot 46.198s 耗时图排最前
+})
+
+test('renderDashboardHtml：空态——占位行 + 暂无数据 + 无未通过记录', () => {
+  const html = renderDashboardHtml(aggregateDashboardData([], { now: '2026-12-19T00:00:00.000Z' }), { emptyHint: '暂无报告——先跑 npm run smoke。' })
+  assert.match(html, /暂无报告——先跑 npm run smoke。/)
+  assert.match(html, /暂无数据。/)
+  assert.match(html, /当前无未通过记录。/)
+})
+
+test('renderDashboardHtml：报告内字符串全部转义（注入不成立）', () => {
+  const data = aggregateDashboardData([
+    { project: '<script>p</script>', report: report({ flow: '<img src=x onerror=alert(1)>', steps: [
+      { index: 0, op: '<b>op</b>', ok: true, ms: 3, detail: '', phase: 'steps' },
+    ] }) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  const html = renderDashboardHtml(data)
+  assert.doesNotMatch(html, /<script>p<\/script>/)
+  assert.doesNotMatch(html, /<img src=x/)
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
+})
+
+/* ───── CLI 胶水（临时 smoke-out 端到端） ───── */
+
+function makeProject(root, project, files) {
+  const smokeOut = path.join(root, project, 'smoke-out')
+  fs.mkdirSync(smokeOut, { recursive: true })
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(smokeOut, name), content, 'utf8')
+}
+
+test('bin/dashboard.cjs main：临时两项目聚合出 dashboard.html；单项目 cwd 模式', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-dash-'))
+  try {
+    makeProject(tmp, 'proj-a', {
+      'boot.json': JSON.stringify(report({ flow: 'boot', durationMs: 5000 })),
+      'boot.report.html': '<html>ok</html>',
+      'boot.live.jsonl': '{"kind":"smoke-event"}\n', // 非报告 json 应被忽略
+      'not-report.json': JSON.stringify({ kind: 'other' }),
+    })
+    makeProject(tmp, 'proj-b', {
+      'env-block.json': JSON.stringify(report({ flow: 'env-block', pass: false, env: true, steps: [], envChecks: [{ check: '在线', ok: false, hint: 'down' }] })),
+    })
+    const out = path.join(tmp, 'out')
+    const code = main(['--roots', path.join(tmp, 'proj-a'), path.join(tmp, 'proj-b'), '--out', out])
+    assert.equal(code, 0)
+    const html = fs.readFileSync(path.join(out, 'dashboard.html'), 'utf8')
+    assert.match(html, /proj-a · 1 条 · 步骤 3/)
+    assert.match(html, /proj-b · 1 条 · 步骤 0/)
+    assert.match(html, /boot\.report\.html/) // 详情相对链接
+    assert.doesNotMatch(html, /not-report/)
+
+    // 单项目 cwd 模式：cwd 有 smoke-out 且未给 --roots → 只聚合 cwd
+    const prevCwd = process.cwd()
+    try {
+      process.chdir(path.join(tmp, 'proj-a'))
+      const out2 = path.join(tmp, 'out2')
+      const code2 = main(['--out', out2])
+      assert.equal(code2, 0)
+      const html2 = fs.readFileSync(path.join(out2, 'dashboard.html'), 'utf8')
+      assert.match(html2, /proj-a · 1 条/)
+      assert.doesNotMatch(html2, /proj-b/)
+    } finally {
+      process.chdir(prevCwd)
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('bin/dashboard.cjs：roots 全不存在退出 1；坏参数退出 2；help 退出 0', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-dash-'))
+  try {
+    assert.equal(main(['--roots', path.join(tmp, 'nope'), '--out', path.join(tmp, 'o')]), 1)
+    assert.equal(main(['--unknown']), 2)
+    assert.equal(main(['--roots']), 2)
+    assert.equal(main(['--help']), 0)
+    assert.deepEqual(parseArgs(['--out=x']).out, 'x')
+    assert.deepEqual(collectEntries(path.join(tmp, 'no-such'), tmp), []) // 无 smoke-out = 零条不抛
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

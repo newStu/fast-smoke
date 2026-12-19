@@ -36,6 +36,12 @@ node ../smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
 #     "pending":["待确定项"], "issues":["人工补充的问题"], "fixes":["修复记录"] }
 # 产出：smoke-out/<name>.feature.html（五板块：整体效果/验收表格/待确定项/遇到的问题/修复情况）
 #       + 每个功能点补产 <flow>.report.html 单场景详情（验收表格「查看详情」指向它）
+
+# 冒烟数据看板（聚合三项目 smoke-out → dashboard.html，按项目分组）
+node tools/smoke-runner/bin/dashboard.cjs          # 仓库根一键：learning-hub / agent-console / mycompany
+#   --roots <项目根...>  项目根清单（缺省仓库内三项目；cwd 有 smoke-out 且未给 --roots 时只聚合 cwd）
+#   --out <dir>          输出目录（缺省 tools/smoke-runner/report-out/，gitignore 不入库）
+# 产出 <out>/dashboard.html：tiles / 运行明细（按项目分组，详情链到各 flow .report.html）/ 耗时 / op 分布 / 最慢步骤 / 未通过与挡板（带 envChecks）
 ```
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
@@ -48,6 +54,7 @@ node ../smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
 | --- | --- |
 | `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
 | `bin/feature.cjs` | 功能级聚合器（P6）：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
+| `bin/dashboard.cjs` | 冒烟数据看板聚合 CLI（看板方案 P1）：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到各 flow `.report.html`） |
 | `src/export.cjs` | 公共核程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
 | `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
 | `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + 预检 + dry-run 分流 + stall 监视 + trace 生命周期 + live 边界/暂停/失败暂停/停止 + repeat 汇总 |
@@ -60,7 +67,7 @@ node ../smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
 | `src/lib/reportHtml.cjs` | 运行报告 HTML 渲染纯函数（P5b `--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox），`node --test` 直测 |
 | `src/lib/reportFile.cjs` | 单场景报告落盘胶水（P6 上收）：report + 产物 → base64 → `<name>.report.html`；engine 与 feature.cjs 共用 |
 | `src/lib/featureHtml.cjs` | 功能级报告渲染纯函数（P6）：清单 + 各点报告 → 五板块 HTML；`extractProblems` 自动提取问题 |
-| `report/` | HTML 报告 / 数据看板模板（设计参照件；正式产物由 `--report` 渲染器生成） |
+| `src/lib/dashboardHtml.cjs` | 冒烟看板聚合 + 渲染纯函数（看板方案 P1）：报告条目 → 分组数据 → 双主题看板 HTML；版式基准原 `report/template-dashboard.html`（模板已删） |
 | `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
 | `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |

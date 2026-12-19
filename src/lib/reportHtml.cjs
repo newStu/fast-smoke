@@ -3,7 +3,7 @@
  * 运行报告 HTML 渲染纯函数（P5b，方案「实现记录（P5b）」）：
  * report JSON → 自包含 HTML（截图内嵌 base64 缩略图 + lightbox 放大、视频相对链接、双主题令牌）。
  * 纯函数：不读盘不写盘，node --test 直测；落盘胶水在 engine.runFlow（--report）。
- * 版式参照 tools/smoke-runner/report/template-report.html；报告内字符串一律 escapeHtml。
+ * 版式原参照 report/template-report.html（该模板已删，版式基准在本文 STYLE）；报告内字符串一律 escapeHtml。
  */
 
 function escapeHtml(value) {
