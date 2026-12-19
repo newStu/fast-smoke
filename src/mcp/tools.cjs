@@ -447,6 +447,16 @@ function startRun(args, ctx, runState) {
 
   const outAbs = path.join(cwd, 'smoke-out')
   fs.mkdirSync(outAbs, { recursive: true })
+  // 清掉上一次 run 的同名产物：新 run 的引擎要启动后才打开 .live.jsonl（'w' 截断）与写报告，
+  // 中间窗口里旧 done 事件 / 旧报告还在盘上，轮询会误读成「本次已完成」（真机验收实测踩到）。
+  // 新 run 会重新生成这些文件；删不掉（被外部进程占用）时静默跳过。
+  for (const stale of [
+    path.join(outAbs, flowName + '.live.jsonl'),
+    path.join(outAbs, flowName + '.json'),
+    path.join(outAbs, flowName + '.report.html'),
+  ]) {
+    try { fs.rmSync(stale, { force: true }) } catch (_err) { /* 被占用则跳过 */ }
+  }
   const logAbs = path.join(outAbs, flowName + '.run.log')
   const logPath = toPosix(path.relative(cwd, logAbs))
   const cliArgs = [RUN_BIN, '--adapter', adapter.rel, flow.rel]

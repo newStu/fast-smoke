@@ -368,3 +368,41 @@ test('mcp tools：read_report 等后台 run 落完报告——事件流已有 do
   const res = await readReport({ flow: 'demo' }, { cwd }, state)
   assert.deepEqual(res.report, { kind: 'smoke-report', pass: true })
 })
+
+test('mcp tools：smoke_run_flow 起跑前清掉同名旧产物（防轮询误读旧 done）；坏 flow 无 done 退出带 logTail', async (t) => {
+  const cwd = tempDir(t)
+  writeFile(cwd, 'scripts/smoke-adapter.cjs', 'module.exports = require(' + JSON.stringify(TESTBED_ADAPTER) + ')\n')
+  writeFile(cwd, 'scripts/flows/bad-flow.json', {
+    kind: 'smoke-flow', version: 1, name: 'bad-flow', target: 'testbed', steps: [{ op: 'not-an-op' }],
+  })
+  // 上一次 run 的残留产物（真机验收踩到的窗口：新 run 还没截断 .live.jsonl 时旧 done 仍在盘上）
+  writeFile(cwd, 'smoke-out/bad-flow.live.jsonl', JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'bad-flow', ts: 1, type: 'done', pass: true }) + '\n')
+  writeFile(cwd, 'smoke-out/bad-flow.json', { kind: 'smoke-report', version: 1, pass: true })
+  writeFile(cwd, 'smoke-out/bad-flow.report.html', '<html></html>')
+
+  const state = makeRunState()
+  const handle = startRun({ flow: 'bad-flow' }, { cwd }, state)
+  assert.equal(handle.flow, 'bad-flow')
+  assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.live.jsonl')), false, '旧事件流应在起跑前清掉')
+  assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.json')), false, '旧报告应在起跑前清掉')
+  assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.report.html')), false)
+
+  // 坏 flow 校验失败：子进程退出 1、不写事件流 / 报告；轮询拿到 run 非零退出 + logTail
+  let chunk = null
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    chunk = readEvents({ flow: 'bad-flow' }, { cwd }, state)
+    if (chunk.run && !chunk.run.alive) break
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  assert.equal(chunk.run.alive, false)
+  assert.equal(chunk.run.exitCode, 1)
+  assert.equal(chunk.events.length, 0)
+  assert.equal(chunk.hasDone, false)
+  assert.match(chunk.run.logTail, /flow 校验失败/)
+  // 旧报告已清、新报告未产生：read_report 不返回旧报告
+  await assert.rejects(
+    () => readReport({ flow: 'bad-flow' }, { cwd }, state),
+    (err) => err instanceof McpToolError && /报告不存在/.test(err.message),
+  )
+})

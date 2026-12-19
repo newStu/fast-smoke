@@ -77,7 +77,7 @@ printf '%s\n' \
 | `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `trace?` / `repeat?` | **后台进程模型（拍板 Q4）**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, command, next }`；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
 | `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, stderr }`：同步 spawn `bin/feature.cjs` 聚合五板块功能报告；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
 
-- 后台 run 约定：同一 flow 已有存活 run 时 `smoke_run_flow` 拒绝并发（共用同一组 `smoke-out/` 产物）；后台 run 刚起步、事件流还没创建时 `smoke_read_events` 回空批次 + `run` 状态而不是报错；`done` 事件先于报告落盘（engine 发 done → runFlow 写报告），`smoke_read_report` 对「已见 done 且 run 仍存活」会等子进程退出（≤5s）；报告 JSON 与 CLI 产物同一份文件、逐字段一致。
+- 后台 run 约定：同一 flow 已有存活 run 时 `smoke_run_flow` 拒绝并发（共用同一组 `smoke-out/` 产物）；**起跑前清掉同名旧产物**（`<flow>.live.jsonl` / `<flow>.json` / `<flow>.report.html`）——新 run 的引擎启动后才截断事件流，不清的话轮询窗口期会误读上一次的 `done` / 旧报告（真机验收实测踩到）；后台 run 刚起步、事件流还没创建时 `smoke_read_events` 回空批次 + `run` 状态而不是报错；`done` 事件先于报告落盘（engine 发 done → runFlow 写报告），`smoke_read_report` 对「已见 done 且 run 仍存活」会等子进程退出（≤5s）；报告 JSON 与 CLI 产物同一份文件、逐字段一致。
 - 安全边界（拍板 Q5）：所有路径参数解析后必须落在 cwd 内（拒绝 `..` 与绝对路径）；flow / feature 只认 `scripts/flows/` 白名单清单并过安全文件名；`flow` 与 `path` 互斥。
 - live 模式 v1 不暴露（拍板 Q3，继续走 smoke-flow skill + curl 直连控制通道）；工具返回值在 `content[0].text` 是一份 JSON 文本；业务失败回 `isError: true`（协议面错误另按 JSON-RPC error）。
 - 协议层 / 工具层分离：`src/mcp/protocol.cjs` 零 I/O 可 `node --test` 直测，`src/mcp/tools.cjs` 只做参数校验与文件 / 子进程，`bin/mcp.cjs` 仅 stdio 接线。
