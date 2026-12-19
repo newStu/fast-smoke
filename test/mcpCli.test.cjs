@@ -160,15 +160,24 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     const init = await client.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
     assert.equal(init.result.protocolVersion, '2024-11-05')
 
-    const handle = await client.call('smoke_run_flow', { flow: 'mcp-run-probe' })
+    const handle = await client.call('smoke_run_flow', { flow: 'mcp-run-probe', report: true })
     assert.equal(handle.flow, 'mcp-run-probe')
     assert.equal(typeof handle.runId, 'string')
     assert.equal(typeof handle.pid, 'number')
     assert.equal(handle.reportPath, 'smoke-out/mcp-run-probe.json')
     assert.equal(handle.eventsPath, 'smoke-out/mcp-run-probe.live.jsonl')
     assert.equal(handle.logPath, 'smoke-out/mcp-run-probe.run.log')
-    assert.equal(handle.reportHtmlPath, null)
+    assert.equal(handle.reportHtmlPath, 'smoke-out/mcp-run-probe.report.html')
     assert.match(handle.command, /bin[\\/]run\.cjs --adapter scripts\/smoke-adapter\.cjs scripts\/flows\/mcp-run-probe\.json/)
+    // 可打开地址：本机报告页服务（127.0.0.1 回环）+ file:// 兜底
+    assert.match(handle.pageBaseUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/)
+    assert.equal(handle.reportHtmlUrl, handle.pageBaseUrl + 'mcp-run-probe.report.html')
+    assert.equal(handle.addresses.report.url, handle.pageBaseUrl + 'mcp-run-probe.json')
+    assert.equal(handle.addresses.events.url, handle.pageBaseUrl + 'mcp-run-probe.live.jsonl')
+    assert.equal(handle.addresses.log.url, handle.pageBaseUrl + 'mcp-run-probe.run.log')
+    assert.equal(handle.addresses.reportHtml.url, handle.reportHtmlUrl)
+    assert.equal(handle.addresses.reportHtml.absPath, path.join(cwd, 'smoke-out', 'mcp-run-probe.report.html'))
+    assert.match(handle.addresses.reportHtml.fileUrl, /^file:\/\/\//)
 
     // 轮询事件流直到 done（工具立即返回，不阻塞等 flow 跑完）
     let offset = 0
@@ -205,6 +214,26 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     assert.equal(read.report.failedStep, null)
     assert.equal(read.report.steps.length, 3)
     assert.match(read.report.screenshots.join(', '), /smoke-out\/mcp-run-probe\/final\.png/)
+    // 报告自身的可打开地址 + 同名 HTML 报告地址；用真 HTTP 请求确认能打开
+    assert.equal(read.address.url, handle.pageBaseUrl + 'mcp-run-probe.json')
+    assert.equal(read.address.absPath, path.join(cwd, 'smoke-out', 'mcp-run-probe.json'))
+    assert.match(read.address.fileUrl, /^file:\/\/\//)
+    assert.equal(read.pageBaseUrl, handle.pageBaseUrl)
+    assert.equal(read.reportHtml.path, 'smoke-out/mcp-run-probe.report.html')
+    assert.equal(read.reportHtml.url, handle.reportHtmlUrl)
+    const reportResp = await fetch(read.address.url)
+    assert.equal(reportResp.status, 200)
+    assert.equal((await reportResp.json()).flow, 'mcp-run-probe')
+    const htmlResp = await fetch(read.reportHtml.url)
+    assert.equal(htmlResp.status, 200)
+    assert.match(htmlResp.headers.get('content-type'), /text\/html/)
+    const htmlText = await htmlResp.text()
+    assert.match(htmlText, /mcp-run-probe/)
+    const indexResp = await fetch(handle.pageBaseUrl)
+    assert.equal(indexResp.status, 200)
+    const indexText = await indexResp.text()
+    assert.match(indexText, /href="\/mcp-run-probe\.report\.html"/)
+    assert.match(indexText, /href="\/mcp-run-probe\.json"/)
 
     // 游标读到头：空批、无 done
     const tail = await client.call('smoke_read_events', { flow: 'mcp-run-probe', offset })
@@ -213,18 +242,24 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     assert.equal(tail.run.exitCode, 0)
     assert.equal(tail.run.alive, false)
 
-    // 列 flow：带最近报告摘要
+    // 列 flow：带最近报告摘要 + 报告页首页
     const list = await client.call('smoke_list_flows', {})
     const entry = list.flows.find((f) => f.name === 'mcp-run-probe')
     assert.equal(entry.latestReport.pass, true)
+    assert.equal(list.pageBaseUrl, handle.pageBaseUrl)
 
-    // 功能级报告：聚合刚跑完的报告
+    // 功能级报告：聚合刚跑完的报告（中文文件名地址可打开）
     const feature = await client.call('smoke_feature_report', { feature: 'm-probe' })
     assert.equal(feature.exitCode, 0)
     assert.equal(feature.feature, 'M功能')
     assert.equal(feature.htmlPath, 'smoke-out/M功能.feature.html')
+    assert.equal(feature.htmlAddress.url, handle.pageBaseUrl + encodeURIComponent('M功能.feature.html'))
+    assert.equal(feature.pageBaseUrl, handle.pageBaseUrl)
     assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'M功能.feature.html')), true)
     assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'mcp-run-probe.report.html')), true)
+    const featureResp = await fetch(feature.htmlAddress.url)
+    assert.equal(featureResp.status, 200)
+    assert.match(await featureResp.text(), /M功能冒烟/)
   } finally {
     await client.close()
   }

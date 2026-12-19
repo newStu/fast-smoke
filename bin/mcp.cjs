@@ -29,6 +29,8 @@ function createProjectMcpServer({ cwd } = {}) {
   const ctx = { cwd: projectCwd }
   const tools = defineMcpTools(ctx)
   const server = createMcpServer({ tools, serverInfo, ctx })
+  // 工具层挂的清理钩子（关停本机报告页服务；不暴露在 MCP 工具目录里）
+  if (typeof tools.close === 'function') server.onShutdown(() => tools.close())
   return { server, ctx, tools, serverInfo }
 }
 

@@ -9,10 +9,13 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 const { spawn, spawnSync } = require('node:child_process')
 const { McpToolError } = require('./protocol.cjs')
+const { createReportState } = require('./reportServer.cjs')
 const {
   FLOWS_DIR,
+  OUT_DIR,
   isSafeFlowName,
   toPosix,
   resolveWithinCwd,
@@ -40,6 +43,31 @@ const DONE_SCAN_TAIL_BYTES = 64 * 1024
 const RUN_LOG_TAIL_CHARS = 2000
 
 // ---------- 共用小件 ----------
+
+/**
+ * 产物地址对象：{ path, absPath, fileUrl, url }。
+ * - path：cwd 内相对 POSIX 路径（与既有字段一致）；
+ * - absPath：本机绝对路径；
+ * - fileUrl：file:// 地址（恒可用，不依赖报告服务）；
+ * - url：http 地址（仅当产物落在 <cwd>/smoke-out/ 且本机报告服务已启动；否则 null）。
+ */
+function artifactAddress(cwd, relPosix, reportState, outDirRel = OUT_DIR) {
+  const absPath = path.resolve(cwd, relPosix.split('/').join(path.sep))
+  let url = null
+  if (reportState && typeof reportState.urlFor === 'function' && relPosix.startsWith(outDirRel + '/')) {
+    url = reportState.urlFor(relPosix.slice(outDirRel.length + 1))
+  }
+  return {
+    path: relPosix,
+    absPath,
+    fileUrl: pathToFileURL(absPath).href,
+    url,
+  }
+}
+
+function pageBaseUrlOf(reportState) {
+  return reportState && typeof reportState.baseUrl === 'function' ? reportState.baseUrl() : null
+}
 
 function readJsonFile(abs, what) {
   let raw
@@ -168,15 +196,17 @@ function runStatusOf(run, hasDone) {
 // ---------- P1 只读面工具 ----------
 
 /** 列 scripts/flows/*.json：flow（带最近报告摘要）与 feature 清单分开标注；坏文件不炸清单。 */
-function listFlows(args, ctx) {
+async function listFlows(args, ctx, reportState) {
   const cwd = ctx.cwd
+  if (reportState) await reportState.ensure()
+  const pageBaseUrl = pageBaseUrlOf(reportState)
   const flowsDirAbs = path.join(cwd, FLOWS_DIR)
   const flows = []
   let entries = []
   try {
     entries = fs.readdirSync(flowsDirAbs, { withFileTypes: true })
   } catch (_err) {
-    return { cwd, note: '项目还没有 ' + FLOWS_DIR + '/ 目录', count: 0, flows: [] }
+    return { cwd, pageBaseUrl, note: '项目还没有 ' + FLOWS_DIR + '/ 目录', count: 0, flows: [] }
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue
@@ -217,11 +247,11 @@ function listFlows(args, ctx) {
     }
     flows.push({ file: entry.name, error: 'unknown-kind' })
   }
-  return { cwd, count: flows.length, flows }
+  return { cwd, pageBaseUrl, count: flows.length, flows }
 }
 
 /** dry-run（选择器分诊，秒级）：复用 bin/run.cjs --dry-run 子进程，跑完读报告回传。 */
-function dryRunFlow(args, ctx) {
+async function dryRunFlow(args, ctx, reportState) {
   const cwd = ctx.cwd
   const flow = requireFlowParam(cwd, args.flow)
   const adapter = requireAdapterParam(cwd, args.adapter)
@@ -247,7 +277,14 @@ function dryRunFlow(args, ctx) {
     throw new McpToolError('dry-run 未落报告（exit=' + result.status + '）\n' + String(result.stderr || '').trim())
   }
   const report = readJsonFile(reportPath, 'dry-run 报告')
-  return { exitCode: result.status, report }
+  if (reportState) await reportState.ensure()
+  const reportRel = path.basename(reportPath)
+  return {
+    exitCode: result.status,
+    report,
+    address: artifactAddress(cwd, OUT_DIR + '/' + reportRel, reportState),
+    pageBaseUrl: pageBaseUrlOf(reportState),
+  }
 }
 
 // ---------- 报告 / 事件流读取 ----------
@@ -271,8 +308,9 @@ async function waitForRunExit(run, maxMs) {
  * 若该 flow 是本 server 起的 run 且事件流已有 done，则等 run 子进程退出（≤5s）再读，
  * 避免客户端「见 done 即取报告」撞上报告尚未写完的窗口。
  */
-async function readReport(args, ctx, runState) {
+async function readReport(args, ctx, runState, reportState) {
   const cwd = ctx.cwd
+  if (reportState) await reportState.ensure()
   let target
   if (args.flow !== undefined && args.path !== undefined) {
     throw new McpToolError('flow 与 path 只能给一个')
@@ -300,7 +338,23 @@ async function readReport(args, ctx, runState) {
     throw new McpToolError('文件超过 ' + REPORT_MAX_BYTES + ' 字节上限，拒绝读取: ' + target.rel)
   }
   const report = readJsonFile(target.abs, '报告')
-  return { path: target.rel, bytes: stat.size, report }
+  const address = artifactAddress(cwd, target.rel, reportState)
+  // 同场景 HTML 报告（--report 产物）若存在，一并给可打开地址
+  let reportHtml = null
+  if (target.rel.endsWith('.json')) {
+    const htmlRel = target.rel.slice(0, -'.json'.length) + '.report.html'
+    if (fs.existsSync(path.resolve(cwd, htmlRel.split('/').join(path.sep)))) {
+      reportHtml = artifactAddress(cwd, htmlRel, reportState)
+    }
+  }
+  return {
+    path: target.rel,
+    bytes: stat.size,
+    report,
+    address,
+    reportHtml,
+    pageBaseUrl: pageBaseUrlOf(reportState),
+  }
 }
 
 /**
@@ -424,7 +478,7 @@ function readBoolArg(value, name) {
  * stderr 重定向到 smoke-out/<flow>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
  * done，再用 smoke_read_report 取报告。同一 flow 已有存活的 run 时拒绝（共用同一组 smoke-out 产物）。
  */
-function startRun(args, ctx, runState) {
+async function startRun(args, ctx, runState, reportState) {
   const cwd = ctx.cwd
   const flow = requireFlowParam(cwd, args.flow)
   const adapter = requireAdapterParam(cwd, args.adapter)
@@ -506,22 +560,36 @@ function startRun(args, ctx, runState) {
   runState.runs.set(runId, record)
   runState.latestByFlow.set(flowName, record)
 
+  if (reportState) await reportState.ensure()
+  const reportRel = OUT_DIR + '/' + flowName + '.json'
+  const eventsRel = OUT_DIR + '/' + flowName + '.live.jsonl'
+  const logRel = OUT_DIR + '/' + flowName + '.run.log'
+  const htmlRel = OUT_DIR + '/' + flowName + '.report.html'
+  const addresses = {
+    report: artifactAddress(cwd, reportRel, reportState),
+    events: artifactAddress(cwd, eventsRel, reportState),
+    log: artifactAddress(cwd, logRel, reportState),
+    reportHtml: report ? artifactAddress(cwd, htmlRel, reportState) : null,
+  }
   return {
     runId,
     flow: flowName,
     pid: record.pid,
     startedAt: record.startedAt,
-    reportPath: 'smoke-out/' + flowName + '.json',
-    eventsPath: 'smoke-out/' + flowName + '.live.jsonl',
-    logPath,
-    reportHtmlPath: report ? 'smoke-out/' + flowName + '.report.html' : null,
+    reportPath: reportRel,
+    eventsPath: eventsRel,
+    logPath: logRel,
+    reportHtmlPath: report ? htmlRel : null,
+    reportHtmlUrl: addresses.reportHtml ? addresses.reportHtml.url : null,
+    addresses,
+    pageBaseUrl: pageBaseUrlOf(reportState),
     command: [process.execPath, ...cliArgs].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' '),
-    next: '后台运行中；用 smoke_read_events({ flow, offset }) 轮询到 hasDone，再 smoke_read_report({ flow }) 取报告',
+    next: '后台运行中；用 smoke_read_events({ flow, offset }) 轮询到 hasDone，再 smoke_read_report({ flow }) 取报告与可打开地址',
   }
 }
 
 /** 功能级报告聚合（P6 bin/feature.cjs）：同步子进程，读 smoke-out 各功能点报告 → 五板块 feature.html。 */
-function aggregateFeature(args, ctx) {
+async function aggregateFeature(args, ctx, reportState) {
   const cwd = ctx.cwd
   if (typeof args.feature !== 'string' || !isSafeFlowName(args.feature)) {
     throw new McpToolError('feature 名只允许 [A-Za-z0-9._-] 且不以 . 开头: ' + String(args.feature))
@@ -562,11 +630,14 @@ function aggregateFeature(args, ctx) {
   }
   const htmlName = (feature.name || 'feature') + '.feature.html'
   const htmlAbs = path.join(cwd, outDirRel, htmlName)
-  const htmlPath = fs.existsSync(htmlAbs) ? toPosix(path.join(outDirRel, htmlName)) : null
+  const htmlRel = fs.existsSync(htmlAbs) ? toPosix(path.join(outDirRel, htmlName)) : null
+  if (reportState) await reportState.ensure()
   return {
     exitCode: result.status === null ? 1 : result.status,
     feature: feature.name || args.feature,
-    htmlPath,
+    htmlPath: htmlRel,
+    htmlAddress: htmlRel ? artifactAddress(cwd, htmlRel, reportState) : null,
+    pageBaseUrl: pageBaseUrlOf(reportState),
     stderr: String(result.stderr || '').trim(),
   }
 }
@@ -574,18 +645,19 @@ function aggregateFeature(args, ctx) {
 // ---------- 工具目录 ----------
 
 function defineMcpTools(ctx) {
-  void ctx
   const runState = makeRunState()
-  return [
+  // 本机报告页服务：首次用到地址时懒启动（只绑 127.0.0.1，挂载 <cwd>/smoke-out/）
+  const reportState = createReportState({ cwd: ctx.cwd })
+  const tools = [
     {
       name: 'smoke_list_flows',
-      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时）。无参数。',
+      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时）。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      handler: listFlows,
+      handler: (args, c) => listFlows(args, c, reportState),
     },
     {
       name: 'smoke_dry_run',
-      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON。flow 名只认 scripts/flows/ 白名单；秒级同步返回，不产生浏览器之外的长任务。',
+      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON 与报告地址（address: path/absPath/fileUrl/url）。flow 名只认 scripts/flows/ 白名单；秒级同步返回，不产生浏览器之外的长任务。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -596,11 +668,11 @@ function defineMcpTools(ctx) {
         required: ['flow'],
         additionalProperties: false,
       },
-      handler: dryRunFlow,
+      handler: (args, c) => dryRunFlow(args, c, reportState),
     },
     {
       name: 'smoke_read_report',
-      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。',
+      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。返回 address（path/absPath/fileUrl/url）、reportHtml（同名 .report.html 存在时给可打开地址）、pageBaseUrl。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -609,7 +681,7 @@ function defineMcpTools(ctx) {
         },
         additionalProperties: false,
       },
-      handler: (args, c) => readReport(args, c, runState),
+      handler: (args, c) => readReport(args, c, runState, reportState),
     },
     {
       name: 'smoke_read_events',
@@ -628,7 +700,7 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_run_flow',
-      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。同一 flow 已有存活 run 时拒绝并发。',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -642,11 +714,11 @@ function defineMcpTools(ctx) {
         required: ['flow'],
         additionalProperties: false,
       },
-      handler: (args, c) => startRun(args, c, runState),
+      handler: (args, c) => startRun(args, c, runState, reportState),
     },
     {
       name: 'smoke_feature_report',
-      description: '聚合功能级冒烟报告（bin/feature.cjs）：读 scripts/flows/<feature>.feature.json 清单与各功能点 smoke-out 报告，产五板块 smoke-out/<name>.feature.html 并为每个功能点补产单场景 .report.html。功能点缺报告时 exitCode=1 且 stderr 列出缺失 flow。',
+      description: '聚合功能级冒烟报告（bin/feature.cjs）：读 scripts/flows/<feature>.feature.json 清单与各功能点 smoke-out 报告，产五板块 smoke-out/<name>.feature.html 并为每个功能点补产单场景 .report.html。返回 htmlAddress（htmlPath/absPath/fileUrl/url）。功能点缺报告时 exitCode=1 且 stderr 列出缺失 flow。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -656,9 +728,12 @@ function defineMcpTools(ctx) {
         required: ['feature'],
         additionalProperties: false,
       },
-      handler: aggregateFeature,
+      handler: (args, c) => aggregateFeature(args, c, reportState),
     },
   ]
+  // 非枚举方法：bin/mcp.cjs 在 server.shutdown 时调用，关停报告页服务（不进 JSON 工具目录）
+  Object.defineProperty(tools, 'close', { value: () => reportState.close(), enumerable: false })
+  return tools
 }
 
 module.exports = {
