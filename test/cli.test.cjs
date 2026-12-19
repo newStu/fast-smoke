@@ -37,6 +37,8 @@ test('parseArgs：帮助 / --adapter / --keep / --dry-run / --live / --trace / -
   assert.equal(ok.dryRun, false)
   assert.equal(ok.live, false)
   assert.equal(ok.trace, false)
+  assert.equal(ok.video, false)
+  assert.equal(parseArgs(['--adapter', 'a.cjs', 'f.json', '--trace', '--video']).video, true)
   assert.equal(parseArgs(['--adapter=a.cjs', '--repeat=3', 'f.json']).repeat, 3)
   assert.equal(parseArgs(['--adapter', 'a.cjs', 'f.json', '--dry-run']).dryRun, true)
   const live = parseArgs(['--adapter', 'a.cjs', 'f.json', '--live', '--control-port', '39999', '--trace'])
@@ -172,6 +174,53 @@ test('CLI：--trace 产 trace.zip 并写进报告 trace', (t) => {
   assert.ok(fs.statSync(zip).size > 0)
   const events = fs.readFileSync(path.join(tmp, 'smoke-out', 'smoke-pass.live.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   assert.equal(events[events.length - 1].trace, 'smoke-out/smoke-pass/trace.zip')
+})
+
+test('CLI：--video 产 video.webm 并写进报告 video 与 done 事件', (t) => {
+  // 录制前置：playwright 的 ffmpeg 编码器（node node_modules/playwright-core/cli.js install ffmpeg）
+  const ffmpegRoot = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright')
+  const hasFfmpeg = (() => {
+    try {
+      return fs.readdirSync(ffmpegRoot).some((d) => d.startsWith('ffmpeg-')
+        && fs.readdirSync(path.join(ffmpegRoot, d)).some((f) => f.endsWith('.exe')))
+    } catch (_err) { return false }
+  })()
+  if (!hasFfmpeg) t.skip('本机缺 playwright ffmpeg，跳过录制断言')
+  const tmp = tempDir(t)
+  const result = runCli(['--adapter', TESTBED_ADAPTER, path.join(FLOWS_DIR, 'smoke-pass.json'), '--video'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'smoke-pass.json'), 'utf8'))
+  assert.equal(report.video, 'smoke-out/smoke-pass/video.webm')
+  const video = path.join(tmp, 'smoke-out', 'smoke-pass', 'video.webm')
+  assert.ok(fs.existsSync(video))
+  assert.ok(fs.statSync(video).size > 0)
+  // 临时录制目录已清理
+  assert.equal(fs.existsSync(path.join(tmp, 'smoke-out', 'smoke-pass', 'video-tmp')), false)
+  const events = fs.readFileSync(path.join(tmp, 'smoke-out', 'smoke-pass.live.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(events[events.length - 1].video, 'smoke-out/smoke-pass/video.webm')
+})
+
+test('CLI：不开 --video 时报告 video 为 null 且无视频文件', (t) => {
+  const tmp = tempDir(t)
+  const result = runCli(['--adapter', TESTBED_ADAPTER, path.join(FLOWS_DIR, 'smoke-pass.json')], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'smoke-pass.json'), 'utf8'))
+  assert.equal(report.video, null)
+  assert.equal(fs.existsSync(path.join(tmp, 'smoke-out', 'smoke-pass', 'video.webm')), false)
+})
+
+test('CLI：--report 产自包含 HTML 报告（截图内嵌 data URI）', (t) => {
+  const tmp = tempDir(t)
+  const result = runCli(['--adapter', TESTBED_ADAPTER, path.join(FLOWS_DIR, 'smoke-pass.json'), '--report'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  const htmlPath = path.join(tmp, 'smoke-out', 'smoke-pass.report.html')
+  assert.ok(fs.existsSync(htmlPath))
+  const html = fs.readFileSync(htmlPath, 'utf8')
+  assert.match(html, /smoke-pass 冒烟报告/)
+  assert.match(html, /✓ 全部通过/)
+  assert.match(html, /data:image\/png;base64,/)
+  assert.match(html, /冒烟场景表格/)
+  assert.match(html, /待确定点/)
 })
 
 test('CLI：flow 校验失败退出 1 并指出第几个 op，不落报告', (t) => {

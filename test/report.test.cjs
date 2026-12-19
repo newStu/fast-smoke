@@ -53,8 +53,14 @@ test('buildReport：报告契约字段齐全形状稳定', () => {
   assert.deepEqual(report.consoleErrors, [])
   assert.deepEqual(report.screenshots, ['smoke-out/demo-flow/final.png'])
   assert.equal(report.trace, null)
+  assert.equal(report.video, null)
   assert.equal(report.durationMs, 123)
   assert.equal('repeat' in report, false)
+})
+
+test('buildReport：video 有值时透传（P5）', () => {
+  const report = baseReport({ video: 'smoke-out/demo-flow/video.webm' })
+  assert.equal(report.video, 'smoke-out/demo-flow/video.webm')
 })
 
 test('buildReport：缺字段时给默认值；repeat 有值时附带', () => {

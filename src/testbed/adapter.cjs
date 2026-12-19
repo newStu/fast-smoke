@@ -61,6 +61,23 @@ module.exports = defineAdapter({
     const viewport = flow.viewport && flow.viewport.width > 0 && flow.viewport.height > 0
       ? { width: flow.viewport.width, height: flow.viewport.height }
       : DEFAULT_VIEWPORT
+    // --video（P5）：录制目录放 outDir 下的 video-tmp，close() 里 context 关闭后归位 video.webm
+    const videoDir = opts.video && opts.outDir ? path.join(opts.outDir, 'video-tmp') : null
+    if (videoDir) fs.mkdirSync(videoDir, { recursive: true })
+    const finalizeVideo = () => {
+      if (!videoDir) return
+      try {
+        const files = fs.readdirSync(videoDir).filter((f) => f.endsWith('.webm'))
+        if (files.length) {
+          // Playwright 只在 context 关闭时落定视频；每遍一个文件，取最新归位（repeat 覆盖同一 video.webm）
+          const newest = files
+            .map((f) => ({ f, m: fs.statSync(path.join(videoDir, f)).mtimeMs }))
+            .sort((a, b) => b.m - a.m)[0]
+          fs.renameSync(path.join(videoDir, newest.f), path.join(videoDir, '..', 'video.webm'))
+        }
+      } catch (_err) { /* 归位失败按无视频处理 */ }
+      try { fs.rmSync(videoDir, { recursive: true, force: true }) } catch (_err) { /* ignore */ }
+    }
     const server = http.createServer(handler)
     await new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -73,7 +90,16 @@ module.exports = defineAdapter({
         channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
         headless: true,
       })
-      const context = await browser.newContext({ viewport })
+      let context = null
+      try {
+        const contextOptions = { viewport }
+        if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
+        context = await browser.newContext(contextOptions)
+      } catch (err) {
+        // 缺录制组件（playwright ffmpeg 等）→ 降级为不录制，不判环境错（报告 video 保持 null）
+        if (!videoDir) throw err
+        context = await browser.newContext({ viewport })
+      }
       const page = await context.newPage()
       const base = 'http://127.0.0.1:' + port
       await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 15000 })
@@ -83,6 +109,7 @@ module.exports = defineAdapter({
         closed = true
         try { await context.close() } catch (_err) { /* ignore */ }
         try { await browser.close() } catch (_err) { /* ignore */ }
+        finalizeVideo()
         await new Promise((resolve) => server.close(() => resolve()))
       }
       return {

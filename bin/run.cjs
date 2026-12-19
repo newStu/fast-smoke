@@ -15,7 +15,7 @@ const { FlowValidationError } = require('../src/errors.cjs')
 const { formatValidationErrors } = require('../src/flowSchema.cjs')
 
 const USAGE = [
-  '用法: node bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace]',
+  '用法: node bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
   '  --repeat <N>           连跑 N 遍（每遍完整重启环境，只比结论；live 不支持）',
@@ -23,6 +23,8 @@ const USAGE = [
   '  --live                 交互模式：起本机回环控制通道（127.0.0.1 + x-smoke-token 头）',
   '  --control-port <N>     live 控制端口（缺省 39800 起后扫；0 = 随机）',
   '  --trace                用 Playwright tracing 产 smoke-out/<name>/trace.zip',
+  '  --video                用 Playwright recordVideo 产 smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略）',
+  '  --report               跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌、点图放大）',
   '  --help                 显示本帮助',
 ].join('\n')
 
@@ -35,6 +37,8 @@ function parseArgs(argv) {
     dryRun: false,
     live: false,
     trace: false,
+    video: false,
+    report: false,
     controlPort: undefined,
     help: false,
   }
@@ -46,6 +50,8 @@ function parseArgs(argv) {
     if (arg === '--dry-run') { parsed.dryRun = true; continue }
     if (arg === '--live') { parsed.live = true; continue }
     if (arg === '--trace') { parsed.trace = true; continue }
+    if (arg === '--video') { parsed.video = true; continue }
+    if (arg === '--report') { parsed.report = true; continue }
     if (arg === '--control-port' || arg.startsWith('--control-port=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       const port = Number(value)
@@ -132,6 +138,8 @@ async function main(argv) {
       repeat: parsed.repeat,
       mode,
       trace: parsed.trace,
+      video: parsed.video,
+      reportHtml: parsed.report,
       controlPort: parsed.controlPort,
       onControlReady: (info) => {
         // token 只走 stderr（不进 URL query、不进报告）；后台任务读这行拿控制入口。

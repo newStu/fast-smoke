@@ -2,7 +2,7 @@
 /**
  * 报告组装与退出码（纯函数 + 落盘）—— 方案「报告契约（smoke-out）」。
  * 报告 JSON 契约：{ kind: 'smoke-report', version: 1, flow, target, pass, env, mode, envChecks,
- *   failedStep, steps, network, consoleErrors, screenshots, trace, durationMs, repeat? }。
+ *   failedStep, steps, network, consoleErrors, screenshots, trace, video, durationMs, repeat? }。
  * 退出码：pass 0 / 功能失败 1 / 环境起不来 2（env:true 优先于 pass）。
  * 实现期补充字段（已同步方案「实现记录（P1）」）：失败步可带 reason / expected / actual / snapshot；repeat 节形状。
  */
@@ -39,6 +39,7 @@ function buildReport(input = {}) {
     consoleErrors: Array.isArray(input.consoleErrors) ? input.consoleErrors : [],
     screenshots: Array.isArray(input.screenshots) ? input.screenshots : [],
     trace: input.trace === undefined ? null : input.trace,
+    video: input.video === undefined ? null : input.video,
     durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
   }
   if (input.repeat !== undefined && input.repeat !== null) report.repeat = input.repeat
@@ -130,6 +131,7 @@ function combineRepeatReports(entries, expectedRuns) {
     consoleErrors: first.consoleErrors,
     screenshots: first.screenshots,
     trace: first.trace,
+    video: first.video,
     durationMs,
     repeat,
     pending: first.pending,

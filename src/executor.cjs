@@ -11,8 +11,10 @@
  *     launch(opts): Promise<{ page, close(): Promise<void>|void, baseUrl? }>,
  *     castLocale?(page, locale): Promise<void>,
  *   }
- * launch(opts) 的 opts = { flow, keep, mode }；launch 负责起浏览器 / Electron 并返回已连的 page，
+ * launch(opts) 的 opts = { flow, keep, mode, video?, outDir? }；launch 负责起浏览器 / Electron 并返回已连的 page，
  * close() 杀整树 + 清临时目录。executor 拿到 page 后只走 Playwright page API。
+ * video:true（--video）时浏览器线适配器给 context 加 recordVideo（dir 用 <outDir>/video-tmp），close() 里
+ * context 关闭后把最新 webm 归位为 <outDir>/video.webm；Electron 适配器忽略 video（recordVideo 不适用）。
  *
  * executor 抽象面（engine 只面对这些方法；Playwright 实现见 executors/playwright.cjs）：
  *   goto / click / move / input / key / selectOption / scroll / wait / waitGone / assert /

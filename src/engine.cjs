@@ -11,6 +11,7 @@
  * - setup 失败直接判环境问题（env: true，退出码 2），不算断言失败。
  * - batch（默认）/ dry-run（只找不点 + 0 matches 三分判据）/ live（控制通道 + stall 暂停）。
  * - trace（flow.trace 或 --trace）产 `smoke-out/<name>/trace.zip`。
+ * - video（--video）→ 适配器录制过程，收尾归位 `smoke-out/<name>/video.webm`（Electron 适配器不支持，报告 video 为 null）。
  * - 报告落 `smoke-out/<name>.json`；事件流落 `smoke-out/<name>.live.jsonl`。
  */
 
@@ -492,6 +493,7 @@ async function executeRun(flow, shared) {
     runIndex,
     totalRuns,
     traceRequested,
+    video,
     controlPort,
     onControlReady,
   } = shared
@@ -529,7 +531,7 @@ async function executeRun(flow, shared) {
         const checks = [{ check: 'live 控制服务启动', ok: false, hint: message }]
         const durationMs = Date.now() - runStart
         const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks: checks })
-        writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
+        writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, video: null, error: message })
         writer.close()
         return { report: runReport, exitCode: exitCodeForReport(runReport), control: controlInfo }
       }
@@ -537,7 +539,7 @@ async function executeRun(flow, shared) {
 
     const finishEnvFailure = (envChecks, message, durationMs = Date.now() - runStart) => {
       const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks })
-      writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, error: message })
+      writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, video: null, error: message })
       writer.close()
       return { report: runReport, exitCode: exitCodeForReport(runReport), control: controlInfo }
     }
@@ -560,7 +562,7 @@ async function executeRun(flow, shared) {
 
     let handle
     try {
-      handle = await adapter.launch({ flow, keep, mode })
+      handle = await adapter.launch({ flow, keep, mode, video: video === true, outDir: flowOutDir })
       if (!handle || !handle.page) throw new Error('adapter.launch 未返回 { page, close }')
       if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
     } catch (err) {
@@ -766,6 +768,15 @@ async function executeRun(flow, shared) {
       await closeHandle()
       await closeLive()
 
+      // --video：适配器在 close() 里把录制归位为 <outDir>/video.webm（Electron 适配器不支持，文件不存在则保持 null）
+      let videoRel = null
+      if (video === true) {
+        try {
+          const videoAbs = path.join(flowOutDir, 'video.webm')
+          if (fs.existsSync(videoAbs)) videoRel = toRelPosix(cwd, videoAbs)
+        } catch (_videoErr) { /* 检测失败按无视频处理 */ }
+      }
+
       const durationMs = Date.now() - runStart
       const pass = failedStep === null && !envFailed && !stoppedByControl
       const report = buildReport({
@@ -781,6 +792,7 @@ async function executeRun(flow, shared) {
         consoleErrors,
         screenshots,
         trace: traceRel,
+        video: videoRel,
         pending: dryRunState ? dryRunState.pending : undefined,
         stalled: stalledRecords.length ? stalledRecords : undefined,
         stopped: stoppedByControl ? true : undefined,
@@ -795,6 +807,7 @@ async function executeRun(flow, shared) {
         durationMs: report.durationMs,
         screenshot: finalShot,
         trace: traceRel,
+        video: videoRel,
         ...(stoppedByControl ? { stopped: true } : {}),
       })
       writer.close()
@@ -874,6 +887,7 @@ async function runFlow(flow, options = {}) {
     retryDelayMs,
     executorFactory,
     traceRequested: options.trace === true,
+    video: options.video === true,
     controlPort: options.controlPort,
     onControlReady: options.onControlReady,
   }
@@ -905,6 +919,12 @@ async function runFlow(flow, options = {}) {
     exitCode = combined.exitCode
   }
   writeReport(finalReport, reportPath)
+  // P5b：--report 渲染自包含 HTML 报告（派生件；失败不影响运行结论）。胶水在 lib/reportFile.cjs（P6 与功能聚合共用）
+  if (options.reportHtml === true) {
+    try {
+      require('./lib/reportFile.cjs').writeRunReportHtml(finalReport, { cwd, outDir })
+    } catch (_reportErr) { /* 渲染失败不影响运行结论 */ }
+  }
   return {
     report: finalReport,
     exitCode,

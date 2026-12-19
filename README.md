@@ -21,9 +21,21 @@ cd tools/learning-hub && npm run smoke -- scripts/flows/boot-files.json
 #   --live              交互模式：本机回环控制通道（127.0.0.1 + x-smoke-token 头）
 #   --control-port N    live 控制端口（缺省 39800 起后扫；0 = 随机）
 #   --trace             Playwright tracing → smoke-out/<name>/trace.zip
+#   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
+#                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；缺 ffmpeg 时适配器降级为不录制（video:null，不报错）
+#   --report            跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌 base64、点图放大；派生件，重渲染覆盖人工改动）
 
 # 公共核自测（node --test：纯函数 + 假 executor 协议层 + 真 Edge testbed + live）
 cd tools/smoke-runner && npm test
+
+# 功能级冒烟报告（P6）：先逐 flow 跑冒烟（可带 --report --video），再聚合
+node ../smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
+# 功能清单 scripts/flows/<feature>.feature.json：
+#   { "kind":"smoke-feature", "version":1, "name":"A功能",
+#     "points":[ { "file":"<flow名>", "title":"功能点1", "desc":"介绍" } ],
+#     "pending":["待确定项"], "issues":["人工补充的问题"], "fixes":["修复记录"] }
+# 产出：smoke-out/<name>.feature.html（五板块：整体效果/验收表格/待确定项/遇到的问题/修复情况）
+#       + 每个功能点补产 <flow>.report.html 单场景详情（验收表格「查看详情」指向它）
 ```
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
@@ -34,7 +46,8 @@ cd tools/smoke-runner && npm test
 
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/feature.cjs` | 功能级聚合器（P6）：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
 | `src/export.cjs` | 公共核程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
 | `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
 | `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + 预检 + dry-run 分流 + stall 监视 + trace 生命周期 + live 边界/暂停/失败暂停/停止 + repeat 汇总 |
@@ -44,6 +57,10 @@ cd tools/smoke-runner && npm test
 | `src/report.cjs` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、可选 `pending` / `stalled` / `stopped`、落盘 |
 | `src/constants.cjs` | 阈值单源：wait 10s / heartbeat 5s / retry 500ms / stallAfter 20s / settledQuiet 2s / 控制端口 39800+100 / 诊断条数等 |
 | `src/lib/dryRun.cjs` | dry-run 0 matches 三分判据纯函数（loading / cascade / suspect）与文案 |
+| `src/lib/reportHtml.cjs` | 运行报告 HTML 渲染纯函数（P5b `--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox），`node --test` 直测 |
+| `src/lib/reportFile.cjs` | 单场景报告落盘胶水（P6 上收）：report + 产物 → base64 → `<name>.report.html`；engine 与 feature.cjs 共用 |
+| `src/lib/featureHtml.cjs` | 功能级报告渲染纯函数（P6）：清单 + 各点报告 → 五板块 HTML；`extractProblems` 自动提取问题 |
+| `report/` | HTML 报告 / 数据看板模板（设计参照件；正式产物由 `--report` 渲染器生成） |
 | `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
 | `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |
@@ -62,7 +79,9 @@ module.exports = defineAdapter({
   name: 'my-project',                       // flow.target 若写必须等于它
   baseUrl: 'http://127.0.0.1:2815',         // 可选默认入口（launch 返回的 baseUrl 可覆盖）
   async preflight() { return [{ check, ok, hint }] }, // 启动前逐项查前置；失败 → env:true + envChecks 清单 + exit 2
-  async launch({ flow, keep, mode }) {      // 起浏览器 / Electron，返回已连且就绪的 Playwright page
+  async launch({ flow, keep, mode, video, outDir }) { // 起浏览器 / Electron，返回已连且就绪的 Playwright page
+    // video:true 时浏览器线适配器给 context 加 recordVideo:{ dir:<outDir>/video-tmp, size:viewport }，
+    // close() 里 context 关闭后把最新 webm 归位为 <outDir>/video.webm；Electron 适配器忽略 video（recordVideo 不适用）
     return { page, close: async () => {}, baseUrl }
   },
   async castLocale(page, locale) {},        // 可选；flow 写 locale 但适配器没实现 → 校验期报错
@@ -109,6 +128,8 @@ op 清单与细节（完整契约见方案「实现记录 P1/P2b」）：
 
 ```
 smoke-out/<name>.json              # smoke-report v1
+smoke-out/<name>.report.html      # --report：自包含 HTML 报告（标题/介绍/场景表格/步骤明细/待确定点）
+smoke-out/<name>.feature.html     # bin/feature.cjs：功能级报告（五板块；查看详情链接到各点 .report.html）
 smoke-out/<name>.live.jsonl        # 事件流 JSONL（与 stdout 镜像）
 smoke-out/<name>/final.png         # 终态全页截图（无论 pass/fail）
 smoke-out/<name>/fail-step<N>.png  # 失败步时刻截图（N = 报告 steps[].index，0 起始）
@@ -116,9 +137,10 @@ smoke-out/<name>/stall-step<N>.png # stalled 时刻截图
 smoke-out/<name>/state-<n>.png     # live state 指令截图
 smoke-out/<name>/<shot>.png        # screenshot op
 smoke-out/<name>/trace.zip         # --trace / flow.trace
+smoke-out/<name>/video.webm       # --video（浏览器线适配器；context 关闭后归位）
 ```
 
-报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/durationMs`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`。
+报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`。
 
 事件（`{ kind:'smoke-event', version:1, flow, ts, type, ... }`，repeat 带 `run`）：`started` / `step-start` / `step-waiting`（长等待心跳，`elapsedMs`）/ `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。步骤事件带 `stepIndex/totalSteps/op/phase`（+`target?`），环境事件不带。
 
