@@ -1,25 +1,21 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * 冒烟数据看板聚合 CLI（冒烟报告看板方案 P1）：
- *   node tools/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
- * 缺省 roots = 仓库内已知三项目（tools/learning-hub / agent-console / mycompany）；
- * 不带 --roots 且 cwd 有 smoke-out/ 时只聚合 cwd 一个项目（单项目运行）。
+ * 冒烟数据看板聚合 CLI：
+ *   node node_modules/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
+ * 不带 --roots：cwd 下有 smoke-out/ 时聚合 cwd 一个项目；否则需用 --roots 给项目根清单。
  * 逐项目读 <root>/smoke-out/*.json（kind: smoke-report v1），聚合出
  * <out>/dashboard.html（版式由 src/lib/dashboardHtml.cjs 渲染，按项目分组）。
  * 聚合时把各项目 smoke-out/ 的报告产物汇聚拷入 <out>/reports/<项目>/<flow>/：
  *   <flow>.json / <flow>.report.html / <flow>.feature.html + <flow>/ 下 png·webm 等
  *   （跳过 trace.zip / .live.jsonl 等排查件；每次重建 reports/，删源后不会残留）。
- * 看板「报告↗」链接指向汇聚路径 reports/<项目>/<flow>/<flow>.report.html（P2）。
- * 退出码：0 成功（含零报告空态）/ 1 roots 全不存在 / 2 用法错误。
+ * 看板「报告↗」链接指向汇聚路径 reports/<项目>/<flow>/<flow>.report.html。
+ * 退出码：0 成功（含零报告空态）/ 1 项目根不存在或 cwd 无 smoke-out / 2 用法错误。
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
 const { aggregateDashboardData, renderDashboardHtml } = require('../src/lib/dashboardHtml.cjs')
-
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..')
-const DEFAULT_PROJECTS = ['learning-hub', 'agent-console', 'mycompany']
 
 function parseArgs(argv) {
   const parsed = { roots: null, out: null, help: false }
@@ -65,8 +61,7 @@ function copyDirArtifacts(srcDir, destDir) {
 
 /**
  * 汇聚：各项目 smoke-out 的报告产物 → <out>/reports/<项目>/<flow>/。
- * reports/ 每次重建（删源后 rebuild 不残留旧报告）；项目名作顶层分段防重名
- * （learning-hub 与 mycompany 都有 locale-en）。
+ * reports/ 每次重建（删源后 rebuild 不残留旧报告）；项目名作顶层分段防重名。
  */
 function convergeArtifacts(roots, outDir) {
   const reportsRoot = path.join(outDir, 'reports')
@@ -149,8 +144,8 @@ function main(argv) {
   }
   if (parsed.help) {
     process.stdout.write('用法: node bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]\n' +
-      '  --roots <dir...>  项目根清单（缺省仓库内三项目；cwd 有 smoke-out 且未给 --roots 时只聚合 cwd）\n' +
-      '  --out <dir>       看板输出目录（缺省 <repo>/tools/smoke-runner/report-out）\n' +
+      '  --roots <dir...>  项目根清单（缺省聚合 cwd——cwd 下需有 smoke-out/）\n' +
+      '  --out <dir>       看板输出目录（缺省 smoke-runner 包目录下 report-out；建议显式指定）\n' +
       '逐项目读 smoke-out/*.json 报告聚合出 dashboard.html（按项目分组）。\n')
     return 0
   }
@@ -160,9 +155,10 @@ function main(argv) {
   if (parsed.roots) {
     roots = parsed.roots.map((r) => path.resolve(cwd, r))
   } else if (fs.existsSync(path.join(cwd, 'smoke-out'))) {
-    roots = [path.resolve(cwd)] // 单项目运行：只聚合同级项目
+    roots = [path.resolve(cwd)] // 单项目运行：只聚合当前项目
   } else {
-    roots = DEFAULT_PROJECTS.map((name) => path.join(REPO_ROOT, 'tools', name))
+    process.stderr.write('[smoke-dashboard] 当前目录没有 smoke-out/：请先跑冒烟，或用 --roots <项目根...> 指定要聚合的项目\n')
+    return 1
   }
   const missing = roots.filter((r) => !fs.existsSync(r))
   if (missing.length === roots.length) {
@@ -193,4 +189,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2))
 }
 
-module.exports = { parseArgs, main, collectEntries, convergeArtifacts, DEFAULT_PROJECTS }
+module.exports = { parseArgs, main, collectEntries, convergeArtifacts }

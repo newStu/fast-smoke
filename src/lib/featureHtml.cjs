@@ -228,7 +228,7 @@ function renderFeatureReportHtml(feature, entries, opts = {}) {
     '<style>' + FEATURE_STYLE + '</style></head><body><div class="wrap">',
     '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(name) + '冒烟</h1>',
-    '<p class="meta">来源：<span class="mono">tools/smoke-runner</span> 功能级聚合（bin/feature.cjs）' +
+    '<p class="meta">来源：<span class="mono">smoke-runner</span> 功能级聚合（bin/feature.cjs）' +
       (opts.generatedAt ? ' · 生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) : '') + '</p>',
     '<div class="chips">' + chips.join('') + '</div>',
     '<section><h2>① 冒烟的整体效果</h2><p>' + overview + '</p></section>',

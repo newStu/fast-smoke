@@ -1,7 +1,7 @@
 'use strict'
 /**
- * MCP 工具层路径安全纯函数（拍板 Q5：cwd 白名单）。
- * - server 起在项目根 cwd，每项目一实例（拍板 Q2）：flow 只认 <cwd>/scripts/flows/ 白名单清单；
+ * MCP 工具层路径安全纯函数（cwd 白名单）。
+ * - server 起在项目根 cwd，每项目一实例：flow 只认 <cwd>/scripts/flows/ 白名单清单；
  * - 所有路径参数解析后必须落在 cwd 内（拒绝 ../ 与绝对路径穿越）；
  * - 纯函数、零 I/O，node --test 直测。
  */

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * smoke-runner MCP stdio server（拍板 Q1/Q2）：
- *   node tools/smoke-runner/bin/mcp.cjs [--cwd <项目根>]
+ * smoke-runner MCP stdio server：
+ *   node node_modules/smoke-runner/bin/mcp.cjs [--cwd <项目根>]
  * 起在项目根 cwd（每项目一实例；--cwd 可把项目根钉死——客户端从仓库根启动、而 MCP 配置属整个仓库时用）；
  * stdin/stdout 走 newline-delimited JSON-RPC 2.0（MCP stdio 传输），
  * 日志只写 stderr（stdout 必须保持纯净协议）。零新依赖：协议层 src/mcp/protocol.cjs + 工具层 src/mcp/tools.cjs。

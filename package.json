@@ -1,14 +1,31 @@
 {
   "name": "smoke-runner",
-  "version": "0.1.0",
-  "private": true,
-  "description": "通用冒烟流程 Runner 公共核：flow JSON 驱动的 UI 冒烟协议层 + Playwright 执行器",
+  "version": "0.2.2",
+  "description": "通用冒烟流程 Runner 公共核：flow JSON 驱动的 UI 冒烟协议层 + Playwright 执行器（JSON flow 驱动 UI 冒烟，headless Edge，自包含 HTML 报告）",
+  "license": "MIT",
+  "keywords": [
+    "smoke",
+    "smoke-test",
+    "ui-test",
+    "e2e",
+    "playwright",
+    "testing"
+  ],
   "main": "src/export.cjs",
   "bin": {
-    "smoke-run": "bin/run.cjs"
+    "smoke-run": "bin/run.cjs",
+    "smoke-init": "bin/init.cjs"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
     "playwright-core": "1.65.1"

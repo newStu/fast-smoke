@@ -2,8 +2,8 @@
 'use strict'
 /**
  * 功能级冒烟报告聚合器（P6）：
- *   node tools/smoke-runner/bin/feature.cjs <feature.json> [--out <dir>]
- * cwd = 项目根；<feature.json> = scripts/flows/<name>.feature.json（契约见方案「实现记录（P6）」）。
+ *   node node_modules/smoke-runner/bin/feature.cjs <feature.json> [--out <dir>]
+ * cwd = 项目根；<feature.json> = scripts/flows/<name>.feature.json。
  * 逐功能点读 <outDir>/<file>.json 报告（缺则列出并退出 1）→ 补产各点 <file>.report.html 详情 →
  * 产功能报告 <outDir>/<name>.feature.html（五板块版式）。
  * 退出码：0 成功 / 1 清单或报告缺失 / 2 用法错误。

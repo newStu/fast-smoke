@@ -274,7 +274,7 @@ function renderRunReportHtml(report, opts = {}) {
     '<style>' + STYLE + '</style></head><body><div class="wrap">',
     '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(report.flow || 'smoke') + ' 冒烟报告</h1>',
-    '<p class="meta"><span>来源：<span class="mono">tools/smoke-runner</span> ' + escapeHtml(report.mode || 'batch') + '</span>',
+    '<p class="meta"><span>来源：<span class="mono">smoke-runner</span> ' + escapeHtml(report.mode || 'batch') + '</span>',
     '<span>目标：<span class="mono">' + escapeHtml(report.target == null ? '-' : report.target) + '</span></span>',
     opts.generatedAt ? '<span>生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) + '</span>' : '',
     '</p>',

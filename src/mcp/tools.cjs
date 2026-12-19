@@ -2,9 +2,9 @@
 /**
  * MCP 工具层：工具目录（name / description / inputSchema）+ handler 实现。
  * 只读面（P1）：smoke_list_flows / smoke_dry_run / smoke_read_report / smoke_read_events。
- * 执行面（P2）：smoke_run_flow（后台进程 + 事件轮询，拍板 Q4）/ smoke_feature_report——
+ * 执行面（P2）：smoke_run_flow（后台进程 + 事件轮询）/ smoke_feature_report——
  *   复用 bin/run.cjs / bin/feature.cjs 子进程，不在本层内嵌 runFlow。
- * 安全面（拍板 Q5）：路径参数全部经 paths.cjs 白名单校验；flow 只认 scripts/flows/ 清单。
+ * 安全面：路径参数全部经 paths.cjs 白名单校验；flow 只认 scripts/flows/ 清单。
  */
 
 const fs = require('node:fs')
@@ -35,7 +35,7 @@ const REPORT_MAX_BYTES = 5 * 1024 * 1024
 const DRY_RUN_DEFAULT_TIMEOUT_MS = 120000
 /** feature 聚合子进程超时（只读报告 + 渲染 HTML，秒级；留余量） */
 const FEATURE_DEFAULT_TIMEOUT_MS = 120000
-/** 见到 done 后等后台 run 子进程退出的上限（报告在 done 事件之后才落盘，拍板 Q4 终态确认） */
+/** 见到 done 后等后台 run 子进程退出的上限（报告在 done 事件之后才落盘，终态确认） */
 const RUN_EXIT_WAIT_MS = 5000
 /** 事件流尾部搜 done 的窗口 */
 const DONE_SCAN_TAIL_BYTES = 64 * 1024
@@ -474,7 +474,7 @@ function readBoolArg(value, name) {
 }
 
 /**
- * 后台跑一条 flow（拍板 Q4）：spawn bin/run.cjs（detached，events 自己落 smoke-out/<flow>.live.jsonl，
+ * 后台跑一条 flow：spawn bin/run.cjs（detached，events 自己落 smoke-out/<flow>.live.jsonl，
  * stderr 重定向到 smoke-out/<flow>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
  * done，再用 smoke_read_report 取报告。同一 flow 已有存活的 run 时拒绝（共用同一组 smoke-out 产物）。
  */

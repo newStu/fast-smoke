@@ -103,7 +103,7 @@ function computeSlow(entries) {
 function aggregateDashboardData(entries, opts = {}) {
   const list = Array.isArray(entries) ? entries : []
   const runs = list.map(runOf)
-  // 项目按首次出现顺序去重（拍板 Q3：看板按项目分组，不分就乱）
+  // 项目按首次出现顺序去重（看板按项目分组）
   const projects = []
   for (const run of runs) if (run.p && !projects.includes(run.p)) projects.push(run.p)
   for (const run of runs) if (!run.p) run.p = '(未知项目)'
@@ -395,7 +395,7 @@ const THEME_JS = `
 })();
 `
 
-/* 客户端脚本：项目筛选（常驻、不依赖令牌）+ P3 管理交互（需令牌）+ AI 总结 Markdown 渲染。
+/* 客户端脚本：项目筛选（常驻、不依赖令牌）+ 管理交互（需令牌）+ AI 总结 Markdown 渲染。
    __RENDER_MARKDOWN__ 在渲染时替换为 renderMarkdown 源码（纯函数单源）。 */
 const MANAGE_JS = `
 __RENDER_MARKDOWN__

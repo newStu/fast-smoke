@@ -1,6 +1,6 @@
 'use strict'
 /**
- * MCP 协议层（拍板 Q1：手写 stdio JSON-RPC 2.0，零新依赖）。
+ * MCP 协议层（手写 stdio JSON-RPC 2.0，零新依赖）。
  * 传输无关：handleMessage 吃一行 JSON、吐一行响应（通知 / 非法输入返回 null = 不回）；
  * 工具目录经 createMcpServer 注入，bin/mcp.cjs 只做 stdio 接线。
  * 工具层约定：handler 抛 err.isToolError === true 的错误 → tools/call 回 isError 结果（业务失败）；

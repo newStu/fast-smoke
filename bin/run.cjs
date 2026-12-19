@@ -2,7 +2,7 @@
 'use strict'
 /**
  * smoke-runner CLI：
- *   node tools/smoke-runner/bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N]
+ *   node node_modules/smoke-runner/bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N]
  * 事件流 JSONL 写 stdout；摘要写 stderr。退出码：pass 0 / 功能失败 1 / 环境起不来 2。
  * P1 仅实现 batch 模式；--dry-run / --live / --trace 留参数占位（报「未实现」，P2b）。
  */
