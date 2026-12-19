@@ -62,6 +62,9 @@ test('renderFeatureReportHtml：五板块齐全 + 验收表格行内容', () => 
   assert.match(html, /要不要补视频/)
   assert.match(html, /已修复断言/)
   assert.match(html, /2026-12-19 08:00/)
+  // 返回列表按钮 + 全宽版式
+  assert.match(html, /class="back" href="\.\.\/\.\.\/\.\.\/"/)
+  assert.doesNotMatch(html, /max-width:1080px/)
 })
 
 test('renderFeatureReportHtml：失败与环境挡板反映在 chips / 概览 / 板块④', () => {

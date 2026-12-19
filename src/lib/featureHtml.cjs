@@ -8,7 +8,7 @@
  * 纯函数：不读盘不写盘；报告内字符串一律 escapeHtml，图片只认 png data URI。
  */
 
-const { escapeHtml, safeImageDataUri, fmtMs, resultBadge } = require('./reportHtml.cjs')
+const { escapeHtml, safeImageDataUri, fmtMs, resultBadge, BACK_NAV_JS, THEME_JS } = require('./reportHtml.cjs')
 
 /** 从单场景报告提取「冒烟遇到的问题」条目（纯函数，供板块④）。 */
 function extractProblems(report) {
@@ -41,23 +41,27 @@ function extractProblems(report) {
 }
 
 const FEATURE_STYLE = `
-:root { --bg:#f5f6f8; --surface:#fff; --fg:#1a2230; --muted:#5b6675; --line:#e1e5eb;
-  --accent:#2f6fd0; --accent-soft:rgba(47,111,208,.13);
-  --good:#1d8f66; --good-soft:rgba(29,143,102,.14); --bad:#bf4038; --bad-soft:rgba(191,64,56,.13);
+:root { --bg:#f5f7fa; --surface:#fff; --surface2:#f0f4f8; --fg:#1f2d3d; --muted:#6b7a90; --line:#e6eaf2;
+  --accent:#2f6fed; --accent-soft:rgba(47,111,237,.13);
+  --good:#16a34a; --good-soft:rgba(22,163,74,.14); --bad:#e5484d; --bad-soft:rgba(229,72,77,.13);
   color-scheme: light; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#12161d; --surface:#1a202b;
-  --fg:#e6eaf1; --muted:#94a0b0; --line:#2a323f; --accent:#6ba2ee; --accent-soft:rgba(107,162,238,.16);
-  --good:#3ecf9a; --good-soft:rgba(62,207,154,.15); --bad:#ef7b72; --bad-soft:rgba(239,123,114,.15);
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#101418; --surface:#161d26;
+  --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5; --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16);
+  --good:#3dbe7b; --good-soft:rgba(61,190,123,.15); --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15);
   color-scheme: dark; } }
-:root[data-theme="dark"] { --bg:#12161d; --surface:#1a202b; --fg:#e6eaf1; --muted:#94a0b0; --line:#2a323f;
-  --accent:#6ba2ee; --accent-soft:rgba(107,162,238,.16); --good:#3ecf9a; --good-soft:rgba(62,207,154,.15);
-  --bad:#ef7b72; --bad-soft:rgba(239,123,114,.15); color-scheme: dark; }
+:root[data-theme="dark"] { --bg:#101418; --surface:#161d26; --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5;
+  --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16); --good:#3dbe7b; --good-soft:rgba(61,190,123,.15);
+  --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15); color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg);
   font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-  padding:28px max(18px,env(safe-area-inset-right,0px)) 56px max(18px,env(safe-area-inset-left,0px)); }
-.wrap { max-width:1080px; margin:0 auto; }
+  padding:24px 28px 48px; }
+.wrap { width:100%; max-width:none; margin:0; }
 .mono { font-family:"JetBrains Mono",Consolas,monospace; font-variant-numeric:tabular-nums; }
+.topbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 14px; }
+a.back { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; padding:5px 12px; border-radius:8px;
+  border:1px solid var(--line); background:var(--surface); color:var(--fg); text-decoration:none; cursor:pointer; }
+a.back:hover { border-color:var(--accent); color:var(--accent); }
 h1 { font-size:22px; letter-spacing:-.01em; margin:0 0 6px; }
 h2 { font-size:15px; margin:0 0 12px; }
 h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px; }
@@ -76,9 +80,9 @@ th,td { padding:10px 14px; font-size:13px; text-align:left; vertical-align:top; 
 th { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); white-space:nowrap; }
 tr:last-child td { border-bottom:none; }
 tbody tr:hover td { background:var(--accent-soft); }
-td img.thumb { width:220px; max-width:100%; border-radius:6px; border:1px solid var(--line); cursor:zoom-in; transition:filter .15s; }
+td img.thumb { width:100%; max-width:320px; border-radius:6px; border:1px solid var(--line); cursor:zoom-in; transition:filter .15s; }
 td img.thumb:hover { filter:brightness(1.12); }
-video { width:240px; max-width:100%; border-radius:6px; border:1px solid var(--line); }
+video { width:100%; max-width:320px; border-radius:6px; border:1px solid var(--line); }
 .vrow { display:flex; gap:6px; margin-top:4px; }
 .vrow button { font-size:11px; padding:1px 9px; border-radius:999px; border:1px solid var(--line); background:var(--surface); color:var(--muted); cursor:pointer; }
 .vrow button.on { color:var(--accent); border-color:var(--accent); font-weight:600; }
@@ -93,6 +97,11 @@ ul.plain { padding-left:22px; } ul.plain li { margin:6px 0; }
 #lb .hint { position:fixed; bottom:14px; left:0; right:0; text-align:center; color:rgba(255,255,255,.72); font-size:12px; pointer-events:none; }
 #lb .close { position:fixed; top:12px; right:max(14px,env(safe-area-inset-right,0px)); color:rgba(255,255,255,.85);
   font-size:26px; cursor:pointer; line-height:1; padding:6px 10px; }
+@media (max-width: 760px) {
+  body { padding:14px 12px 40px; }
+  h1 { font-size:20px; }
+  .tablebox table { min-width:720px; }
+}
 `
 
 // 灯箱脚本与单场景报告同一套（缩放 / 平移 / 复位 / Esc）
@@ -215,7 +224,9 @@ function renderFeatureReportHtml(feature, entries, opts = {}) {
     '<html lang="zh-CN"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
     '<title>' + escapeHtml(name) + '冒烟</title>',
+    '<script>' + THEME_JS + '</script>',
     '<style>' + FEATURE_STYLE + '</style></head><body><div class="wrap">',
+    '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(name) + '冒烟</h1>',
     '<p class="meta">来源：<span class="mono">tools/smoke-runner</span> 功能级聚合（bin/feature.cjs）' +
       (opts.generatedAt ? ' · 生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) : '') + '</p>',
@@ -228,7 +239,7 @@ function renderFeatureReportHtml(feature, entries, opts = {}) {
     '<p class="detail">本文件由 smoke-runner bin/feature.cjs 自动生成（派生件：重生成覆盖人工改动）；人工注记改功能清单（pending / issues / fixes）后重跑聚合器。</p>',
     '</div>',
     '<div id="lb" role="dialog" aria-label="图片放大查看"><span class="close" title="关闭">×</span><img id="lb-img" src="" alt=""><div class="hint">滚轮缩放 · 拖拽平移 · 双击复位 · Esc 或点空白关闭</div></div>',
-    '<script>' + LIGHTBOX_JS + '</script>',
+    '<script>' + BACK_NAV_JS + LIGHTBOX_JS + '</script>',
     '</body></html>',
   ].filter(Boolean).join('\n')
 }

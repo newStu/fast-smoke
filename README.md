@@ -120,10 +120,10 @@ CLI：`node bin/run.cjs` 无变化；`bin/mcp.cjs [--cwd <项目根>]`（`--help
 | `src/report.cjs` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、可选 `pending` / `stalled` / `stopped`、落盘 |
 | `src/constants.cjs` | 阈值单源：wait 10s / heartbeat 5s / retry 500ms / stallAfter 20s / settledQuiet 2s / 控制端口 39800+100 / 诊断条数等 |
 | `src/lib/dryRun.cjs` | dry-run 0 matches 三分判据纯函数（loading / cascade / suspect）与文案 |
-| `src/lib/reportHtml.cjs` | 运行报告 HTML 渲染纯函数（P5b `--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox），`node --test` 直测 |
+| `src/lib/reportHtml.cjs` | 运行报告 HTML 渲染纯函数（P5b `--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox）；全宽响应式、截图 `.shots` 并排（缩略图 140px）、顶部「返回列表」、双主题跟随 console 壳层；`node --test` 直测 |
 | `src/lib/reportFile.cjs` | 单场景报告落盘胶水（P6 上收）：report + 产物 → base64 → `<name>.report.html`；engine 与 feature.cjs 共用 |
 | `src/lib/featureHtml.cjs` | 功能级报告渲染纯函数（P6）：清单 + 各点报告 → 五板块 HTML；`extractProblems` 自动提取问题 |
-| `src/lib/dashboardHtml.cjs` | 冒烟看板聚合 + 渲染纯函数（看板方案 P1）：报告条目 → 分组数据 → 双主题看板 HTML；版式基准原 `report/template-dashboard.html`（模板已删） |
+| `src/lib/dashboardHtml.cjs` | 冒烟看板聚合 + 渲染纯函数（看板方案 P1）：报告条目 → 分组数据（含 `byProject` 项目维度切片）→ 全宽响应式双主题看板 HTML + 项目筛选视图（服务端预渲染、前端切显隐）+ 点选运行行在该行下方替换步骤明细（内嵌 `#stepData`）+ AI 总结 Markdown 安全渲染（`renderMarkdown` 单源注入客户端）；版式基准原 `report/template-dashboard.html`（模板已删） |
 | `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
 | `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |

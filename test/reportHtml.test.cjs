@@ -69,6 +69,27 @@ test('renderRunReportHtml：失败场景带失败步徽章；env 场景展示环
   assert.doesNotMatch(envHtml, /步骤明细/)
 })
 
+test('renderRunReportHtml：返回列表按钮 + 多图并排（.shots）+ 全宽响应式', () => {
+  const html = renderRunReportHtml(baseReport({
+    screenshots: ['smoke-out/demo-flow/a.png', 'smoke-out/demo-flow/b.png'],
+  }), {
+    images: {
+      'smoke-out/demo-flow/a.png': PNG_URI,
+      'smoke-out/demo-flow/b.png': 'data:image/png;base64,AAAA',
+    },
+  })
+  assert.match(html, /class="back" href="\.\.\/\.\.\/\.\.\/"/)
+  assert.match(html, /← 返回列表/)
+  assert.match(html, /querySelector\('a\.back'\)/)
+  assert.match(html, /\/reports\//)
+  assert.match(html, /class="shots"/)
+  assert.equal((html.match(/class="thumb"/g) || []).length, 2)
+  assert.match(html, /img\.thumb \{ display:block; width:140px;/) // 缩略图收小（点开放大看原图）
+  assert.doesNotMatch(html, /max-width:1080px/)
+  assert.match(html, /@media \(max-width: 760px\)/)
+  assert.match(html, /data-label="场景名称"/)
+})
+
 test('renderRunReportHtml：无 data URI 的截图跳过；videoSrc 有值时渲染视频标签', () => {
   const html = renderRunReportHtml(baseReport({ video: 'smoke-out/demo-flow/video.webm' }), {
     images: { 'smoke-out/demo-flow/final.png': 'not-a-uri' },

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { aggregateDashboardData, renderDashboardHtml, fmtTime } = require('../src/lib/dashboardHtml.cjs')
+const { aggregateDashboardData, renderDashboardHtml, renderMarkdown, fmtTime } = require('../src/lib/dashboardHtml.cjs')
 const { main, parseArgs, collectEntries } = require('../bin/dashboard.cjs')
 
 const report = (overrides = {}) => ({
@@ -48,6 +48,9 @@ test('aggregateDashboardData：runs 按项目分组、项目按首次出现排�
   assert.equal(boot.env, false)
   assert.equal(boot.mode, 'batch')
   assert.match(boot.t, /^2026-12-19T09:30/)
+  // 步骤明细随 run 携带（看板点选单个任务后替换步骤表）
+  assert.equal(boot.stepDetails.length, 3)
+  assert.deepEqual(boot.stepDetails.map((s) => s.op), ['goto', 'assert', 'screenshot'])
 })
 
 test('aggregateDashboardData：op 分布计数降序；slow 取前 8 带项目与 flow', () => {
@@ -68,6 +71,12 @@ test('aggregateDashboardData：op 分布计数降序；slow 取前 8 带项目�
   assert.deepEqual(data.ops.find(([op]) => op === 'evaluate'), ['evaluate', 1])
   assert.equal(data.slow.length, 8)
   assert.deepEqual(data.slow[0], ['evaluate #0', 'p2', 'big', 8122])
+  // 项目维度切片：各项目 ops / slow 独立聚合（p2 的 evaluate 不在 p1 里）
+  assert.equal(data.byProject.p1.ops.some(([op]) => op === 'evaluate'), false)
+  assert.equal(data.byProject.p1.ops.find(([op]) => op === 'click')[1], 10)
+  assert.equal(data.byProject.p2.ops[0][0], 'evaluate')
+  assert.equal(data.byProject.p1.slow.length, 8) // 单项目也按各自 top 8
+  assert.equal(data.byProject.p2.slow[0][0], 'evaluate #0')
 })
 
 test('aggregateDashboardData：env 报告进 fails 带完整 envChecks；失败报告带失败步明细', () => {
@@ -127,11 +136,81 @@ test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', ()
   assert.match(html, /id="btn-rebuild"/)
   assert.match(html, /id="btn-summarize"/)
   assert.match(html, /data-project="hub" data-flow="boot-files"/)
+  // 看板点选单个运行行 → 就在该行下方插入/替换步骤明细行（内嵌 stepData，file:// 可用）
+  assert.match(html, /class="run-row" data-project="hub" data-flow="boot-files"/)
+  assert.match(html, /step-detail-row/)
+  assert.match(html, /id="stepData"/)
+  assert.match(html, /closest\('tr\.run-row'\)/)
+  assert.match(html, /renderStepPanel/)
+  assert.match(html, /insertBefore\(row, tr\.nextSibling\)/)
+  const sdM = /<script type="application\/json" id="stepData">([\s\S]*?)<\/script>/.exec(html)
+  assert.ok(sdM)
+  const sd = JSON.parse(sdM[1])
+  assert.deepEqual(sd.hub['boot-files'].map((s) => s.op), ['goto', 'assert', 'screenshot'])
   assert.match(html, /api\/rebuild/)
   assert.match(html, /api\/report\?project=/)
   assert.match(html, /api\/summarize/)
   assert.match(html, /agentConsoleToken/)
   assert.match(html, /can-manage/)
+})
+
+test('renderDashboardHtml：项目筛选（按钮 + 各项目预渲染视图）、AI 面板走 Markdown 容器', () => {
+  const data = aggregateDashboardData([
+    { project: 'hub', report: report({ flow: 'boot-files', durationMs: 46198 }), mtimeMs: Date.UTC(2026, 11, 18, 17, 38) },
+    { project: 'console', report: report({ flow: 'env-block', pass: false, env: true, steps: [], durationMs: 12, envChecks: [{ check: '在线', ok: false, hint: 'down' }] }) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  const html = renderDashboardHtml(data)
+  // 筛选条：全部 + 各项目（带条数），默认全部 active
+  assert.match(html, /id="projectFilter"/)
+  assert.match(html, /data-project-filter="__all__" aria-pressed="true"/)
+  assert.match(html, /data-project-filter="hub" aria-pressed="false">hub <span class="count">1/)
+  assert.match(html, /data-project-filter="console" aria-pressed="false">console <span class="count">1/)
+  // 视图：全部可见，各项目视图默认 hidden；筛选只切显隐（客户端脚本不重建 DOM）
+  assert.match(html, /data-filter-view="__all__">/)
+  assert.match(html, /data-filter-view="hub" hidden>/)
+  assert.match(html, /data-filter-view="console" hidden>/)
+  assert.match(html, /closest\('button\[data-project-filter\]'\)/)
+  // AI 总结结果区是 Markdown 渲染容器（不是 pre），脚本内嵌 renderMarkdown 源码
+  assert.match(html, /id="aiOut" class="ai-md"/)
+  assert.doesNotMatch(html, /<pre id="aiOut"/)
+  assert.match(html, /out\.innerHTML = renderMarkdown\(/)
+  assert.match(html, /function renderMarkdown\(src\)/)
+  // 全宽版式（不再居中限宽 1040）
+  assert.doesNotMatch(html, /max-width:\s*1040px/)
+  assert.match(html, /\.wrap \{ width: 100%; max-width: none;/)
+})
+
+test('renderMarkdown：标题 / 列表 / 粗体 / 行内代码 / 代码块 / 转义 / 链接白名单', () => {
+  const md = [
+    '# 迭代建议',
+    '',
+    '整体 **通过率** 77.8%，见 `coding-ctx-hang-probe`。',
+    '',
+    '- 修复 1',
+    '- 修复 2',
+    '',
+    '1. 第一步',
+    '2. 第二步',
+    '',
+    '---',
+    '',
+    '```js',
+    'const x = "<script>"',
+    '```',
+    '',
+    '[坏链接](javascript:alert(1)) [好链接](https://example.com/a)',
+  ].join('\n')
+  const html = renderMarkdown(md)
+  assert.match(html, /<h1>迭代建议<\/h1>/)
+  assert.match(html, /<strong>通过率<\/strong>/)
+  assert.match(html, /<code>coding-ctx-hang-probe<\/code>/)
+  assert.match(html, /<ul>[\s\S]*<li>修复 1<\/li>[\s\S]*<li>修复 2<\/li>[\s\S]*<\/ul>/)
+  assert.match(html, /<ol>[\s\S]*<li>第一步<\/li>[\s\S]*<li>第二步<\/li>[\s\S]*<\/ol>/)
+  assert.match(html, /<hr>/)
+  assert.match(html, /<pre><code>const x = &quot;&lt;script&gt;&quot;<\/code><\/pre>/)
+  assert.doesNotMatch(html, /<script>/)
+  assert.doesNotMatch(html, /href="javascript:/)
+  assert.match(html, /href="https:\/\/example\.com\/a"/)
 })
 
 test('renderDashboardHtml：空态——占位行 + 暂无数据 + 无未通过记录', () => {
