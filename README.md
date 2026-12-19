@@ -66,16 +66,19 @@ printf '%s\n' \
   | node ../smoke-runner/bin/mcp.cjs
 ```
 
-工具面（P1 只读面）：
+工具面（P1 只读面 + P2 执行面）：
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
 | `smoke_list_flows` | 无 | `{ cwd, count, flows[] }`：`scripts/flows/*.json` 里的 flow（name / target / steps / setup / `latestReport` 摘要）与 `smoke-feature` 清单（points 数），坏文件标 `error` 不炸清单 |
 | `smoke_dry_run` | `flow`（必填）/ `adapter?`（缺省 `scripts/smoke-adapter.cjs`）/ `timeoutMs?` | `{ exitCode, report }`：复用 `bin/run.cjs --dry-run` 子进程，秒级，报告带 `pending[]` |
-| `smoke_read_report` | `flow` 或 `path`（二选一） | `{ path, bytes, report }`：读 `smoke-out/<flow>.json` 或 cwd 内相对 path（≤5MB） |
-| `smoke_read_events` | `flow` 或 `path` + `offset?`（字节游标）/ `limit?` | `{ path, fileSizeBytes, events[], nextOffset, truncated, hasDone }`：增量批读 JSONL；半行留到下次；`hasDone` 见 `done` 即终态 |
+| `smoke_read_report` | `flow` 或 `path`（二选一） | `{ path, bytes, report }`：读 `smoke-out/<flow>.json` 或 cwd 内相对 path（≤5MB）；该 flow 是本 server 起的后台 run 且事件流已有 `done` 时先等子进程落完报告再读 |
+| `smoke_read_events` | `flow` 或 `path` + `offset?`（字节游标）/ `limit?` | `{ path, fileSizeBytes, events[], nextOffset, truncated, hasDone, run? }`：增量批读 JSONL；半行留到下次；`hasDone` 见 `done` 即终态；`run` 为对应后台 run 状态（runId / pid / alive / exitCode / logPath；未落 done 就非零退出时附 `logTail`） |
+| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `trace?` / `repeat?` | **后台进程模型（拍板 Q4）**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, command, next }`；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
+| `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, stderr }`：同步 spawn `bin/feature.cjs` 聚合五板块功能报告；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
 
-- 安全边界（拍板 Q5）：所有路径参数解析后必须落在 cwd 内（拒绝 `..` 与绝对路径）；flow 只认 `scripts/flows/` 白名单清单并过安全文件名；`flow` 与 `path` 互斥。
+- 后台 run 约定：同一 flow 已有存活 run 时 `smoke_run_flow` 拒绝并发（共用同一组 `smoke-out/` 产物）；后台 run 刚起步、事件流还没创建时 `smoke_read_events` 回空批次 + `run` 状态而不是报错；`done` 事件先于报告落盘（engine 发 done → runFlow 写报告），`smoke_read_report` 对「已见 done 且 run 仍存活」会等子进程退出（≤5s）；报告 JSON 与 CLI 产物同一份文件、逐字段一致。
+- 安全边界（拍板 Q5）：所有路径参数解析后必须落在 cwd 内（拒绝 `..` 与绝对路径）；flow / feature 只认 `scripts/flows/` 白名单清单并过安全文件名；`flow` 与 `path` 互斥。
 - live 模式 v1 不暴露（拍板 Q3，继续走 smoke-flow skill + curl 直连控制通道）；工具返回值在 `content[0].text` 是一份 JSON 文本；业务失败回 `isError: true`（协议面错误另按 JSON-RPC error）。
 - 协议层 / 工具层分离：`src/mcp/protocol.cjs` 零 I/O 可 `node --test` 直测，`src/mcp/tools.cjs` 只做参数校验与文件 / 子进程，`bin/mcp.cjs` 仅 stdio 接线。
 
@@ -88,7 +91,7 @@ printf '%s\n' \
 | `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd；stdout 纯协议，日志走 stderr） |
 | `src/mcp/protocol.cjs` | MCP 协议层（手写 JSON-RPC 2.0，零新依赖）：initialize / notifications/initialized / ping / tools/list / tools/call；`McpToolError` 映射为 `isError` 结果 |
 | `src/mcp/paths.cjs` | 安全纯函数（Q5）：`resolveWithinCwd`（拒 `..` / 绝对路径 / 越出 cwd）、`resolveFlowFile`（只认 `scripts/flows/` 白名单）、`flowOutFile`、`isSafeFlowName` |
-| `src/mcp/tools.cjs` | MCP 工具层：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`（P1 只读面） |
+| `src/mcp/tools.cjs` | MCP 工具层：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`（P1 只读面）+ `smoke_run_flow`（后台 run 句柄 + 轮询）/ `smoke_feature_report`（P2 执行面） |
 | `bin/dashboard.cjs` | 冒烟数据看板聚合 CLI（看板方案 P1）：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到各 flow `.report.html`） |
 | `src/export.cjs` | 公共核程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
 | `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |

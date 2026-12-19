@@ -2,17 +2,19 @@
 /**
  * MCP 工具层：工具目录（name / description / inputSchema）+ handler 实现。
  * 只读面（P1）：smoke_list_flows / smoke_dry_run / smoke_read_report / smoke_read_events。
- * 执行面（P2）：smoke_run_flow / smoke_feature_report——复用 bin/run.cjs / bin/feature.cjs 子进程，
- * 不在本层内嵌 runFlow（拍板 Q4：后台进程 + 事件轮询）。
+ * 执行面（P2）：smoke_run_flow（后台进程 + 事件轮询，拍板 Q4）/ smoke_feature_report——
+ *   复用 bin/run.cjs / bin/feature.cjs 子进程，不在本层内嵌 runFlow。
  * 安全面（拍板 Q5）：路径参数全部经 paths.cjs 白名单校验；flow 只认 scripts/flows/ 清单。
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const { McpToolError } = require('./protocol.cjs')
 const {
   FLOWS_DIR,
+  isSafeFlowName,
+  toPosix,
   resolveWithinCwd,
   resolveFlowFile,
   flowOutFile,
@@ -28,6 +30,14 @@ const EVENTS_READ_MAX_BYTES = 2 * 1024 * 1024
 const REPORT_MAX_BYTES = 5 * 1024 * 1024
 /** dry-run 子进程超时（dry-run 秒级；Electron 线冷启动留足余量） */
 const DRY_RUN_DEFAULT_TIMEOUT_MS = 120000
+/** feature 聚合子进程超时（只读报告 + 渲染 HTML，秒级；留余量） */
+const FEATURE_DEFAULT_TIMEOUT_MS = 120000
+/** 见到 done 后等后台 run 子进程退出的上限（报告在 done 事件之后才落盘，拍板 Q4 终态确认） */
+const RUN_EXIT_WAIT_MS = 5000
+/** 事件流尾部搜 done 的窗口 */
+const DONE_SCAN_TAIL_BYTES = 64 * 1024
+/** 后台 run 失败时回传的日志尾部字符数 */
+const RUN_LOG_TAIL_CHARS = 2000
 
 // ---------- 共用小件 ----------
 
@@ -40,7 +50,7 @@ function readJsonFile(abs, what) {
   }
   try {
     return JSON.parse(raw)
-  } catch (err) {
+  } catch (_err) {
     throw new McpToolError(what + '不是合法 JSON: ' + abs)
   }
 }
@@ -88,6 +98,71 @@ function latestReportSummary(cwd, flowName) {
     pendingCount: Array.isArray(report.pending) ? report.pending.length : null,
     mtime: mtimeIso,
   }
+}
+
+/** 读文件尾部若干字符（日志诊断用）。 */
+function tailText(abs, maxChars) {
+  try {
+    const stat = fs.statSync(abs)
+    if (!stat.size) return ''
+    const len = Math.min(stat.size, Math.max(maxChars * 4, 8192))
+    const fd = fs.openSync(abs, 'r')
+    try {
+      const buf = Buffer.alloc(len)
+      fs.readSync(fd, buf, 0, len, stat.size - len)
+      const text = buf.toString('utf8')
+      return text.length > maxChars ? text.slice(text.length - maxChars) : text
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch (_err) {
+    return ''
+  }
+}
+
+/** 事件流里是否已经出现 done 事件（引擎 JSON.stringify 紧凑输出；只扫尾部，done 是末条）。 */
+function eventsFileHasDone(abs) {
+  try {
+    const stat = fs.statSync(abs)
+    if (!stat.size) return false
+    const len = Math.min(stat.size, DONE_SCAN_TAIL_BYTES)
+    const fd = fs.openSync(abs, 'r')
+    try {
+      const buf = Buffer.alloc(len)
+      fs.readSync(fd, buf, 0, len, stat.size - len)
+      return /"type"\s*:\s*"done"/.test(buf.toString('utf8'))
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch (_err) {
+    return false
+  }
+}
+
+/** 后台 run 注册表（每个 MCP server 实例一份；测试可独立建）。 */
+function makeRunState() {
+  return {
+    runs: new Map(),        // runId -> record
+    latestByFlow: new Map(), // flowName -> 最近一次 record（含已退出，供 read_report / read_events 关联状态）
+  }
+}
+
+/** 给客户端看的后台 run 状态摘要。 */
+function runStatusOf(run, hasDone) {
+  if (!run) return null
+  const status = {
+    runId: run.runId,
+    pid: run.pid,
+    alive: run.alive,
+    exitCode: run.exitCode,
+    logPath: run.logPath,
+  }
+  if (!run.alive && !hasDone && run.exitCode !== 0) {
+    // 未落 done 就退出了（flow 校验失败 / 进程异常）：把 stderr 尾部带回去供客户端定位
+    const tail = tailText(run.logAbs, RUN_LOG_TAIL_CHARS)
+    if (tail) status.logTail = tail
+  }
+  return status
 }
 
 // ---------- P1 只读面工具 ----------
@@ -177,8 +252,26 @@ function dryRunFlow(args, ctx) {
 
 // ---------- 报告 / 事件流读取 ----------
 
-/** 读报告：flow 名（→ smoke-out/<name>.json）或 cwd 内相对 path，二选一。 */
-function readReport(args, ctx) {
+async function waitForRunExit(run, maxMs) {
+  if (!run || !run.alive) return
+  let timer = null
+  try {
+    await Promise.race([
+      run.exitPromise,
+      new Promise((resolve) => { timer = setTimeout(resolve, maxMs) }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * 读报告：flow 名（→ smoke-out/<name>.json）或 cwd 内相对 path，二选一。
+ * 后台 run 的 done 事件先于报告落盘（executeRun 发 done → runFlow 写 report）：
+ * 若该 flow 是本 server 起的 run 且事件流已有 done，则等 run 子进程退出（≤5s）再读，
+ * 避免客户端「见 done 即取报告」撞上报告尚未写完的窗口。
+ */
+async function readReport(args, ctx, runState) {
   const cwd = ctx.cwd
   let target
   if (args.flow !== undefined && args.path !== undefined) {
@@ -187,6 +280,11 @@ function readReport(args, ctx) {
   if (args.flow !== undefined) {
     target = flowOutFile(cwd, args.flow, '.json')
     if (!target.ok) throw new McpToolError(target.error)
+    const run = runState ? runState.latestByFlow.get(args.flow) : null
+    if (run && run.alive) {
+      const eventsAbs = path.join(cwd, 'smoke-out', args.flow + '.live.jsonl')
+      if (eventsFileHasDone(eventsAbs)) await waitForRunExit(run, RUN_EXIT_WAIT_MS)
+    }
     if (!fs.existsSync(target.abs)) {
       throw new McpToolError('报告不存在: ' + target.rel + '（先跑这条 flow）')
     }
@@ -210,8 +308,10 @@ function readReport(args, ctx) {
  * offset 为字节游标（上次返回的 nextOffset）；返回整行事件数组；行尾不完整（正写一半）的字节
  * 留到下次。hasDone 只要在本次读到的完整行里见过 type:'done' 即真（done 恒为末条事件，
  * 见到即可取报告）；limit 只截「回传条数」，游标仍推进到本次已解析的完整行末尾。
+ * 传入 runState 且 flow 是本 server 起的后台 run 时，结果附 run 状态（pid / alive / exitCode）；
+ * run 刚起步、事件流还没创建时返回空批次而不是报错（便于客户端立即开轮询）。
  */
-function readEvents(args, ctx) {
+function readEvents(args, ctx, runState) {
   const cwd = ctx.cwd
   let target
   if (args.flow !== undefined && args.path !== undefined) {
@@ -220,13 +320,9 @@ function readEvents(args, ctx) {
   if (args.flow !== undefined) {
     target = flowOutFile(cwd, args.flow, '.live.jsonl')
     if (!target.ok) throw new McpToolError(target.error)
-    if (!fs.existsSync(target.abs)) {
-      throw new McpToolError('事件流不存在: ' + target.rel + '（还没跑过？batch/live 都会写这个文件）')
-    }
   } else if (args.path !== undefined) {
     target = resolveWithinCwd(cwd, args.path)
     if (!target.ok) throw new McpToolError(target.error)
-    if (!fs.existsSync(target.abs)) throw new McpToolError('文件不存在: ' + target.rel)
   } else {
     throw new McpToolError('需要 flow（名）或 path（cwd 内相对路径）参数之一')
   }
@@ -234,6 +330,27 @@ function readEvents(args, ctx) {
   if (!Number.isInteger(offset) || offset < 0) throw new McpToolError('offset 需要 ≥0 的整数（字节游标）')
   const limit = args.limit === undefined ? 200 : Number(args.limit)
   if (!Number.isInteger(limit) || limit < 1) throw new McpToolError('limit 需要 ≥1 的整数')
+  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow) : null
+
+  if (!fs.existsSync(target.abs)) {
+    if (trackedRun) {
+      const empty = {
+        path: target.rel,
+        fileSizeBytes: 0,
+        events: [],
+        nextOffset: offset,
+        truncated: false,
+        hasDone: false,
+      }
+      const status = runStatusOf(trackedRun, false)
+      if (status) empty.run = status
+      return empty
+    }
+    if (args.flow !== undefined) {
+      throw new McpToolError('事件流不存在: ' + target.rel + '（还没跑过？batch/live 都会写这个文件）')
+    }
+    throw new McpToolError('文件不存在: ' + target.rel)
+  }
 
   const fd = fs.openSync(target.abs, 'r')
   let events = []
@@ -245,7 +362,10 @@ function readEvents(args, ctx) {
   try {
     fileSizeBytes = fs.fstatSync(fd).size
     if (offset >= fileSizeBytes) {
-      return { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const result = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const status = runStatusOf(trackedRun, false)
+      if (status) result.run = status
+      return result
     }
     const readLen = Math.min(fileSizeBytes - offset, EVENTS_READ_MAX_BYTES)
     const buf = Buffer.alloc(readLen)
@@ -254,7 +374,10 @@ function readEvents(args, ctx) {
     // 行尾不完整的半行（写入进行中）留到下次：游标只推进到最后一个换行为止
     const lastNewline = text.lastIndexOf('\n')
     if (lastNewline < 0) {
-      return { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const result = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const status = runStatusOf(trackedRun, false)
+      if (status) result.run = status
+      return result
     }
     text = text.slice(0, lastNewline + 1)
     const lines = text.split('\n').filter((line) => line.length > 0)
@@ -282,13 +405,167 @@ function readEvents(args, ctx) {
     hasDone,
   }
   if (brokenLines) result.brokenLines = brokenLines
+  const status = runStatusOf(trackedRun, hasDone)
+  if (status) result.run = status
   return result
+}
+
+// ---------- P2 执行面工具 ----------
+
+/** 布尔参数校验：未给 → false；给了必须真是布尔。 */
+function readBoolArg(value, name) {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') throw new McpToolError(name + ' 需要布尔值')
+  return value
+}
+
+/**
+ * 后台跑一条 flow（拍板 Q4）：spawn bin/run.cjs（detached，events 自己落 smoke-out/<flow>.live.jsonl，
+ * stderr 重定向到 smoke-out/<flow>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
+ * done，再用 smoke_read_report 取报告。同一 flow 已有存活的 run 时拒绝（共用同一组 smoke-out 产物）。
+ */
+function startRun(args, ctx, runState) {
+  const cwd = ctx.cwd
+  const flow = requireFlowParam(cwd, args.flow)
+  const adapter = requireAdapterParam(cwd, args.adapter)
+  const report = readBoolArg(args.report, 'report')
+  const trace = readBoolArg(args.trace, 'trace')
+  const video = readBoolArg(args.video, 'video')
+  let repeat = 1
+  if (args.repeat !== undefined) {
+    repeat = Number(args.repeat)
+    if (!Number.isInteger(repeat) || repeat < 1) throw new McpToolError('repeat 需要 ≥1 的整数')
+  }
+  const flowName = path.basename(flow.abs, '.json')
+  const previous = runState.latestByFlow.get(flowName)
+  if (previous && previous.alive) {
+    throw new McpToolError(
+      '该 flow 已有后台 run 在跑: ' + flowName + '（pid=' + previous.pid + '，runId=' + previous.runId + '）；'
+      + '先轮询 smoke_read_events 等 done，或等它结束再发起',
+    )
+  }
+
+  const outAbs = path.join(cwd, 'smoke-out')
+  fs.mkdirSync(outAbs, { recursive: true })
+  const logAbs = path.join(outAbs, flowName + '.run.log')
+  const logPath = toPosix(path.relative(cwd, logAbs))
+  const cliArgs = [RUN_BIN, '--adapter', adapter.rel, flow.rel]
+  if (report) cliArgs.push('--report')
+  if (trace) cliArgs.push('--trace')
+  if (video) cliArgs.push('--video')
+  if (repeat > 1) cliArgs.push('--repeat', String(repeat))
+
+  const logFd = fs.openSync(logAbs, 'w')
+  let child
+  try {
+    child = spawn(process.execPath, cliArgs, {
+      cwd,
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', logFd],
+    })
+  } finally {
+    fs.closeSync(logFd)
+  }
+  let resolveExit
+  const exitPromise = new Promise((resolve) => { resolveExit = resolve })
+  const runId = 'run-' + flowName + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+  const record = {
+    runId,
+    flow: flowName,
+    pid: child.pid,
+    alive: true,
+    exitCode: null,
+    logAbs,
+    logPath,
+    exitPromise,
+    startedAt: new Date().toISOString(),
+  }
+  child.on('exit', (code, signal) => {
+    record.alive = false
+    record.exitCode = code === null ? (signal ? 128 : null) : code
+    resolveExit({ code, signal })
+  })
+  child.on('error', (err) => {
+    record.alive = false
+    record.exitCode = -1
+    record.error = err && err.message ? err.message : String(err)
+    resolveExit({ code: -1, error: record.error })
+  })
+  child.unref()
+  runState.runs.set(runId, record)
+  runState.latestByFlow.set(flowName, record)
+
+  return {
+    runId,
+    flow: flowName,
+    pid: record.pid,
+    startedAt: record.startedAt,
+    reportPath: 'smoke-out/' + flowName + '.json',
+    eventsPath: 'smoke-out/' + flowName + '.live.jsonl',
+    logPath,
+    reportHtmlPath: report ? 'smoke-out/' + flowName + '.report.html' : null,
+    command: [process.execPath, ...cliArgs].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' '),
+    next: '后台运行中；用 smoke_read_events({ flow, offset }) 轮询到 hasDone，再 smoke_read_report({ flow }) 取报告',
+  }
+}
+
+/** 功能级报告聚合（P6 bin/feature.cjs）：同步子进程，读 smoke-out 各功能点报告 → 五板块 feature.html。 */
+function aggregateFeature(args, ctx) {
+  const cwd = ctx.cwd
+  if (typeof args.feature !== 'string' || !isSafeFlowName(args.feature)) {
+    throw new McpToolError('feature 名只允许 [A-Za-z0-9._-] 且不以 . 开头: ' + String(args.feature))
+  }
+  const manifest = resolveWithinCwd(cwd, FLOWS_DIR + '/' + args.feature + '.feature.json')
+  if (!manifest.ok) throw new McpToolError(manifest.error)
+  if (!fs.existsSync(manifest.abs)) {
+    throw new McpToolError('功能清单不存在: ' + manifest.rel + '（功能清单放 scripts/flows/<feature>.feature.json）')
+  }
+  let feature
+  try {
+    feature = JSON.parse(fs.readFileSync(manifest.abs, 'utf8'))
+  } catch (_err) {
+    throw new McpToolError('功能清单不是合法 JSON: ' + manifest.rel)
+  }
+  if (!feature || feature.kind !== 'smoke-feature' || !Array.isArray(feature.points) || !feature.points.length) {
+    throw new McpToolError('功能清单必须是 { kind: "smoke-feature", name, points: [...] } 且 points 非空: ' + manifest.rel)
+  }
+  let outRel = null
+  if (args.out !== undefined && args.out !== null && args.out !== '') {
+    const resolved = resolveWithinCwd(cwd, args.out)
+    if (!resolved.ok) throw new McpToolError(resolved.error)
+    outRel = resolved.rel
+  }
+  const outDirRel = outRel || 'smoke-out'
+  const cliArgs = [FEATURE_BIN, manifest.rel]
+  if (outRel) cliArgs.push('--out=' + outRel)
+  const result = spawnSync(process.execPath, cliArgs, {
+    cwd,
+    encoding: 'utf8',
+    timeout: FEATURE_DEFAULT_TIMEOUT_MS,
+  })
+  if (result.error) {
+    throw new McpToolError('feature 聚合子进程启动失败: ' + result.error.message)
+  }
+  if (result.signal) {
+    throw new McpToolError('feature 聚合超过 ' + FEATURE_DEFAULT_TIMEOUT_MS + 'ms 被终止（signal=' + result.signal + '）')
+  }
+  const htmlName = (feature.name || 'feature') + '.feature.html'
+  const htmlAbs = path.join(cwd, outDirRel, htmlName)
+  const htmlPath = fs.existsSync(htmlAbs) ? toPosix(path.join(outDirRel, htmlName)) : null
+  return {
+    exitCode: result.status === null ? 1 : result.status,
+    feature: feature.name || args.feature,
+    htmlPath,
+    stderr: String(result.stderr || '').trim(),
+  }
 }
 
 // ---------- 工具目录 ----------
 
 function defineMcpTools(ctx) {
   void ctx
+  const runState = makeRunState()
   return [
     {
       name: 'smoke_list_flows',
@@ -313,7 +590,7 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_read_report',
-      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告。',
+      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -322,11 +599,11 @@ function defineMcpTools(ctx) {
         },
         additionalProperties: false,
       },
-      handler: readReport,
+      handler: (args, c) => readReport(args, c, runState),
     },
     {
       name: 'smoke_read_events',
-      description: '增量读一条 flow 的事件流 JSONL（smoke-out/<flow>.live.jsonl）：传上次返回的 nextOffset 作 offset 轮询进度；返回事件数组 + nextOffset + hasDone（见到 done 即终态，随后用 smoke_read_report 取报告）。batch 与 smoke_run_flow 后台跑都写这个文件。',
+      description: '增量读一条 flow 的事件流 JSONL（smoke-out/<flow>.live.jsonl）：传上次返回的 nextOffset 作 offset 轮询进度；返回事件数组 + nextOffset + hasDone（见到 done 即终态，随后用 smoke_read_report 取报告）。batch 与 smoke_run_flow 后台跑都写这个文件；smoke_run_flow 起的 run 会附 run 状态（pid / alive / exitCode）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -337,7 +614,39 @@ function defineMcpTools(ctx) {
         },
         additionalProperties: false,
       },
-      handler: readEvents,
+      handler: (args, c) => readEvents(args, c, runState),
+    },
+    {
+      name: 'smoke_run_flow',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。同一 flow 已有存活 run 时拒绝并发。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
+          adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
+          report: { type: 'boolean', description: '可选：--report，跑完产 smoke-out/<flow>.report.html' },
+          video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
+          trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },
+          repeat: { type: 'integer', description: '可选：--repeat N（验收连跑，≥1）' },
+        },
+        required: ['flow'],
+        additionalProperties: false,
+      },
+      handler: (args, c) => startRun(args, c, runState),
+    },
+    {
+      name: 'smoke_feature_report',
+      description: '聚合功能级冒烟报告（bin/feature.cjs）：读 scripts/flows/<feature>.feature.json 清单与各功能点 smoke-out 报告，产五板块 smoke-out/<name>.feature.html 并为每个功能点补产单场景 .report.html。功能点缺报告时 exitCode=1 且 stderr 列出缺失 flow。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          feature: { type: 'string', description: '功能清单名（scripts/flows/<feature>.feature.json）' },
+          out: { type: 'string', description: '可选：输出目录（cwd 内相对路径，缺省 smoke-out）' },
+        },
+        required: ['feature'],
+        additionalProperties: false,
+      },
+      handler: aggregateFeature,
     },
   ]
 }
@@ -345,14 +654,20 @@ function defineMcpTools(ctx) {
 module.exports = {
   DEFAULT_ADAPTER_REL,
   DRY_RUN_DEFAULT_TIMEOUT_MS,
+  FEATURE_DEFAULT_TIMEOUT_MS,
+  RUN_EXIT_WAIT_MS,
   EVENTS_READ_MAX_BYTES,
   REPORT_MAX_BYTES,
   RUN_BIN,
   FEATURE_BIN,
   defineMcpTools,
+  makeRunState,
   // 导出实现便于 node --test 直测（不经协议层）
   listFlows,
   dryRunFlow,
   readReport,
   readEvents,
+  startRun,
+  aggregateFeature,
+  eventsFileHasDone,
 }

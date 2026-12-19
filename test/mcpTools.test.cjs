@@ -11,7 +11,16 @@ const {
   flowOutFile,
   isSafeFlowName,
 } = require('../src/mcp/paths.cjs')
-const { defineMcpTools, listFlows, readReport, readEvents, dryRunFlow } = require('../src/mcp/tools.cjs')
+const {
+  defineMcpTools,
+  listFlows,
+  readReport,
+  readEvents,
+  dryRunFlow,
+  startRun,
+  aggregateFeature,
+  makeRunState,
+} = require('../src/mcp/tools.cjs')
 
 const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
 
@@ -89,34 +98,34 @@ test('mcp tools：smoke_list_flows 扫 scripts/flows/*.json，flow 与 feature �
   assert.match(res2.note, /scripts\/flows/)
 })
 
-test('mcp tools：smoke_read_report 按 flow 名或 cwd 内 path 读取；穿越 / 缺失 / 非法参数报 McpToolError', (t) => {
+test('mcp tools：smoke_read_report 按 flow 名或 cwd 内 path 读取；穿越 / 缺失 / 非法参数报 McpToolError', async (t) => {
   const cwd = tempDir(t)
   const report = { kind: 'smoke-report', version: 1, flow: 'demo', pass: true, steps: [] }
   writeFile(cwd, 'smoke-out/demo.json', report)
   writeFile(cwd, 'reports/x.json', { hello: 1 })
 
-  const byFlow = readReport({ flow: 'demo' }, { cwd })
+  const byFlow = await readReport({ flow: 'demo' }, { cwd })
   assert.equal(byFlow.path, 'smoke-out/demo.json')
   assert.deepEqual(byFlow.report, report)
-  const byPath = readReport({ path: 'reports/x.json' }, { cwd })
+  const byPath = await readReport({ path: 'reports/x.json' }, { cwd })
   assert.equal(byPath.path, 'reports/x.json')
   assert.deepEqual(byPath.report, { hello: 1 })
 
-  const throws = (args, pattern) => {
-    assert.throws(() => readReport(args, { cwd }), (err) => err instanceof McpToolError && pattern.test(err.message))
+  const rejects = async (args, pattern) => {
+    await assert.rejects(() => readReport(args, { cwd }), (err) => err instanceof McpToolError && pattern.test(err.message))
   }
-  throws({ flow: '../demo' }, /flow 名|拒绝/)
-  throws({ path: '../outside.json' }, /拒绝路径穿越/)
-  throws({ path: path.join(cwd, 'reports', 'x.json') }, /拒绝绝对路径/)
-  throws({}, /flow.*path.*之一/)
-  throws({ flow: 'demo', path: 'reports/x.json' }, /只能给一个/)
-  throws({ flow: 'missing' }, /报告不存在: smoke-out\/missing\.json/)
-  throws({ path: 'reports/none.json' }, /文件不存在/)
+  await rejects({ flow: '../demo' }, /flow 名|拒绝/)
+  await rejects({ path: '../outside.json' }, /拒绝路径穿越/)
+  await rejects({ path: path.join(cwd, 'reports', 'x.json') }, /拒绝绝对路径/)
+  await rejects({}, /flow.*path.*之一/)
+  await rejects({ flow: 'demo', path: 'reports/x.json' }, /只能给一个/)
+  await rejects({ flow: 'missing' }, /报告不存在: smoke-out\/missing\.json/)
+  await rejects({ path: 'reports/none.json' }, /文件不存在/)
   // 非 JSON / 超大文件
   writeFile(cwd, 'smoke-out/bad.json', '{broken')
-  throws({ flow: 'bad' }, /不是合法 JSON/)
+  await rejects({ flow: 'bad' }, /不是合法 JSON/)
   writeFile(cwd, 'smoke-out/big.json', 'x'.repeat(5 * 1024 * 1024 + 10))
-  throws({ flow: 'big' }, /超过.*上限/)
+  await rejects({ flow: 'big' }, /超过.*上限/)
 })
 
 test('mcp tools：smoke_read_events 增量游标 / 半行保留 / limit 截断但游标推进 / 非法参数', (t) => {
@@ -189,10 +198,13 @@ test('mcp tools：smoke_dry_run 参数校验（flow 缺失 / 穿越 / 适配器�
   throws({ flow: 'demo', timeoutMs: 10 }, /timeoutMs/)
 })
 
-test('mcp tools：P1 只读面工具目录四件，description / inputSchema 齐全', () => {
+test('mcp tools：工具目录六件套——P1 只读四件 + P2 执行两件，description / inputSchema 齐全', () => {
   const tools = defineMcpTools({ cwd: '.' })
   const names = tools.map((t) => t.name)
-  assert.deepEqual(names, ['smoke_list_flows', 'smoke_dry_run', 'smoke_read_report', 'smoke_read_events'])
+  assert.deepEqual(names, [
+    'smoke_list_flows', 'smoke_dry_run', 'smoke_read_report', 'smoke_read_events',
+    'smoke_run_flow', 'smoke_feature_report',
+  ])
   for (const tool of tools) {
     assert.equal(typeof tool.description, 'string')
     assert.ok(tool.description.length > 10)
@@ -201,6 +213,10 @@ test('mcp tools：P1 只读面工具目录四件，description / inputSchema 齐
   }
   const dryRun = tools.find((t) => t.name === 'smoke_dry_run')
   assert.deepEqual(dryRun.inputSchema.required, ['flow'])
+  const runFlow = tools.find((t) => t.name === 'smoke_run_flow')
+  assert.deepEqual(runFlow.inputSchema.required, ['flow'])
+  const feature = tools.find((t) => t.name === 'smoke_feature_report')
+  assert.deepEqual(feature.inputSchema.required, ['feature'])
 })
 
 test('mcp tools：smoke_dry_run 端到端真 Edge testbed（离线）——mode dry-run 报告落盘并原样回传', (t) => {
@@ -230,4 +246,125 @@ test('mcp tools：smoke_dry_run 端到端真 Edge testbed（离线）——mode 
   // 与磁盘报告逐字段一致
   const onDisk = JSON.parse(fs.readFileSync(path.join(cwd, 'smoke-out', 'mcp-probe.json'), 'utf8'))
   assert.deepEqual(res.report, onDisk)
+})
+
+test('mcp tools：smoke_run_flow 参数校验（flow / adapter / 布尔开关 / repeat）', (t) => {
+  const cwd = tempDir(t)
+  writeFile(cwd, 'scripts/flows/demo.json', { kind: 'smoke-flow', version: 1, name: 'demo', steps: [{ op: 'log', message: 'x' }] })
+  writeFile(cwd, 'scripts/smoke-adapter.cjs', 'module.exports = {}')
+  const state = makeRunState()
+  const throws = (args, pattern) => {
+    assert.throws(() => startRun(args, { cwd }, state), (err) => err instanceof McpToolError && pattern.test(err.message))
+  }
+  throws({}, /flow 名/)
+  throws({ flow: '../x' }, /flow 名/)
+  throws({ flow: 'missing' }, /flow 不存在/)
+  throws({ flow: 'demo', adapter: '../a.cjs' }, /拒绝路径穿越/)
+  throws({ flow: 'demo', adapter: 'scripts/nope.cjs' }, /适配器不存在/)
+  throws({ flow: 'demo', report: 'yes' }, /report 需要布尔值/)
+  throws({ flow: 'demo', video: 1 }, /video 需要布尔值/)
+  throws({ flow: 'demo', repeat: 0 }, /repeat/)
+  throws({ flow: 'demo', repeat: 1.5 }, /repeat/)
+  // 校验失败不产生 run 记录 / 不 spawn
+  assert.equal(state.latestByFlow.size, 0)
+})
+
+test('mcp tools：smoke_feature_report 聚合功能清单（真 bin/feature.cjs 子进程）与参数校验', (t) => {
+  const cwd = tempDir(t)
+  const PNG_BYTES = Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001080600000' + '01f15c4890000000d49444154789c626001000000ffff03000006000557bfabd40000000049454e44ae426082', 'hex')
+  for (const flow of ['point-1', 'point-2']) {
+    fs.mkdirSync(path.join(cwd, 'smoke-out', flow), { recursive: true })
+    fs.writeFileSync(path.join(cwd, 'smoke-out', flow, 'final.png'), PNG_BYTES)
+    writeFile(cwd, `smoke-out/${flow}.json`, {
+      kind: 'smoke-report', version: 1, flow, target: 'testbed', pass: true, env: false, mode: 'batch',
+      envChecks: [], failedStep: null, steps: [], network: { total: 0, requests: [] }, consoleErrors: [],
+      screenshots: [`smoke-out/${flow}/final.png`], trace: null, video: null, durationMs: 100,
+    })
+  }
+  writeFile(cwd, 'scripts/flows/a.feature.json', {
+    kind: 'smoke-feature', version: 1, name: 'A功能',
+    points: [{ file: 'point-1', title: '功能点1' }, { file: 'point-2', title: '功能点2' }],
+  })
+
+  const ok = aggregateFeature({ feature: 'a' }, { cwd })
+  assert.equal(ok.exitCode, 0)
+  assert.equal(ok.feature, 'A功能')
+  assert.equal(ok.htmlPath, 'smoke-out/A功能.feature.html')
+  assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'A功能.feature.html')), true)
+  assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'point-1.report.html')), true)
+
+  // --out 自定义报告目录（cwd 内；报告要在这个目录里，特征同 bin/feature.cjs --out）
+  fs.mkdirSync(path.join(cwd, 'reports', 'out'), { recursive: true })
+  fs.cpSync(path.join(cwd, 'smoke-out'), path.join(cwd, 'reports', 'out'), { recursive: true })
+  const outRes = aggregateFeature({ feature: 'a', out: 'reports/out' }, { cwd })
+  assert.equal(outRes.exitCode, 0)
+  assert.equal(outRes.htmlPath, 'reports/out/A功能.feature.html')
+  assert.equal(fs.existsSync(path.join(cwd, 'reports', 'out', 'A功能.feature.html')), true)
+
+  // 缺功能点报告 → exitCode 1，stderr 列缺失 flow，不产 html
+  fs.rmSync(path.join(cwd, 'smoke-out', 'point-2.json'))
+  const missing = aggregateFeature({ feature: 'a' }, { cwd })
+  assert.equal(missing.exitCode, 1)
+  assert.match(missing.stderr, /point-2/)
+
+  const throws = (args, pattern) => {
+    assert.throws(() => aggregateFeature(args, { cwd }), (err) => err instanceof McpToolError && pattern.test(err.message))
+  }
+  throws({}, /feature 名/)
+  throws({ feature: '../x' }, /feature 名/)
+  throws({ feature: 'nope' }, /功能清单不存在: scripts\/flows\/nope\.feature\.json/)
+  throws({ feature: 'a', out: '../x' }, /拒绝路径穿越/)
+  writeFile(cwd, 'scripts/flows/demo.json', { kind: 'smoke-flow', version: 1, name: 'demo', steps: [] })
+  throws({ feature: 'demo' }, /功能清单不存在/)
+  writeFile(cwd, 'scripts/flows/bad.feature.json', { kind: 'other' })
+  throws({ feature: 'bad' }, /smoke-feature/)
+})
+
+test('mcp tools：read_events 关联后台 run 状态——未建事件流回空批 + run；非零退出无 done 带 logTail', (t) => {
+  const cwd = tempDir(t)
+  const logAbs = writeFile(cwd, 'smoke-out/demo.run.log', 'flow 校验失败: steps[0] 未知 op\n')
+  const state = makeRunState()
+  state.latestByFlow.set('demo', {
+    runId: 'run-demo-x', flow: 'demo', pid: 4242, alive: true, exitCode: null,
+    logAbs, logPath: 'smoke-out/demo.run.log', exitPromise: Promise.resolve(),
+  })
+  // 事件流还没建：返回空批次（不报错）并附 run 状态
+  const r1 = readEvents({ flow: 'demo' }, { cwd }, state)
+  assert.deepEqual(r1.events, [])
+  assert.equal(r1.hasDone, false)
+  assert.deepEqual(r1.run, { runId: 'run-demo-x', pid: 4242, alive: true, exitCode: null, logPath: 'smoke-out/demo.run.log' })
+
+  // 进程非零退出、事件流仍未出现 done → run 带 logTail
+  state.latestByFlow.get('demo').alive = false
+  state.latestByFlow.get('demo').exitCode = 1
+  writeFile(cwd, 'smoke-out/demo.live.jsonl', JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'demo', ts: 1, type: 'started' }) + '\n')
+  const r2 = readEvents({ flow: 'demo' }, { cwd }, state)
+  assert.equal(r2.events.length, 1)
+  assert.equal(r2.run.alive, false)
+  assert.equal(r2.run.exitCode, 1)
+  assert.match(r2.run.logTail, /flow 校验失败/)
+})
+
+test('mcp tools：read_report 等后台 run 落完报告——事件流已有 done 且 run 还活时先等子进程退出', async (t) => {
+  const cwd = tempDir(t)
+  writeFile(cwd, 'smoke-out/demo.live.jsonl', JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'demo', ts: 1, type: 'done', pass: true }) + '\n')
+  const state = makeRunState()
+  let resolveExit
+  const exitPromise = new Promise((resolve) => { resolveExit = resolve })
+  const run = {
+    runId: 'run-demo-y', flow: 'demo', pid: 4243, alive: true, exitCode: null,
+    logAbs: path.join(cwd, 'smoke-out', 'demo.run.log'), logPath: 'smoke-out/demo.run.log', exitPromise,
+  }
+  state.latestByFlow.set('demo', run)
+  // 模拟「done 已发、报告稍后才落盘、子进程随后退出」
+  setTimeout(() => {
+    fs.writeFileSync(path.join(cwd, 'smoke-out', 'demo.json'), JSON.stringify({ kind: 'smoke-report', pass: true }))
+  }, 60)
+  setTimeout(() => {
+    run.alive = false
+    run.exitCode = 0
+    resolveExit({ code: 0 })
+  }, 120)
+  const res = await readReport({ flow: 'demo' }, { cwd }, state)
+  assert.deepEqual(res.report, { kind: 'smoke-report', pass: true })
 })
