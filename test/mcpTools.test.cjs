@@ -447,9 +447,10 @@ test('mcp tools：产物地址对象——fileUrl 恒有；reportState 起本机
   const indexResp = await fetch(res.pageBaseUrl)
   assert.equal(indexResp.status, 200)
   const indexHtml = await indexResp.text()
-  assert.match(indexHtml, /href="\/demo\.report\.html"/)
-  assert.match(indexHtml, /href="\/demo\.json"/)
-  assert.match(indexHtml, /href="\/sub\/"/)
+  // 首页 = 看板式报告列表（复用 dashboardHtml）：flow 行 + 报告↗ 直链单场景报告 HTML
+  assert.match(indexHtml, /冒烟数据看板/)
+  assert.match(indexHtml, /href="demo\.report\.html">报告↗/)
+  assert.match(indexHtml, /✓ 通过/)
 
   // 功能报告也有可打开地址（中文文件名走 percent-encoding）
   const feature = await aggregateFeature({ feature: 'a' }, { cwd }, reportState)

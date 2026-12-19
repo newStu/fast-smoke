@@ -232,8 +232,9 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     const indexResp = await fetch(handle.pageBaseUrl)
     assert.equal(indexResp.status, 200)
     const indexText = await indexResp.text()
-    assert.match(indexText, /href="\/mcp-run-probe\.report\.html"/)
-    assert.match(indexText, /href="\/mcp-run-probe\.json"/)
+    assert.match(indexText, /冒烟数据看板/)
+    assert.match(indexText, /href="mcp-run-probe\.report\.html">报告↗/)
+    assert.match(indexText, /mcp-run-probe/)
 
     // 游标读到头：空批、无 done
     const tail = await client.call('smoke_read_events', { flow: 'mcp-run-probe', offset })

@@ -18,6 +18,7 @@
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
+const { aggregateDashboardData, renderDashboardHtml } = require('../lib/dashboardHtml.cjs')
 
 const REPORT_HOST = '127.0.0.1'
 const DEFAULT_OUT_DIR = 'smoke-out'
@@ -140,6 +141,55 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + ' MB'
 }
 
+/**
+ * 看板 entries（MCP 报告页首页 = 报告列表）：扫 smoke-out 根目录的 smoke-report JSON，
+ * 「报告↗」指向同目录 <flow>.report.html（存在才给）。复用 dashboardHtml 聚合口径。
+ */
+function collectDashboardEntries(rootAbs, projectName) {
+  const entries = []
+  let names = []
+  try { names = fs.readdirSync(rootAbs) } catch (_err) { return entries }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const full = path.join(rootAbs, name)
+    let stat
+    try { stat = fs.statSync(full) } catch (_err) { continue }
+    if (!stat.isFile()) continue
+    let report
+    try { report = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (_err) { continue }
+    if (!report || report.kind !== 'smoke-report') continue
+    const flow = name.slice(0, -'.json'.length)
+    const reportFile = flow + '.report.html'
+    const reportHref = fs.existsSync(path.join(rootAbs, reportFile)) ? encodeURIComponent(reportFile) : null
+    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow, reportHref })
+  }
+  return entries
+}
+
+/** 功能级报告入口（*.feature.html）→ extraHtml（可信 HTML；文件名与链接都已转义/编码）。 */
+function buildFeatureSection(rootAbs) {
+  let names = []
+  try { names = fs.readdirSync(rootAbs) } catch (_err) { return '' }
+  const featureFiles = names.filter((name) => name.endsWith('.feature.html')).sort()
+  if (!featureFiles.length) return ''
+  const links = featureFiles
+    .map((file) => '<a href="/' + encodeURIComponent(file) + '">' + escapeHtml(file) + '</a>')
+    .join(' · ')
+  return '<section><h2>功能级报告 <span class="note">五板块功能报告</span></h2><p>' + links + '</p></section>'
+}
+
+/** MCP 报告页首页 HTML：看板版式（参考「冒烟报告看板与托管方案」P1 的 dashboardHtml），单项目。 */
+function renderDashboardPage({ rootAbs, projectName }) {
+  const entries = collectDashboardEntries(rootAbs, projectName)
+  const data = aggregateDashboardData(entries, { now: new Date().toISOString() })
+  return renderDashboardHtml(data, {
+    title: '冒烟数据看板 · ' + projectName,
+    sub: '项目 ' + projectName + ' 的冒烟报告列表 · 来源 smoke-out/ · 本机只读（仅 127.0.0.1 可访问）· 点「报告↗」打开单场景报告',
+    emptyHint: '暂无冒烟报告——用 smoke_run_flow({ flow, report: true }) 或 npm run smoke -- scripts/flows/<flow>.json --report 跑一条后刷新本页。',
+    extraHtml: buildFeatureSection(rootAbs),
+  })
+}
+
 /** 目录索引页（纯函数）：entries [{ name, relPath, isDir, size, mtime }]（relPath 相对 smoke-out）。 */
 function renderDirectoryIndex({ relDir, entries, projectName }) {
   const rows = []
@@ -232,8 +282,19 @@ function createRequestHandler({ rootAbs, projectName }) {
       }
       const baseHeaders = { 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' }
       if (resolved.isDir) {
-        const entries = buildDirectoryEntries(rootAbs, resolved.abs, resolved.rel)
-        const html = renderDirectoryIndex({ relDir: resolved.rel, entries, projectName })
+        // 根目录 = 报告列表（看板版式，先加载列表，点「报告↗」进单场景报告）；子目录保留目录索引（截图/视频等产物）
+        let html = null
+        if (resolved.rel === '') {
+          try {
+            html = renderDashboardPage({ rootAbs, projectName })
+          } catch (_err) {
+            html = null // 渲染异常兜底回普通目录列表
+          }
+        }
+        if (html === null) {
+          const entries = buildDirectoryEntries(rootAbs, resolved.abs, resolved.rel)
+          html = renderDirectoryIndex({ relDir: resolved.rel, entries, projectName })
+        }
         res.writeHead(200, { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8' })
         if (method === 'HEAD') res.end()
         else res.end(html)

@@ -141,10 +141,24 @@ test('mcp reportServer 纯函数：renderDirectoryIndex 转义 + 目录在前 + 
   assert.match(sub, /smoke-out\/mcp-view\//)
 })
 
-test('mcp reportServer HTTP：挂载 smoke-out 静态文件 + 目录索引 + Range + HEAD + Host 校验 + 方法限制 + 穿越拒绝', async (t) => {
+test('mcp reportServer HTTP：首页为看板式报告列表 + 静态文件 + 子目录索引 + Range + HEAD + Host 校验 + 方法限制 + 穿越拒绝', async (t) => {
   const cwd = tempDir(t)
   const htmlBody = '<!doctype html><html><body>report-body</body></html>'
   writeFile(cwd, 'smoke-out/a.report.html', htmlBody)
+  writeFile(cwd, 'smoke-out/a.json', JSON.stringify({
+    kind: 'smoke-report', version: 1, flow: 'a', target: 'testbed', pass: true, env: false, mode: 'batch',
+    failedStep: null, envChecks: [], durationMs: 1200, screenshots: [],
+    steps: [{ index: 0, op: 'goto', ok: true, ms: 10, detail: '', phase: 'steps' }],
+    network: { total: 0, requests: [] }, consoleErrors: [], trace: null, video: null,
+  }))
+  // 失败报告、没有同名 .report.html（不给「报告↗」链接）；非 smoke-report doc 不进列表
+  writeFile(cwd, 'smoke-out/noreport.json', JSON.stringify({
+    kind: 'smoke-report', version: 1, flow: 'noreport', pass: false, env: false, mode: 'batch',
+    failedStep: 0, envChecks: [], durationMs: 800, screenshots: [],
+    steps: [{ index: 0, op: 'click', ok: false, ms: 5, detail: '', phase: 'steps', reason: 'target-not-found' }],
+    network: { total: 0, requests: [] }, consoleErrors: [], trace: null, video: null,
+  }))
+  writeFile(cwd, 'smoke-out/notreport.json', JSON.stringify({ hello: 1 }))
   writeFile(cwd, 'smoke-out/sub/b.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]))
   writeFile(cwd, 'smoke-out/中文名.feature.html', '<html>中文</html>')
   writeFile(cwd, 'secret.txt', 'OUTSIDE-ROOT')
@@ -155,15 +169,20 @@ test('mcp reportServer HTTP：挂载 smoke-out 静态文件 + 目录索引 + Ran
   assert.match(server.baseUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/)
   assert.equal(server.root, path.join(cwd, 'smoke-out'))
 
-  // 根目录索引页
+  // 首页 = 报告列表（看板版式，参考看板方案 dashboardHtml）：先加载列表，点「报告↗」进单场景报告
   const index = await request(server.port, '/')
   assert.equal(index.status, 200)
   assert.match(index.headers['content-type'], /text\/html/)
   assert.equal(index.headers['cache-control'], 'no-cache')
   assert.equal(index.headers['x-content-type-options'], 'nosniff')
-  assert.match(index.body, /smoke-runner 报告/)
-  assert.match(index.body, /href="\/a\.report\.html"/)
-  assert.match(index.body, /href="\/sub\/"/)
+  assert.match(index.body, /冒烟数据看板/)
+  assert.ok(index.body.includes(path.basename(cwd)), '首页标题带项目名')
+  assert.match(index.body, /href="a\.report\.html">报告↗/)
+  assert.match(index.body, /noreport/)
+  assert.match(index.body, /✕ 失败/)
+  assert.equal(index.body.includes('href="noreport.report.html"'), false, '无同名报告 HTML 的 flow 不给报告链接')
+  assert.equal(index.body.includes('notreport'), false, '非 smoke-report JSON 不进列表')
+  assert.match(index.body, /功能级报告/)
   assert.match(index.body, /href="\/%E4%B8%AD%E6%96%87%E5%90%8D\.feature\.html"/)
 
   // 文件
@@ -225,13 +244,14 @@ test('mcp reportServer HTTP：挂载 smoke-out 静态文件 + 目录索引 + Ran
   await assert.rejects(() => request(port, '/'))
 })
 
-test('mcp reportServer HTTP：没有 smoke-out 目录时首页空态；createReportState 懒启动幂等 / urlFor 编码 / close', async (t) => {
+test('mcp reportServer HTTP：没有 smoke-out 目录时首页空态（看板空提示）；createReportState 懒启动幂等 / urlFor 编码 / close', async (t) => {
   const emptyCwd = tempDir(t)
   const emptyServer = await startReportServer({ cwd: emptyCwd })
   t.after(() => emptyServer.close())
   const emptyIndex = await request(emptyServer.port, '/')
   assert.equal(emptyIndex.status, 200)
-  assert.match(emptyIndex.body, /空目录/)
+  assert.match(emptyIndex.body, /冒烟数据看板/)
+  assert.match(emptyIndex.body, /暂无冒烟报告/)
 
   const cwd = tempDir(t)
   writeFile(cwd, 'smoke-out/中文 名.html', '<html>x</html>')
