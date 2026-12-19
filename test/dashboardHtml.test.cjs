@@ -148,7 +148,11 @@ test('renderDashboardHtml：报告内字符串全部转义（注入不成立）'
 function makeProject(root, project, files) {
   const smokeOut = path.join(root, project, 'smoke-out')
   fs.mkdirSync(smokeOut, { recursive: true })
-  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(smokeOut, name), content, 'utf8')
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(smokeOut, name)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content, 'utf8')
+  }
 }
 
 test('bin/dashboard.cjs main：临时两项目聚合出 dashboard.html；单项目 cwd 模式', () => {
@@ -159,6 +163,9 @@ test('bin/dashboard.cjs main：临时两项目聚合出 dashboard.html；单项�
       'boot.report.html': '<html>ok</html>',
       'boot.live.jsonl': '{"kind":"smoke-event"}\n', // 非报告 json 应被忽略
       'not-report.json': JSON.stringify({ kind: 'other' }),
+      'boot/final.png': 'png-bytes',
+      'boot/video.webm': 'webm-bytes',
+      'boot/trace.zip': 'zip-bytes', // 排查件不搬
     })
     makeProject(tmp, 'proj-b', {
       'env-block.json': JSON.stringify(report({ flow: 'env-block', pass: false, env: true, steps: [], envChecks: [{ check: '在线', ok: false, hint: 'down' }] })),
@@ -169,8 +176,24 @@ test('bin/dashboard.cjs main：临时两项目聚合出 dashboard.html；单项�
     const html = fs.readFileSync(path.join(out, 'dashboard.html'), 'utf8')
     assert.match(html, /proj-a · 1 条 · 步骤 3/)
     assert.match(html, /proj-b · 1 条 · 步骤 0/)
-    assert.match(html, /boot\.report\.html/) // 详情相对链接
+    // 详情链接指向汇聚路径（P2）
+    assert.match(html, /href="reports\/proj-a\/boot\/boot\.report\.html"/)
     assert.doesNotMatch(html, /not-report/)
+    // 汇聚产物：json / report.html / 媒体件；排查件与坏 json 不搬
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'boot.json')))
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'boot.report.html')))
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'final.png')))
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'video.webm')))
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-b', 'env-block', 'env-block.json')))
+    assert.ok(!fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'trace.zip')))
+    assert.ok(!fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'boot.live.jsonl')))
+    assert.ok(!fs.existsSync(path.join(out, 'reports', 'proj-a', 'not-report')))
+
+    // 删源后 rebuild：汇聚目录同步移除旧报告
+    fs.rmSync(path.join(tmp, 'proj-b', 'smoke-out', 'env-block.json'))
+    assert.equal(main(['--roots', path.join(tmp, 'proj-a'), path.join(tmp, 'proj-b'), '--out', out]), 0)
+    assert.ok(!fs.existsSync(path.join(out, 'reports', 'proj-b')))
+    assert.ok(fs.existsSync(path.join(out, 'reports', 'proj-a', 'boot', 'boot.json')))
 
     // 单项目 cwd 模式：cwd 有 smoke-out 且未给 --roots → 只聚合 cwd
     const prevCwd = process.cwd()

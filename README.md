@@ -42,6 +42,10 @@ node tools/smoke-runner/bin/dashboard.cjs          # 仓库根一键：learning-
 #   --roots <项目根...>  项目根清单（缺省仓库内三项目；cwd 有 smoke-out 且未给 --roots 时只聚合 cwd）
 #   --out <dir>          输出目录（缺省 tools/smoke-runner/report-out/，gitignore 不入库）
 # 产出 <out>/dashboard.html：tiles / 运行明细（按项目分组，详情链到各 flow .report.html）/ 耗时 / op 分布 / 最慢步骤 / 未通过与挡板（带 envChecks）
+# 汇聚（P2）：聚合时把各项目 smoke-out 的报告产物拷入 <out>/reports/<项目>/<flow>/
+#   （*.json / *.report.html / *.feature.html + final.png·video.webm 等；跳过 trace.zip / .live.jsonl）；
+#   看板「报告」链接指向汇聚路径。agent-service 挂静态路由 /agent/console/smoke/ 托管该目录（no-cache），
+#   agent-console 侧栏「冒烟报告」iframe 嵌入；SMOKE_REPORT_OUT 可覆盖 agent-service 读取的汇聚目录。
 ```
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
@@ -95,7 +99,7 @@ printf '%s\n' \
 | `src/mcp/paths.cjs` | 安全纯函数（Q5）：`resolveWithinCwd`（拒 `..` / 绝对路径 / 越出 cwd）、`resolveFlowFile`（只认 `scripts/flows/` 白名单）、`flowOutFile`、`isSafeFlowName` |
 | `src/mcp/tools.cjs` | MCP 工具层：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`（P1 只读面）+ `smoke_run_flow`（后台 run 句柄 + 轮询）/ `smoke_feature_report`（P2 执行面）+ 产物地址对象（`fileUrl` / `url`） |
 | `src/mcp/reportServer.cjs` | 本机报告页服务（懒启动，只绑 127.0.0.1，挂载 `smoke-out/`）：静态文件 + 目录索引页 + Range + Host 校验 / 路径防穿越 / no-cache；纯函数 + HTTP 服务均 node --test 直测 |
-| `bin/dashboard.cjs` | 冒烟数据看板聚合 CLI（看板方案 P1）：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到各 flow `.report.html`） |
+| `bin/dashboard.cjs` | 冒烟数据看板聚合 CLI（看板方案 P1/P2）：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到汇聚路径）+ 报告产物汇聚到 `report-out/reports/<项目>/<flow>/` |
 | `src/export.cjs` | 公共核程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
 | `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
 | `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + 预检 + dry-run 分流 + stall 监视 + trace 生命周期 + live 边界/暂停/失败暂停/停止 + repeat 汇总 |
