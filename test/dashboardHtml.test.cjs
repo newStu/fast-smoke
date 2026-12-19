@@ -122,6 +122,16 @@ test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', ()
   assert.match(html, /id="opChart"/)
   assert.match(html, /id="slowChart"/)
   assert.match(html, /46\.2 s/) // boot 46.198s 耗时图排最前
+  // P3 管理面：按钮默认 hidden（无令牌时纯静态）；删除按钮带项目 / flow 数据属性；脚本走 api/*
+  assert.match(html, /id="manageBar" hidden/)
+  assert.match(html, /id="btn-rebuild"/)
+  assert.match(html, /id="btn-summarize"/)
+  assert.match(html, /data-project="hub" data-flow="boot-files"/)
+  assert.match(html, /api\/rebuild/)
+  assert.match(html, /api\/report\?project=/)
+  assert.match(html, /api\/summarize/)
+  assert.match(html, /agentConsoleToken/)
+  assert.match(html, /can-manage/)
 })
 
 test('renderDashboardHtml：空态——占位行 + 暂无数据 + 无未通过记录', () => {
@@ -176,6 +186,10 @@ test('bin/dashboard.cjs main：临时两项目聚合出 dashboard.html；单项�
     const html = fs.readFileSync(path.join(out, 'dashboard.html'), 'utf8')
     assert.match(html, /proj-a · 1 条 · 步骤 3/)
     assert.match(html, /proj-b · 1 条 · 步骤 0/)
+    // 机器可读聚合数据（P4 AI 总结读取）
+    const dashJson = JSON.parse(fs.readFileSync(path.join(out, 'dashboard.json'), 'utf8'))
+    assert.equal(dashJson.runs.length, 2)
+    assert.deepEqual(dashJson.projects, ['proj-a', 'proj-b'])
     // 详情链接指向汇聚路径（P2）
     assert.match(html, /href="reports\/proj-a\/boot\/boot\.report\.html"/)
     assert.doesNotMatch(html, /not-report/)

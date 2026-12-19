@@ -179,6 +179,8 @@ function main(argv) {
   fs.mkdirSync(outDir, { recursive: true })
   const target = path.join(outDir, 'dashboard.html')
   fs.writeFileSync(target, html, 'utf8')
+  // 机器可读聚合数据（P4 AI 总结读取；也便于脚本消费）
+  fs.writeFileSync(path.join(outDir, 'dashboard.json'), JSON.stringify(data, null, 2) + '\n', 'utf8')
   // P2：报告产物汇聚（P3 删除 API 删源后重跑本聚合，汇聚目录随之同步）
   const copied = convergeArtifacts(roots, outDir)
   const projectsSeen = new Set(entries.map((e) => e.project))

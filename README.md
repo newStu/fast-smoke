@@ -46,6 +46,11 @@ node tools/smoke-runner/bin/dashboard.cjs          # 仓库根一键：learning-
 #   （*.json / *.report.html / *.feature.html + final.png·video.webm 等；跳过 trace.zip / .live.jsonl）；
 #   看板「报告」链接指向汇聚路径。agent-service 挂静态路由 /agent/console/smoke/ 托管该目录（no-cache），
 #   agent-console 侧栏「冒烟报告」iframe 嵌入；SMOKE_REPORT_OUT 可覆盖 agent-service 读取的汇聚目录。
+#   同步写 <out>/dashboard.json（机器可读聚合数据，AI 总结与脚本读取）。
+# 看板管理（P3/P4，经 agent-service /agent/console/smoke/api/*，Bearer + full）：
+#   「⟳ 重新聚合」= POST api/rebuild；每行「删除」= DELETE api/report?project=&flow=（删源后自动重聚合）；
+#   「🤖 AI 总结」= POST api/summarize → 轮询 GET api/summarize/<runId> 出迭代优化建议 markdown。
+#   无令牌（file:// 直开 / 未登录）时按钮隐藏，看板保持纯静态只读。
 ```
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
