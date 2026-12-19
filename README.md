@@ -57,18 +57,24 @@ node tools/smoke-runner/bin/dashboard.cjs          # 仓库根一键：learning-
 把 runner 暴露为 MCP stdio server（方案 [冒烟Runner MCP化方案](../docs/自测/冒烟Runner MCP化方案.md)）：任意 MCP 客户端（Claude Code 各会话 / agent-service run / hub）直接调工具，不必进项目目录、不拼命令。**每项目一实例**（拍板 Q2）：server 起在项目根 cwd，各工具只看本 cwd 的 `scripts/flows/` 与 `smoke-out/`，天然隔离；手写 JSON-RPC 2.0（newline-delimited，stdout 纯协议、日志走 stderr），零新依赖（拍板 Q1）。工具返回的产物都带**可打开地址**：`fileUrl` 恒有；MCP server 另外按需起一个只绑 `127.0.0.1` 的静态报告页服务挂载 `smoke-out/`，给浏览器可直接点开的 `url`。
 
 ```bash
-# 挂到 Claude Code：在项目根执行（stdio server 继承客户端启动目录作 cwd）
+# 挂到 Claude Code —— 方式一（推荐；monorepo 从仓库根起 claude 时）：--cwd 把项目根钉死
+claude mcp add smoke -- node tools/smoke-runner/bin/mcp.cjs --cwd <仓库根>/tools/agent-console
+#   --cwd 缺省 process.cwd()：不写 --cwd 时 server 继承客户端启动目录作项目根
+
+# 挂到 Claude Code —— 方式二：在项目目录里注册 / 起 claude（server 继承该目录作项目根）
 cd tools/agent-console
 claude mcp add smoke -- node ../smoke-runner/bin/mcp.cjs
-#   在 tools/agent-console 下起 claude 即生效；learning-hub 同理把路径换成 ../smoke-runner/bin/mcp.cjs
+#   learning-hub 同理，把路径换成 ../smoke-runner/bin/mcp.cjs 或 --cwd <仓库根>/tools/learning-hub
 
 # 手工探查（stdio 一行一条 JSON-RPC）
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | node ../smoke-runner/bin/mcp.cjs
+  | node ../smoke-runner/bin/mcp.cjs --cwd "$PWD"
 ```
+
+CLI：`node bin/run.cjs` 无变化；`bin/mcp.cjs [--cwd <项目根>]`（`--help` 打用法；`--cwd` 不是目录退出 1）。`--cwd` 钉死项目根后，所有工具解析 `scripts/flows/`、`smoke-out/`、`pageBaseUrl` 都以它为准（与请求方 cwd 无关）。
 
 工具面（P1 只读面 + P2 执行面）：
 
@@ -94,7 +100,7 @@ printf '%s\n' \
 | --- | --- |
 | `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
 | `bin/feature.cjs` | 功能级聚合器（P6）：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
-| `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd；stdout 纯协议，日志走 stderr） |
+| `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
 | `src/mcp/protocol.cjs` | MCP 协议层（手写 JSON-RPC 2.0，零新依赖）：initialize / notifications/initialized / ping / tools/list / tools/call；`McpToolError` 映射为 `isError` 结果 |
 | `src/mcp/paths.cjs` | 安全纯函数（Q5）：`resolveWithinCwd`（拒 `..` / 绝对路径 / 越出 cwd）、`resolveFlowFile`（只认 `scripts/flows/` 白名单）、`flowOutFile`、`isSafeFlowName` |
 | `src/mcp/tools.cjs` | MCP 工具层：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`（P1 只读面）+ `smoke_run_flow`（后台 run 句柄 + 轮询）/ `smoke_feature_report`（P2 执行面）+ 产物地址对象（`fileUrl` / `url`） |

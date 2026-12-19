@@ -70,9 +70,9 @@ function tempDir(t) {
 }
 
 /** 起 stdio server 子进程：按行写请求，按行读响应，stdin 关闭后等退出。 */
-function runMcpSession(cwd, messages) {
+function runMcpSession(cwd, messages, extraArgs = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [MCP_BIN], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [MCP_BIN, ...extraArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')
@@ -263,4 +263,35 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
   } finally {
     await client.close()
   }
+})
+
+test('bin/mcp.cjs：--cwd 钉死项目根——从别的 cwd 启动也只看 --cwd 的 scripts/flows；坏参数退出 1；--help 退出 0', async (t) => {
+  const project = tempDir(t)
+  const elsewhere = tempDir(t)
+  writeFile(project, 'scripts/flows/pinned-flow.json', { kind: 'smoke-flow', version: 1, name: 'pinned-flow', steps: [{ op: 'goto', path: '/x' }] })
+  // 别的 cwd 里有另一个 flow：--cwd 固定后只应看到 project 的
+  writeFile(elsewhere, 'scripts/flows/other-flow.json', { kind: 'smoke-flow', version: 1, name: 'other-flow', steps: [{ op: 'goto', path: '/y' }] })
+
+  const { code, responses, stderr } = await runMcpSession(elsewhere, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'smoke_list_flows', arguments: {} } },
+  ], ['--cwd', project])
+  assert.equal(code, 0)
+  assert.match(stderr, /ready cwd=.*pinned|ready cwd=/)
+  const list = JSON.parse(responses[1].result.content[0].text)
+  assert.equal(list.cwd, project)
+  assert.deepEqual(list.flows.map((f) => f.name), ['pinned-flow'])
+  assert.equal(typeof list.pageBaseUrl, 'string')
+
+  // 缺目录 / 未知参数 → 退出 1
+  const missing = await runMcpSession(elsewhere, [], ['--cwd', path.join(project, 'nope')])
+  assert.equal(missing.code, 1)
+  assert.match(missing.stderr, /--cwd 不是目录/)
+  const unknown = await runMcpSession(elsewhere, [], ['--nope'])
+  assert.equal(unknown.code, 1)
+  assert.match(unknown.stderr, /未知参数/)
+  const { spawnSync } = require('node:child_process')
+  const help = spawnSync(process.execPath, [MCP_BIN, '--help'], { cwd: elsewhere, encoding: 'utf8' })
+  assert.equal(help.status, 0)
+  assert.match(help.stdout, /用法: node bin\/mcp\.cjs \[--cwd <项目根>\]/)
 })

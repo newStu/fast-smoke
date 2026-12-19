@@ -2,10 +2,11 @@
 'use strict'
 /**
  * smoke-runner MCP stdio server（拍板 Q1/Q2）：
- *   node tools/smoke-runner/bin/mcp.cjs
- * 起在项目根 cwd（每项目一实例）；stdin/stdout 走 newline-delimited JSON-RPC 2.0（MCP stdio 传输），
+ *   node tools/smoke-runner/bin/mcp.cjs [--cwd <项目根>]
+ * 起在项目根 cwd（每项目一实例；--cwd 可把项目根钉死——客户端从仓库根启动、而 MCP 配置属整个仓库时用）；
+ * stdin/stdout 走 newline-delimited JSON-RPC 2.0（MCP stdio 传输），
  * 日志只写 stderr（stdout 必须保持纯净协议）。零新依赖：协议层 src/mcp/protocol.cjs + 工具层 src/mcp/tools.cjs。
- * 退出：stdin EOF / SIGINT / SIGTERM → 调 shutdown 钩子（P2 后台 run 子进程清理）后退出 0。
+ * 退出：stdin EOF / SIGINT / SIGTERM → 调 shutdown 钩子（P2 后台 run 子进程清理、报告页服务）后退出 0。
  */
 
 const readline = require('node:readline')
@@ -13,6 +14,26 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createMcpServer } = require('../src/mcp/protocol.cjs')
 const { defineMcpTools } = require('../src/mcp/tools.cjs')
+
+const USAGE = '用法: node bin/mcp.cjs [--cwd <项目根>]\n'
+  + '  --cwd <dir>   固定项目根（缺省 process.cwd()）；工具的 scripts/flows/ 与 smoke-out/ 都相对它解析\n'
+
+function parseArgs(argv) {
+  const parsed = { cwd: null, help: false }
+  const args = argv.slice()
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--help' || arg === '-h') { parsed.help = true; continue }
+    if (arg === '--cwd' || arg.startsWith('--cwd=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--cwd 需要一个项目根目录路径' }
+      parsed.cwd = value
+      continue
+    }
+    return { error: '未知参数: ' + arg }
+  }
+  return parsed
+}
 
 function readVersion() {
   try {
@@ -56,9 +77,23 @@ function attachStdio(server, input, output) {
   })
 }
 
-async function main() {
-  const { server } = createProjectMcpServer({ cwd: process.cwd() })
-  process.stderr.write('[smoke-mcp] ready cwd=' + process.cwd() + '\n')
+async function main(argv = process.argv.slice(2)) {
+  const parsed = parseArgs(argv)
+  if (parsed.error) {
+    process.stderr.write('[smoke-mcp] ' + parsed.error + '\n')
+    return 1
+  }
+  if (parsed.help) {
+    process.stdout.write(USAGE)
+    return 0
+  }
+  const projectCwd = path.resolve(parsed.cwd || process.cwd())
+  if (!fs.existsSync(projectCwd) || !fs.statSync(projectCwd).isDirectory()) {
+    process.stderr.write('[smoke-mcp] --cwd 不是目录: ' + projectCwd + '\n')
+    return 1
+  }
+  const { server } = createProjectMcpServer({ cwd: projectCwd })
+  process.stderr.write('[smoke-mcp] ready cwd=' + projectCwd + '\n')
   const done = attachStdio(server, process.stdin, process.stdout)
   const terminate = async () => {
     await server.shutdown()
@@ -80,4 +115,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { createProjectMcpServer, attachStdio, main }
+module.exports = { parseArgs, createProjectMcpServer, attachStdio, main }
