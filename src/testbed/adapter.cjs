@@ -11,6 +11,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { defineAdapter } = require('../executor.cjs')
 const { chromium } = require('../executors/playwright.cjs')
+const { resolvePlaywrightFfmpeg } = require('../lib/ffmpeg.cjs')
 
 const FIXTURE_PATH = path.join(__dirname, 'fixture.html')
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
@@ -62,7 +63,15 @@ module.exports = defineAdapter({
       ? { width: flow.viewport.width, height: flow.viewport.height }
       : DEFAULT_VIEWPORT
     // --video（P5）：录制目录放 outDir 下的 video-tmp，close() 里 context 关闭后归位 video.webm
-    const videoDir = opts.video && opts.outDir ? path.join(opts.outDir, 'video-tmp') : null
+    // 录制前按 Playwright 的 revision/路径规则精确检查 ffmpeg；缺了直接说明原因，不静默降级。
+    let videoDir = opts.video && opts.outDir ? path.join(opts.outDir, 'video-tmp') : null
+    if (videoDir) {
+      const ffmpegCheck = resolvePlaywrightFfmpeg()
+      if (!ffmpegCheck.ok) {
+        console.error('[smoke] --video 不录制：' + ffmpegCheck.hint)
+        videoDir = null
+      }
+    }
     if (videoDir) fs.mkdirSync(videoDir, { recursive: true })
     const finalizeVideo = () => {
       if (!videoDir) return
@@ -74,6 +83,8 @@ module.exports = defineAdapter({
             .map((f) => ({ f, m: fs.statSync(path.join(videoDir, f)).mtimeMs }))
             .sort((a, b) => b.m - a.m)[0]
           fs.renameSync(path.join(videoDir, newest.f), path.join(videoDir, '..', 'video.webm'))
+        } else {
+          console.error('[smoke] --video 未产出 video.webm（录制未启动或失败）')
         }
       } catch (_err) { /* 归位失败按无视频处理 */ }
       try { fs.rmSync(videoDir, { recursive: true, force: true }) } catch (_err) { /* ignore */ }
@@ -96,8 +107,9 @@ module.exports = defineAdapter({
         if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
         context = await browser.newContext(contextOptions)
       } catch (err) {
-        // 缺录制组件（playwright ffmpeg 等）→ 降级为不录制，不判环境错（报告 video 保持 null）
+        // 录制组件异常（例如 Playwright 找不到自己 revision 的 ffmpeg）→ 降级为不录制，但把原因打出来
         if (!videoDir) throw err
+        console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
         context = await browser.newContext({ viewport })
       }
       const page = await context.newPage()

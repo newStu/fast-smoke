@@ -12,7 +12,7 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 
 - **Node ≥ 18**（建议 22 LTS）
 - **本机装有 Edge 浏览器**（Windows 默认有；macOS 装 Edge 或 `SMOKE_RUNNER_CHANNEL=chrome` 换 Chrome）
-- `--video` 过程录制需要 ffmpeg（缺失自动降级不录制，不影响其它功能）
+- `--video` 过程录制需要 Playwright 自己 revision 的 ffmpeg（browsers.json 钉版本，旧 `ffmpeg-1011` 目录不算数；缺失/不可用时自动降级不录制，stderr 打原因与安装命令；检测入口 `resolvePlaywrightFfmpeg()` 见 `src/lib/ffmpeg.cjs`）
 
 ### 60 秒接入
 
@@ -129,7 +129,8 @@ node node_modules/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs s
 #   --control-port N    live 控制端口（缺省 39800 起后扫；0 = 随机）
 #   --trace             Playwright tracing → smoke-out/<name>/trace.zip
 #   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
-#                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；缺 ffmpeg 时适配器降级为不录制（video:null，不报错）
+#                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；按 playwright-core/browsers.json 的 ffmpeg revision 精确检测，
+#                       缺 ffmpeg 时适配器降级为不录制（video:null）并在 stderr 打原因 + 安装命令
 #   --report            跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌 base64、点图放大；派生件，重渲染覆盖人工改动）
 
 # 功能级冒烟报告：先逐 flow 跑冒烟（可带 --report --video），再聚合

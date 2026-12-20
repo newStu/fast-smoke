@@ -6,6 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { parseArgs } = require('../bin/run.cjs')
+const { resolvePlaywrightFfmpeg } = require('../src/export.cjs')
 
 const RUNNER_BIN = path.join(__dirname, '..', 'bin', 'run.cjs')
 const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
@@ -177,15 +178,9 @@ test('CLI：--trace 产 trace.zip 并写进报告 trace', (t) => {
 })
 
 test('CLI：--video 产 video.webm 并写进报告 video 与 done 事件', (t) => {
-  // 录制前置：playwright 的 ffmpeg 编码器（node node_modules/playwright-core/cli.js install ffmpeg）
-  const ffmpegRoot = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright')
-  const hasFfmpeg = (() => {
-    try {
-      return fs.readdirSync(ffmpegRoot).some((d) => d.startsWith('ffmpeg-')
-        && fs.readdirSync(path.join(ffmpegRoot, d)).some((f) => f.endsWith('.exe')))
-    } catch (_err) { return false }
-  })()
-  if (!hasFfmpeg) t.skip('本机缺 playwright ffmpeg，跳过录制断言')
+  // 录制前置：Playwright 自己 revision 的 ffmpeg（browsers.json 钉版本，旧目录不算数）
+  const ffmpegCheck = resolvePlaywrightFfmpeg()
+  if (!ffmpegCheck.ok) t.skip(ffmpegCheck.hint + '；跳过录制断言')
   const tmp = tempDir(t)
   const result = runCli(['--adapter', TESTBED_ADAPTER, path.join(FLOWS_DIR, 'smoke-pass.json'), '--video'], tmp)
   assert.equal(result.status, 0, result.stderr)

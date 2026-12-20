@@ -8,6 +8,7 @@
 const executor = require('./executor.cjs')
 const { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION } = require('./flowSchema.cjs')
 const { runFlow } = require('./engine.cjs')
+const { resolvePlaywrightFfmpeg } = require('./lib/ffmpeg.cjs')
 const report = require('./report.cjs')
 const { SmokeError, FlowValidationError, ERROR_KINDS } = require('./errors.cjs')
 
@@ -22,6 +23,7 @@ module.exports = {
   FLOW_KIND,
   FLOW_VERSION,
   runFlow,
+  resolvePlaywrightFfmpeg,
   ...report,
   SmokeError,
   FlowValidationError,
