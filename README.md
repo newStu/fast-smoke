@@ -1,6 +1,6 @@
 # fast-smoke — 通用冒烟流程 Runner 公共核
 
-[![CI](https://github.com/wzyp/fast-smoke/actions/workflows/ci.yml/badge.svg)](https://github.com/wzyp/fast-smoke/actions/workflows/ci.yml)
+[![CI](https://github.com/newStu/fast-smoke/actions/workflows/ci.yml/badge.svg)](https://github.com/newStu/fast-smoke/actions/workflows/ci.yml)
 
 flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 → 按什么键 → 断言什么」写成一份 JSON，它起 headless Edge 真浏览器执行，产出通过/失败结论 + 截图 + 自包含 HTML 报告。不依赖任何测试框架知识，会写 JSON 就能用。
 

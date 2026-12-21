@@ -6,11 +6,11 @@
   "author": "wzyp",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wzyp/fast-smoke.git"
+    "url": "https://github.com/newStu/fast-smoke.git"
   },
-  "homepage": "https://github.com/wzyp/fast-smoke#readme",
+  "homepage": "https://github.com/newStu/fast-smoke#readme",
   "bugs": {
-    "url": "https://github.com/wzyp/fast-smoke/issues"
+    "url": "https://github.com/newStu/fast-smoke/issues"
   },
   "keywords": [
     "fast",
