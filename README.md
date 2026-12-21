@@ -34,7 +34,7 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 | 模型轮次 | 实时 Agent 每步一轮（快照→推理→动作）+ 失败重试；写脚本循环 3–10 轮 | 写 1 份 flow 1–2 轮（或只写 `use` 组合）；执行是 1 条命令，**模型不进执行循环** |
 | 上下文 token（一个约 10 步流程，单位统一 KB（≈tokens）） | 每步页面快照/可访问性树 10–50 KB（≈2.5k–12k tokens），10 步 100–500 KB（≈2.5 万–12 万 tokens）；重跑再烧（量级经验值，未实测） | **实测体量**：10 步 flow 0.3 KB（≈80 tokens）；整份步骤库 1.2 KB（≈290 tokens）；速查 `SKILL.md` 24 KB（≈6k tokens，读一次可复用）；失败回读 DOM 摘要 <1 KB（<250 tokens） |
 | 截图 | 每步截屏进上下文：约 30–200 KB/张（≈几百~上千 tokens/张） | 默认不进上下文：截图落 `smoke-out/`，只在收尾判图时读 1 张（约 30–200 KB） |
-| 执行耗时（不含模型） | 每步模型推理 + 工具往返，通常秒~十秒/步；10 步 30–100s+（量级经验值，未实测） | **实测**（本机 Edge）：简单 3–4 步 1.4–2.1s（含启动浏览器）；真实 10 步上传流程 19.5s——其中显式 `sleep` 8.5s + 等页面接口 8.6s，**纯 UI 动作 ≈ 1.4s** |
+| 执行耗时（不含模型） | 每步模型推理 + 工具往返，通常秒~十秒/步；10 步 30–100s+（量级经验值，未实测） | **实测**（本机 Edge）：简单 3–4 步 1.4–2.1s（含启动浏览器）；一个 10 步真实页面流程 19.5s——其中显式 `sleep` 8.5s + 等页面接口 8.6s，**纯 UI 动作 ≈ 1.4s** |
 | 重跑 / 回归 | 再走一遍模型循环 | `--repeat N` / CI 直接跑，**0 token**；改 JSON 再跑一条命令 |
 | 测试同学自己跑 | 通常跑不动（要 AI 在场） | 拿到 flow + 步骤库 + 一行命令自己跑，不产生 AI token |
 | 大输出（DOM / 日志） | 塞进上下文，挤爆窗口 | 落文件（报告 / 截图 / trace / 事件流），回给 AI 的只有一行摘要 + 按需读报告 |
@@ -120,35 +120,35 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 
 开发把步骤连同依赖/参数默认值写进独立文件（`*.steps.json`）交给测试；flow 只写组合（`{ "use": "步骤名" }`），测试换环境/换文件时用覆盖参数，不必改步骤里的选择器和路径。
 
-**步骤库文件**（`kb.steps.json`）：
+**步骤库文件**（`doc.steps.json`，以「文档管理后台」为例）：
 
 ```json
 {
   "kind": "smoke-steps",
   "version": 1,
   "steps": {
-    "open-upload-modal": {
-      "description": "打开上传弹窗（本地上传）",
+    "open-upload-dialog": {
+      "description": "打开上传弹窗",
       "steps": [
-        { "op": "click", "target": "text=开始上传" },
-        { "op": "wait", "target": ".local-dropzone" }
+        { "op": "click", "target": "[data-testid=\"upload-button\"]" },
+        { "op": "wait", "target": "[data-testid=\"upload-dropzone\"]" }
       ]
     },
     "pick-file": {
       "description": "上传一个文件",
-      "requires": ["open-upload-modal"],
-      "params": { "file": "kb-upload-core.md" },
-      "steps": [{ "op": "upload", "target": ".local-dropzone", "files": ["${file}"] }]
+      "requires": ["open-upload-dialog"],
+      "params": { "file": "sample.md" },
+      "steps": [{ "op": "upload", "target": "[data-testid=\"upload-dropzone\"]", "files": ["${file}"] }]
     }
   }
 }
 ```
 
-**flow 组合**（`kb-upload.json`）：
+**flow 组合**（`upload-doc.json`）：
 
 ```json
-{ "kind": "smoke-flow", "version": 1, "name": "kb-upload",
-  "steps": [{ "use": "open-upload-modal" }, { "use": "pick-file" }] }
+{ "kind": "smoke-flow", "version": 1, "name": "upload-doc",
+  "steps": [{ "use": "open-upload-dialog" }, { "use": "pick-file" }] }
 ```
 
 - **参数默认全自动**：路径 / 文件这类参数用步骤库默认值或运行时给的值；在 use 条目上写字段 = 覆盖该参数（表单值等需要显式给的东西写这里）：
@@ -160,9 +160,9 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 
 ```bash
 # 看步骤库里有哪些可选（给测试 / AI 选步骤用）
-node node_modules/smoke-runner/bin/run.cjs --steps kb.steps.json --list-steps
+node node_modules/smoke-runner/bin/run.cjs --steps doc.steps.json --list-steps
 # 用步骤库跑 flow；参数可随时覆盖
-node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com --steps kb.steps.json --param file=D:/我的测试文件.md kb-upload.json --report
+node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com --steps doc.steps.json --param file=D:/我的测试文件.md upload-doc.json --report
 ```
 
 ### 跑法（接入后的日常）
