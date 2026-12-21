@@ -1,15 +1,28 @@
 {
-  "name": "smoke-runner",
+  "name": "fast-smoke",
   "version": "0.3.0",
-  "description": "通用冒烟流程 Runner 公共核：flow JSON 驱动的 UI 冒烟协议层 + Playwright 执行器（JSON flow 驱动 UI 冒烟，headless Edge，自包含 HTML 报告）",
+  "description": "fast, zero-token, JSON-driven UI smoke runner (Playwright core, AI-friendly)：flow JSON 驱动的 UI 冒烟协议层 + 三态退出码 + 自包含 HTML 报告 + MCP 服务",
   "license": "MIT",
+  "author": "wzyp",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wzyp/fast-smoke.git"
+  },
+  "homepage": "https://github.com/wzyp/fast-smoke#readme",
+  "bugs": {
+    "url": "https://github.com/wzyp/fast-smoke/issues"
+  },
   "keywords": [
+    "fast",
     "smoke",
     "smoke-test",
     "ui-test",
     "e2e",
     "playwright",
-    "testing"
+    "testing",
+    "zero-token",
+    "ai-friendly",
+    "smoke-flow"
   ],
   "main": "src/export.cjs",
   "bin": {

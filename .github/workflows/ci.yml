@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    # 测试用真 Edge testbed（channel msedge）；windows-latest 自带 Edge 且与本地主力验证一致。
+    # Linux / macOS 矩阵见评估单 O5（跨平台未验证，验证后再加进矩阵）。
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22.x]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+        env:
+          SMOKE_RUNNER_CHANNEL: msedge

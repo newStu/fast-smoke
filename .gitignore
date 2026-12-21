@@ -1,2 +1,4 @@
 smoke-out/
+report-out/
+node_modules/
 *.tgz

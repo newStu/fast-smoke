@@ -97,7 +97,7 @@ function createMcpServer({ tools, serverInfo, ctx }) {
         return JSON.stringify(resultResponse(message.id, {
           protocolVersion: requested,
           capabilities: { tools: {} },
-          serverInfo: serverInfo || { name: 'smoke-runner', version: '0.0.0' },
+          serverInfo: serverInfo || { name: 'fast-smoke', version: '0.0.0' },
         }))
       }
       case 'notifications/initialized':

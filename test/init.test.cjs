@@ -58,7 +58,7 @@ test('install-skill：postinstall 目标跳过包自身 / 全局 / node_modules 
   assert.equal(postinstallTarget({ INIT_CWD: dir }), path.resolve(dir))
   assert.equal(postinstallTarget({ INIT_CWD: dir, SMOKE_RUNNER_NO_SKILL: '1' }), null)
   assert.equal(postinstallTarget({ INIT_CWD: dir, npm_config_global: 'true' }), null)
-  assert.equal(postinstallTarget({ INIT_CWD: path.join(dir, 'node_modules', 'smoke-runner') }), null)
+  assert.equal(postinstallTarget({ INIT_CWD: path.join(dir, 'node_modules', 'fast-smoke') }), null)
   assert.equal(postinstallTarget({ INIT_CWD: path.join(__dirname, '..') }), null)
   assert.equal(postinstallTarget({}), null)
 })

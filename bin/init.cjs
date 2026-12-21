@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * smoke-runner 接入脚手架（对外分发用，2026-12-20 加自动探测与参数）：
+ * fast-smoke 接入脚手架（对外分发用，2026-12-20 加自动探测与参数）：
  *   npx smoke-init [--root <dir>] [--entry <file>]
  * 在目标项目 cwd 里一键铺最小可用接入面（全部幂等，已存在的文件跳过不覆盖）：
  *   scripts/smoke-adapter.cjs   静态站适配器样板（自动填好 ROOT / ENTRY）
@@ -71,9 +71,9 @@ function buildAdapter(rootRel, entry) {
   const entryPath = '/' + String(entry || 'index.html').replace(/^\/+/, '')
   return `'use strict'
 /**
- * 项目冒烟适配器（smoke-runner 接入样板，静态站线）：
+ * 项目冒烟适配器（fast-smoke 接入样板，静态站线）：
  * 临时 http 服务托管静态目录 + headless Edge 打开入口页，返回 { page, close, baseUrl }。
- * smoke-runner 公共核零项目知识：项目知识全在这一个文件里。
+ * fast-smoke 公共核零项目知识：项目知识全在这一个文件里。
  *
  * ROOT / ENTRY 已由 smoke-init 按你的项目填好（重新探测可再跑 npx smoke-init --root <dir> --entry <file>，
  * 已存在的适配器不会被覆盖——要换目录改下面两行即可）。
@@ -83,8 +83,8 @@ function buildAdapter(rootRel, entry) {
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { defineAdapter } = require('smoke-runner/src/executor.cjs')
-const { chromium } = require('smoke-runner/src/executors/playwright.cjs')
+const { defineAdapter } = require('fast-smoke/src/executor.cjs')
+const { chromium } = require('fast-smoke/src/executors/playwright.cjs')
 
 const ROOT = ${rootExpr} // 托管目录：${rootRel === '.' ? '项目根' : rootRel}
 const ENTRY = ${JSON.stringify(entryPath)}
@@ -313,15 +313,15 @@ function main(argv) {
     report.push((SKILL_REL.split(path.sep).join('/')) + ': 跳过（已存在；更新用 --force-skill）')
   }
 
-  console.log('smoke-runner 接入脚手架（cwd: ' + cwd + '）')
+  console.log('fast-smoke 接入脚手架（cwd: ' + cwd + '）')
   for (const line of report) console.log('  ' + line)
 
   // smoke-run 可达性检查：脚手架自身被 npx / node_modules 起起来时通常已装好
-  const smokeRunOk = fs.existsSync(path.join(cwd, 'node_modules', 'smoke-runner', 'bin', 'run.cjs'))
+  const smokeRunOk = fs.existsSync(path.join(cwd, 'node_modules', 'fast-smoke', 'bin', 'run.cjs'))
     || fs.existsSync(path.join(cwd, 'node_modules', '.bin', 'smoke-run.PS1'))
     || fs.existsSync(path.join(cwd, 'node_modules', '.bin', 'smoke-run.cmd'))
   if (!smokeRunOk) {
-    console.log('\n[提示] 本项目还没装 smoke-runner：npm install -D smoke-runner')
+    console.log('\n[提示] 本项目还没装 fast-smoke：npm install -D fast-smoke')
   }
 
   const flowName = target ? 'smoke-app' : 'demo'
@@ -332,7 +332,7 @@ function main(argv) {
     '  2. 报告看 smoke-out/' + flowName + '.report.html（加 --report）；失败先看退出码：',
     '     0 pass / 1 功能失败或校验失败 / 2 环境起不来（报告 envChecks[] 就是待修清单）',
     target
-      ? '  3. 照 scripts/flows/smoke-app.json 写真 flow（把 assert 换成你的选择器；ops 速查见 node_modules/smoke-runner/README.md「快速上手」）'
+      ? '  3. 照 scripts/flows/smoke-app.json 写真 flow（把 assert 换成你的选择器；ops 速查见 node_modules/fast-smoke/README.md「快速上手」）'
       : '  3. 接你自己的应用：npx smoke-init --root <你的静态目录> 重扫（已存在的适配器不覆盖，可手改其 ROOT / ENTRY）',
     '  4. 写完先 --dry-run 秒级验选择器，验收 --repeat 3；细节见 README.md',
   ].join('\n'))

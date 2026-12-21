@@ -228,7 +228,7 @@ function renderFeatureReportHtml(feature, entries, opts = {}) {
     '<style>' + FEATURE_STYLE + '</style></head><body><div class="wrap">',
     '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(name) + '冒烟</h1>',
-    '<p class="meta">来源：<span class="mono">smoke-runner</span> 功能级聚合（bin/feature.cjs）' +
+    '<p class="meta">来源：<span class="mono">fast-smoke</span> 功能级聚合（bin/feature.cjs）' +
       (opts.generatedAt ? ' · 生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) : '') + '</p>',
     '<div class="chips">' + chips.join('') + '</div>',
     '<section><h2>① 冒烟的整体效果</h2><p>' + overview + '</p></section>',
@@ -236,7 +236,7 @@ function renderFeatureReportHtml(feature, entries, opts = {}) {
     '<section><h2>③ 待确定项</h2><ul class="plain">' + pendingHtml + '</ul></section>',
     '<section><h2>④ 冒烟遇到的问题 <span class="note">自动提取自各功能点报告（失败步 / 环境挡板 / stalled / console 报错）</span></h2><ul class="plain">' + problemsHtml + '</ul></section>',
     '<section><h2>⑤ 修复情况</h2><ul class="plain">' + fixesHtml + '</ul></section>',
-    '<p class="detail">本文件由 smoke-runner bin/feature.cjs 自动生成（派生件：重生成覆盖人工改动）；人工注记改功能清单（pending / issues / fixes）后重跑聚合器。</p>',
+    '<p class="detail">本文件由 fast-smoke bin/feature.cjs 自动生成（派生件：重生成覆盖人工改动）；人工注记改功能清单（pending / issues / fixes）后重跑聚合器。</p>',
     '</div>',
     '<div id="lb" role="dialog" aria-label="图片放大查看"><span class="close" title="关闭">×</span><img id="lb-img" src="" alt=""><div class="hint">滚轮缩放 · 拖拽平移 · 双击复位 · Esc 或点空白关闭</div></div>',
     '<script>' + BACK_NAV_JS + LIGHTBOX_JS + '</script>',

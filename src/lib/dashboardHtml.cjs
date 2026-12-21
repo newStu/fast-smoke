@@ -702,7 +702,7 @@ function renderDashboardHtml(data, opts = {}) {
   const heading = opts.title ? String(opts.title) : '冒烟数据看板'
   const subText = opts.sub !== undefined
     ? String(opts.sub)
-    : `smoke-runner flow 运行记录 · 更新于 ${fmtTime(data.updated)} · 来源：各项目 smoke-out/ 报告（不入库）`
+    : `fast-smoke flow 运行记录 · 更新于 ${fmtTime(data.updated)} · 来源：各项目 smoke-out/ 报告（不入库）`
   const sub = escapeHtml(subText)
   const extraHtml = typeof opts.extraHtml === 'string' ? opts.extraHtml : ''
 

@@ -340,7 +340,7 @@ function renderRunReportHtml(report, opts = {}) {
     '<style>' + STYLE + '</style></head><body><div class="wrap">',
     '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(report.flow || 'smoke') + ' 冒烟报告</h1>',
-    '<p class="meta"><span>来源：<span class="mono">smoke-runner</span> ' + escapeHtml(report.mode || 'batch') + '</span>',
+    '<p class="meta"><span>来源：<span class="mono">fast-smoke</span> ' + escapeHtml(report.mode || 'batch') + '</span>',
     '<span>目标：<span class="mono">' + escapeHtml(report.target == null ? '-' : report.target) + '</span></span>',
     opts.generatedAt ? '<span>生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) + '</span>' : '',
     '</p>',
@@ -352,7 +352,7 @@ function renderRunReportHtml(report, opts = {}) {
     envSection,
     stepsTable ? '<section><h2>步骤明细</h2>' + stepsTable + '</section>' : '',
     '<section><h2>待确定点</h2><ul class="pending">' + pendingList + '</ul></section>',
-    '<p class="detail">本文件由 smoke-runner --report 自动生成（派生件：重渲染会覆盖人工改动）；源报告 <span class="mono">smoke-out/' +
+    '<p class="detail">本文件由 fast-smoke --report 自动生成（派生件：重渲染会覆盖人工改动）；源报告 <span class="mono">smoke-out/' +
       escapeHtml(report.flow || '') + '.json</span>。</p>',
     '</div>',
     '<div id="lb" role="dialog" aria-label="图片放大查看"><span class="close" title="关闭">×</span><img id="lb-img" src="" alt=""><div class="hint">滚轮缩放 · 拖拽平移 · 双击复位 · Esc 或点空白关闭</div></div>',

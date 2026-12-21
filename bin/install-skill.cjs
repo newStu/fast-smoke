@@ -12,6 +12,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const SKILL_REL = path.join('.claude', 'skills', 'smoke-flow', 'SKILL.md')
+// 包自身判定用 package.json 的 name 单源，改名时不用再改这里
+const PKG_NAME = require('../package.json').name
 
 function skillSource() {
   return path.join(__dirname, '..', 'skills', 'smoke-flow', 'SKILL.md')
@@ -52,7 +54,7 @@ function installSkill(root, options = {}) {
 function isPackageSelf(root) {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-    return !!pkg && pkg.name === 'smoke-runner' && path.resolve(root) === path.resolve(path.join(__dirname, '..'))
+    return !!pkg && pkg.name === PKG_NAME && path.resolve(root) === path.resolve(path.join(__dirname, '..'))
   } catch (_err) {
     return false
   }

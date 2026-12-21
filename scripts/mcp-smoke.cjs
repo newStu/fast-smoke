@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * 冒烟Runner MCP化方案 P1/P2 出账冒烟脚本（任务#001 阶段7）。
+ * MCP 全链出账脚本：对一个接入了 fast-smoke 的项目做端到端 MCP 验收。
  *
- * 用法：node tools/smoke-runner/scripts/mcp-smoke.cjs <项目根> [--flow <name>]
+ * 用法：node scripts/mcp-smoke.cjs <项目根> [--flow <name>]
  *   <项目根>  必填：MCP server 的绑定项目（spawn bin/mcp.cjs 时 cwd=该项目根，拍板 Q2 每项目一实例）
  *   --flow    跑哪条 flow（缺省 boot-files），必须是该项目 scripts/flows/ 下安全名
  *

@@ -1,20 +1,24 @@
-# smoke-runner — 通用冒烟流程 Runner 公共核
+# fast-smoke — 通用冒烟流程 Runner 公共核
+
+[![CI](https://github.com/wzyp/fast-smoke/actions/workflows/ci.yml/badge.svg)](https://github.com/wzyp/fast-smoke/actions/workflows/ci.yml)
 
 flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 → 按什么键 → 断言什么」写成一份 JSON，它起 headless Edge 真浏览器执行，产出通过/失败结论 + 截图 + 自包含 HTML 报告。不依赖任何测试框架知识，会写 JSON 就能用。
 
 唯一第三方依赖 `playwright-core`（驱动本机 Edge / Chrome，无需下载浏览器内核）。公共核**零项目知识**：各项目自带 `scripts/smoke-adapter.cjs` 引入本核；不建 workspace、不装 `file:` 依赖。
 
+> **为什么叫 fast**：参照系是「AI 实时操作浏览器 / AI 写脚本循环」——执行循环移出模型、重跑 0 token、纯 UI 动作 ≈1.4s；**不是**比 Playwright 引擎本身更快。
+>
 > 注：文末「落点与文件地图」等节属于开发维护说明，浏览器线依赖 Playwright；不要求预先读过任何方案文档。
 
 ## 和普通冒烟的区别
 
-普通冒烟 = 会测试框架的人写 Playwright / Cypress / Selenium / 自研 CDP 脚本跑；smoke-runner = **一份 flow JSON 描述「点哪里 → 断言什么」**，开发写、测试给环境跑、AI 也能生成，不要求会写代码。
+普通冒烟 = 会测试框架的人写 Playwright / Cypress / Selenium / 自研 CDP 脚本跑；fast-smoke = **一份 flow JSON 描述「点哪里 → 断言什么」**，开发写、测试给环境跑、AI 也能生成，不要求会写代码。
 
-| 维度 | 普通冒烟（手写脚本） | smoke-runner（flow JSON） |
+| 维度 | 普通冒烟（手写脚本） | fast-smoke（flow JSON） |
 | --- | --- | --- |
 | 怎么写 | 写代码（框架 + 语言绑定，选择器/等待/断言都是编程） | 写 JSON：`goto` / `click` / `input` / `assert` / `upload` …（ops 速查见下） |
 | 谁能写 | 懂该测试框架的研发 | 开发、测试、AI 都能写；会看页面就会写 |
-| 跑起来要什么 | 装框架、浏览器驱动、起 dev server | `npm i -D smoke-runner` + 本机 Edge；`smoke-init` 铺样板；测试端零项目文件 `--url` 直连测试环境 |
+| 跑起来要什么 | 装框架、浏览器驱动、起 dev server | `npm i -D fast-smoke` + 本机 Edge；`smoke-init` 铺样板；测试端零项目文件 `--url` 直连测试环境 |
 | 怎么写步骤 | 每份脚本各自实现，复制粘贴 | 开发提供独立**步骤库** `*.steps.json`（缺省自动发现 `scripts/steps/*.steps.json`），flow 只写 `use` 组合；`requires` 校验依赖顺序；`--list-steps` 列可选项 |
 | 参数/换环境 | 改代码里的 URL / 路径 | 默认全自动：`${pageUrl}` / `${lastFile}` 运行时自动带；换环境 `--url`，换文件/表单值 `--param`（不用改 flow） |
 | 退出码语义 | 失败一律 red（环境没起来也算测试失败） | 三分：0 pass / **1 功能失败** / **2 环境起不来**；报告 `envChecks[]` 逐项给 hint——环境问题不冤枉功能 |
@@ -27,9 +31,9 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 
 ### AI 冒烟对比：token 消耗与速度
 
-普通「AI 冒烟」常见两种形态：**AI 实时操作浏览器**（Playwright MCP / browser-use / computer-use 一类，每步看快照→想→点）和 **AI 写脚本循环**（写 Playwright 脚本 → 跑 → 读报错 → 改）。两者的大头开销都在「模型留在执行循环里」；smoke-runner 把执行循环移出模型——AI 只负责写/改 flow 与判图，其余由机器（不限 token 的时间）做。
+普通「AI 冒烟」常见两种形态：**AI 实时操作浏览器**（Playwright MCP / browser-use / computer-use 一类，每步看快照→想→点）和 **AI 写脚本循环**（写 Playwright 脚本 → 跑 → 读报错 → 改）。两者的大头开销都在「模型留在执行循环里」；fast-smoke 把执行循环移出模型——AI 只负责写/改 flow 与判图，其余由机器（不限 token 的时间）做。
 
-| 维度 | 普通 AI 冒烟（实时操作 / 写脚本循环） | smoke-runner |
+| 维度 | 普通 AI 冒烟（实时操作 / 写脚本循环） | fast-smoke |
 | --- | --- | --- |
 | 模型轮次 | 实时 Agent 每步一轮（快照→推理→动作）+ 失败重试；写脚本循环 3–10 轮 | 写 1 份 flow 1–2 轮（或只写 `use` 组合）；执行是 1 条命令，**模型不进执行循环** |
 | 上下文 token（一个约 10 步流程，单位统一 KB（≈tokens）） | 每步页面快照/可访问性树 10–50 KB（≈2.5k–12k tokens），10 步 100–500 KB（≈2.5 万–12 万 tokens）；重跑再烧（量级经验值，未实测） | **实测体量**：10 步 flow 0.3 KB（≈80 tokens）；整份步骤库 1.2 KB（≈290 tokens）；速查 `SKILL.md` 24 KB（≈6k tokens，读一次可复用）；失败回读 DOM 摘要 <1 KB（<250 tokens） |
@@ -85,7 +89,7 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 ```bash
 # 1. 在你的项目根安装（postinstall 自动把 smoke-flow skill 装到 .claude/skills/smoke-flow/SKILL.md；
 #    SMOKE_RUNNER_NO_SKILL=1 可关闭；已存在不覆盖，npx smoke-skill --force 可重装/更新）
-npm install -D smoke-runner
+npm install -D fast-smoke
 
 # 2. 一键铺接入样板（自动探测 dist/build/out/public/www/项目根 的 index.html 并配好适配器；
 #    探测不到则铺演示页兜底。也可显式指定：npx smoke-init --root dist --entry index.html）
@@ -105,9 +109,9 @@ npm run smoke -- scripts/flows/demo.json        # 没探测到时（演示页）
 手里只有一个部署好的测试环境 URL（测试同学、AI 派活场景），连适配器文件都不用写——任意空目录放 flow JSON 即可：
 
 ```bash
-npm install -D smoke-runner
+npm install -D fast-smoke
 # flow.json 里不写 baseUrl，地址从命令行注入（换环境只换 --url）
-node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/登录.json --report
+node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/登录.json --report
 ```
 
 也可以把地址写死在 flow 的 `baseUrl` 字段里，然后**不带 `--adapter` 也不带 `--url`** 直接跑（自动走远程线）；两者同时存在时 `--url` 胜出（stderr 会提示覆盖发生），所以换环境跑同一个 flow 只换 `--url` 就行。
@@ -116,9 +120,9 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 - **登录阻拦**：普通账号密码表单在 flow 里写 `setup` 步骤（goto 登录页 → `input` → `click` → wait 登录后元素）；验证码 / 扫码 / SSO 这类无法自动填的，用登录态复用——人工或用登录 flow 先登录一次存盘，之后每次注入：
   ```bash
   # 跑登录 flow（或人工登录后存盘）→ 产 state.json
-  node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com <登录flow.json> --save-state auth-state.json
+  node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com <登录flow.json> --save-state auth-state.json
   # 后续业务 flow 注入登录态
-  node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/业务.json --storage-state auth-state.json
+  node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/业务.json --storage-state auth-state.json
   ```
   （`--storage-state` 文件不存在 → 启动失败走 env 管道 exit 2；`--save-state` 在 context 关闭前存出 Playwright storageState JSON）
 - 跑前先探可达性：网络不通 / 网关 5xx → 退出码 `2`（`envChecks` 里 `remote.reachable` 带 hint），**不算功能失败**；任何 <500 的响应都算环境在线。
@@ -196,12 +200,12 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 
 ```bash
 # 看步骤库里有哪些可选（缺省自动发现 scripts/steps/*.steps.json；别的路径加 --steps <file>）
-node node_modules/smoke-runner/bin/run.cjs --list-steps
+node node_modules/fast-smoke/bin/run.cjs --list-steps
 # 用步骤库跑 flow；放 scripts/steps/ 时无需 --steps；参数可随时覆盖
-node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com --param file=D:/我的测试文件.md upload-doc.json --report
+node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com --param file=D:/我的测试文件.md upload-doc.json --report
 # 显式指定步骤库（可多次）
-node node_modules/smoke-runner/bin/run.cjs --steps doc.steps.json --list-steps
-node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com --steps doc.steps.json upload-doc.json --report
+node node_modules/fast-smoke/bin/run.cjs --steps doc.steps.json --list-steps
+node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com --steps doc.steps.json upload-doc.json --report
 ```
 
 ### 跑法（接入后的日常）
@@ -229,17 +233,17 @@ npm run smoke -- scripts/flows/<name>.json --live     # 交互模式（卡死排
 
 ```bash
 # 功能级报告：一个功能 = 多条 flow，聚合成五板块 HTML（整体效果/验收表格/待确定项/问题/修复）
-node node_modules/smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
+node node_modules/fast-smoke/bin/feature.cjs scripts/flows/<feature>.feature.json
 # 看板：聚合项目全部 smoke-out 出 dashboard.html（tiles / 耗时 / 未通过与挡板）
-node node_modules/smoke-runner/bin/dashboard.cjs
+node node_modules/fast-smoke/bin/dashboard.cjs
 ```
 
 ### 让 AI 接管（可选）
 
-smoke-runner 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后，AI 能自己列 flow、跑冒烟、读报告、出功能报告：
+fast-smoke 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后，AI 能自己列 flow、跑冒烟、读报告、出功能报告：
 
 ```json
-{ "smoke": { "command": "node", "args": ["node_modules/smoke-runner/bin/mcp.cjs", "--cwd", "<你的项目根>"] } }
+{ "smoke": { "command": "node", "args": ["node_modules/fast-smoke/bin/mcp.cjs", "--cwd", "<你的项目根>"] } }
 ```
 
 ### 适配器契约（要接非静态站应用时看）
@@ -267,10 +271,10 @@ smoke-runner 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后�
 
 ```bash
 # 在项目 cwd 跑 flow（事件流 JSONL 写 stdout，摘要写 stderr；报告/截图/事件流落 <cwd>/smoke-out/）
-node node_modules/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
+node node_modules/fast-smoke/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
 
 # 远程线（V2）：零项目文件直连测试环境；--url 与 flow.baseUrl 同时存在时 --url 胜出
-node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
+node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 
 # 开关
 #   --keep              跑完保留浏览器 / Electron 进程供排查（不 close、不清临时目录）
@@ -296,7 +300,7 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #                       未带 --report 时结束时 stderr 会提示「未生成 HTML 报告」及补加方式（不阻断运行）
 
 # 功能级冒烟报告：先逐 flow 跑冒烟（可带 --report --video），再聚合
-node node_modules/smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
+node node_modules/fast-smoke/bin/feature.cjs scripts/flows/<feature>.feature.json
 # 功能清单 scripts/flows/<feature>.feature.json：
 #   { "kind":"smoke-feature", "version":1, "name":"A功能",
 #     "points":[ { "file":"<flow名>", "title":"功能点1", "desc":"介绍" } ],
@@ -305,7 +309,7 @@ node node_modules/smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.j
 #       + 每个功能点补产 <flow>.report.html 单场景详情（验收表格「查看详情」指向它）
 
 # 冒烟数据看板（聚合各项目 smoke-out → dashboard.html，按项目分组）
-node node_modules/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
+node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
 #   --roots <项目根...>  项目根清单（缺省聚合 cwd（cwd 下需有 smoke-out/））
 #   --out <dir>          输出目录（缺省包目录下 report-out/，建议显式给一个你项目里的路径）
 # 产出 <out>/dashboard.html：tiles / 运行明细（按项目分组，详情链到各 flow .report.html）/ 耗时 / op 分布 / 最慢步骤 / 未通过与挡板（带 envChecks）
@@ -316,7 +320,7 @@ node node_modules/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
 
-程序化入口：`require('smoke-runner/src/export.cjs')`。
+程序化入口：`require('fast-smoke/src/export.cjs')`。
 
 ## MCP 接入
 
@@ -324,17 +328,17 @@ node node_modules/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out
 
 ```bash
 # 挂到 Claude Code：--cwd 把项目根钉死（缺省 process.cwd()，即客户端启动目录）
-claude mcp add smoke -- node node_modules/smoke-runner/bin/mcp.cjs --cwd <你的项目根>
+claude mcp add smoke -- node node_modules/fast-smoke/bin/mcp.cjs --cwd <你的项目根>
 
 # 或直接在项目目录里注册（server 继承该目录作项目根）
-claude mcp add smoke -- node node_modules/smoke-runner/bin/mcp.cjs
+claude mcp add smoke -- node node_modules/fast-smoke/bin/mcp.cjs
 
 # 手工探查（stdio 一行一条 JSON-RPC）
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | node node_modules/smoke-runner/bin/mcp.cjs --cwd "$PWD"
+  | node node_modules/fast-smoke/bin/mcp.cjs --cwd "$PWD"
 ```
 
 `bin/mcp.cjs [--cwd <项目根>]`（`--help` 打用法；`--cwd` 不是目录退出 1）。`--cwd` 钉死项目根后，所有工具解析 `scripts/flows/`、`smoke-out/`、`pageBaseUrl` 都以它为准（与请求方 cwd 无关）。
@@ -392,6 +396,8 @@ printf '%s\n' \
 | `src/remoteAdapter.cjs` | 内置远程环境适配器（V2）：`createRemoteAdapter({ baseUrl })`，headless Edge 直连测试环境；`probeReachable` 可达性 preflight（网络错误 / 5xx → env 失败） |
 | `src/testbed/` | 自测用适配器 + 埋坑 fixture 页（`?quiet=1` 静止模式）+ `flows/*.json` 回归面（18 份） |
 | `test/*.test.cjs` | node --test：schema / 选择器 / 网络 / 报告 / dryRun / 假 executor 协议层 / 真 Edge testbed / live / CLI（源码仓库内，不随 npm 包分发） |
+| `scripts/mcp-smoke.cjs` | MCP 全链出账脚本：对任一接入项目起 stdio server 做端到端验收（源码仓库内，不随 npm 包分发） |
+| `.github/workflows/ci.yml` | GitHub Actions CI：windows-latest + Node 22 跑 `npm test`（真 Edge testbed；Linux/macOS 矩阵待跨平台验证后加） |
 
 第三方依赖仅 `playwright-core` 一个，`package.json` 钉精确版本；升级先跑 `npm test` 全套。
 
@@ -399,7 +405,7 @@ printf '%s\n' \
 
 ```js
 // scripts/smoke-adapter.cjs
-const { defineAdapter } = require('../../smoke-runner/src/executor.cjs')
+const { defineAdapter } = require('fast-smoke/src/executor.cjs')
 module.exports = defineAdapter({
   name: 'my-project',                       // flow.target 若写必须等于它（anyTarget:true 时免校验）
   anyTarget: true,                          // 可选：适配器与具体项目无关（远程线用），flow.target 任意

@@ -1,12 +1,12 @@
 ---
 name: smoke-flow
-description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时使用——覆盖真流程生成、batch / dry-run / live 交互、mock 拦截、trace 排查、失败诊断包阅读、AI 收尾判图，以及交付 / 验收选项提醒（HTML 报告 --report、关键节点截图、--video / --trace / --repeat 等影响面选项）与契约速查（smoke-runner + 项目 scripts/smoke-adapter.cjs + scripts/flows/*.json）。只要用户说「冒烟一下这个页面 / 给这个功能写冒烟 / 跑个 smoke flow / live 看看卡在哪 / mock 个接口测错误态 / dry-run 验一下选择器」，就先用本 skill。
+description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时使用——覆盖真流程生成、batch / dry-run / live 交互、mock 拦截、trace 排查、失败诊断包阅读、AI 收尾判图，以及交付 / 验收选项提醒（HTML 报告 --report、关键节点截图、--video / --trace / --repeat 等影响面选项）与契约速查（fast-smoke + 项目 scripts/smoke-adapter.cjs + scripts/flows/*.json）。只要用户说「冒烟一下这个页面 / 给这个功能写冒烟 / 跑个 smoke flow / live 看看卡在哪 / mock 个接口测错误态 / dry-run 验一下选择器」，就先用本 skill。
 ---
 
 # smoke-flow —— 用流程 JSON 做 UI 冒烟
 
-> 工具：`smoke-runner`（npm 包 `node_modules/smoke-runner/`；唯一第三方依赖 `playwright-core@1.65.1`）。
-> 完整用法与契约：`node_modules/smoke-runner/README.md`。
+> 工具：`fast-smoke`（npm 包 `node_modules/fast-smoke/`；唯一第三方依赖 `playwright-core@1.65.1`）。
+> 完整用法与契约：`node_modules/fast-smoke/README.md`。
 > 公共核零项目知识：适配器与 flow 归各项目所有。安装 npm 包即装好本 skill（`.claude/skills/smoke-flow/SKILL.md`；`npx smoke-init` 也会确保它在位，`--force-skill` / `npx smoke-skill --force` 更新）。
 
 ## 红线（先过一遍）
@@ -64,10 +64,10 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 
 | 项目 | 适配器 | 跑 flow | 前置 |
 | --- | --- | --- | --- |
-| 你的项目（npm） | `scripts/smoke-adapter.cjs`（`npx smoke-init` 铺） | `cd <项目> && npm run smoke -- scripts/flows/<name>.json --report` | `npm i -D smoke-runner`；静态目录已构建；非静态站按 README「适配器契约」改写 `launch` |
-| 远程测试环境（无源码，V2） | 内置（无需适配器文件） | `node node_modules/smoke-runner/bin/run.cjs --url https://<测试环境> <flow.json>` | 本机 Edge + 环境可达（不可达退 2，`envChecks` 里 `remote.reachable`） |
+| 你的项目（npm） | `scripts/smoke-adapter.cjs`（`npx smoke-init` 铺） | `cd <项目> && npm run smoke -- scripts/flows/<name>.json --report` | `npm i -D fast-smoke`；静态目录已构建；非静态站按 README「适配器契约」改写 `launch` |
+| 远程测试环境（无源码，V2） | 内置（无需适配器文件） | `node node_modules/fast-smoke/bin/run.cjs --url https://<测试环境> <flow.json>` | 本机 Edge + 环境可达（不可达退 2，`envChecks` 里 `remote.reachable`） |
 
-通用 CLI：`node node_modules/smoke-runner/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--list-steps] [--keep] [--repeat N] [--dry-run | --live] [--control-port N] [--trace] [--video] [--step-interval N] [--report] [--storage-state <file> | --save-state <file>]`（npm 安装后的 bin：`smoke-run` / `smoke-init` / `smoke-skill`；`--video` 录过程 video.webm，仅浏览器线适配器，前置 playwright ffmpeg：`node node_modules/playwright-core/cli.js install ffmpeg`，按 browsers.json 的 ffmpeg revision 精确判定——旧 revision 目录不算数，缺时 stderr 打原因与安装命令；`--step-interval <ms>` 每步结束后最小停留毫秒（配合 `--video`）；`--report` 跑完产自包含 HTML 报告 `<name>.report.html`，截图点图放大）
+通用 CLI：`node node_modules/fast-smoke/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--list-steps] [--keep] [--repeat N] [--dry-run | --live] [--control-port N] [--trace] [--video] [--step-interval N] [--report] [--storage-state <file> | --save-state <file>]`（npm 安装后的 bin：`smoke-run` / `smoke-init` / `smoke-skill`；`--video` 录过程 video.webm，仅浏览器线适配器，前置 playwright ffmpeg：`node node_modules/playwright-core/cli.js install ffmpeg`，按 browsers.json 的 ffmpeg revision 精确判定——旧 revision 目录不算数，缺时 stderr 打原因与安装命令；`--step-interval <ms>` 每步结束后最小停留毫秒（配合 `--video`）；`--report` 跑完产自包含 HTML 报告 `<name>.report.html`，截图点图放大）
 
 ## 步骤库（开发给测试的独立步骤库，use 组合）
 
@@ -180,7 +180,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 ## live 模式配方（卡死诊断 / 现场试探）
 
 1. **后台跑**：把 runner 作为后台任务起，stderr 落文件（stdout 是事件流 JSONL，可另落文件或丢弃）：
-   `node node_modules/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json --live > out/events.jsonl 2> out/stderr.log`
+   `node node_modules/fast-smoke/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json --live > out/events.jsonl 2> out/stderr.log`
 2. **取控制入口**：读 `stderr.log` 的
    `[smoke-run] live control ready: http://127.0.0.1:<port>/command token=<token> header=x-smoke-token`
    （token 只在 stderr；不要放进 URL query，必须 `x-smoke-token` 自定义头；只绑 127.0.0.1 且 Host 需本机）。
@@ -242,13 +242,13 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
   - 报告 `mode:'dry-run'`、`pending[]`；`pass` 仅代表「没有 suspect 且只读步骤通过」，不代表功能正确。**依赖前序点击后才出现的只读 wait/assert 会如实挂起**（因为没真点），这是预期语义——整条功能验收要跑 batch；dry-run 专门在写 flow 时秒级抓 class 写错 / 等待态问题。`evaluate.save` 在 dry-run 里置占位 `<dry-run>`。
 - **`mock`（错误态 / 空态 / 离线重试）**：`mock` 放在会触发请求的步骤之前；SPA 已在 launch 时加载过初始数据的，要 `goto` 带查询参数触发整页 reload 让首屏请求也被拦截（例：`/app/?mock=1`）。`fulfill` 用 `json` 或 `bodyFile`（相对 cwd，按扩展名推 Content-Type）；`abort` 让 fetch reject；`clear:true`（仍带 `action` 字段）按原 `urlPattern` 卸载该 pattern 的全部 mock 路由。网络捕获仍旁听记录（abort 记 status 0）。
 - **`trace`（人的排查面）**：`--trace` 或 flow `trace:true` → `smoke-out/<name>/trace.zip`（路径在报告 `trace` 与 `done.trace`）；用 `npx playwright show-trace smoke-out/<name>/trace.zip` 看逐步快照 / 网络 / console。
-- **功能级报告（`bin/feature.cjs`）**：功能 = 多个功能点（每点一条 flow）。先逐 flow 跑冒烟（可带 `--report --video`），再写清单 `<项目>/scripts/flows/<feature>.feature.json`（`{kind:'smoke-feature', name, points:[{file,title,desc}], pending, issues, fixes}`）并跑 `node node_modules/smoke-runner/bin/feature.cjs <feature.json>`（项目根 cwd）→ 产五板块 `smoke-out/<name>.feature.html`（整体效果/验收表格/待确定项/遇到的问题/修复情况；「查看详情」指向各点 .report.html）。
-- **数据看板（`bin/dashboard.cjs`）**：`node node_modules/smoke-runner/bin/dashboard.cjs`（项目根 cwd，缺省聚合 cwd 下 `smoke-out/`；`--roots` 换项目根清单、`--out` 换输出目录）→ `dashboard.html` 数据看板（tiles / 运行明细按项目分组 / 耗时 / op 分布 / 最慢步骤 / 未通过与挡板带 envChecks，详情链到各 flow `.report.html`）。跑完冒烟想「看整体盘面」用它，不用再手填 DATA。
+- **功能级报告（`bin/feature.cjs`）**：功能 = 多个功能点（每点一条 flow）。先逐 flow 跑冒烟（可带 `--report --video`），再写清单 `<项目>/scripts/flows/<feature>.feature.json`（`{kind:'smoke-feature', name, points:[{file,title,desc}], pending, issues, fixes}`）并跑 `node node_modules/fast-smoke/bin/feature.cjs <feature.json>`（项目根 cwd）→ 产五板块 `smoke-out/<name>.feature.html`（整体效果/验收表格/待确定项/遇到的问题/修复情况；「查看详情」指向各点 .report.html）。
+- **数据看板（`bin/dashboard.cjs`）**：`node node_modules/fast-smoke/bin/dashboard.cjs`（项目根 cwd，缺省聚合 cwd 下 `smoke-out/`；`--roots` 换项目根清单、`--out` 换输出目录）→ `dashboard.html` 数据看板（tiles / 运行明细按项目分组 / 耗时 / op 分布 / 最慢步骤 / 未通过与挡板带 envChecks，详情链到各 flow `.report.html`）。跑完冒烟想「看整体盘面」用它，不用再手填 DATA。
 - **`--video / --report（交付面）**：`--video` 给场景表挂过程视频（浏览器线适配器支持；缺 ffmpeg 自动降级不录制）；`--report` 自动产 HTML 冒烟报告（标题/介绍/场景表格/步骤明细/待确定点，图可点击放大），随公共核迁移自带，无需各项目单独配；未带 `--report` 结束时 stderr 会提示「未生成 HTML 报告」及补加方式。
 - **`--repeat 3`（验收）**：每遍完整重启环境，只比结论（pass / failedStep / exitCode），报告 `repeat:{count,consistent,runs[],steps[{minMs,maxMs}]}`；结论不一致整体 fail。验收 / 交付前再跑（是 3× 时间，不是每次迭代都跑）。
 - **`--keep`**：保留进程排查（默认跑完即杀并清临时目录）。
 
-## MCP 服务（smoke-runner MCP，`bin/mcp.cjs`）
+## MCP 服务（fast-smoke MCP，`bin/mcp.cjs`）
 
 工具面：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_feature_report`。
 

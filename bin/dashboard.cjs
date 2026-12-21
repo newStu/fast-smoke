@@ -2,7 +2,7 @@
 'use strict'
 /**
  * 冒烟数据看板聚合 CLI：
- *   node node_modules/smoke-runner/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
+ *   node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
  * 不带 --roots：cwd 下有 smoke-out/ 时聚合 cwd 一个项目；否则需用 --roots 给项目根清单。
  * 逐项目读 <root>/smoke-out/*.json（kind: smoke-report v1），聚合出
  * <out>/dashboard.html（版式由 src/lib/dashboardHtml.cjs 渲染，按项目分组）。
@@ -145,7 +145,7 @@ function main(argv) {
   if (parsed.help) {
     process.stdout.write('用法: node bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]\n' +
       '  --roots <dir...>  项目根清单（缺省聚合 cwd——cwd 下需有 smoke-out/）\n' +
-      '  --out <dir>       看板输出目录（缺省 smoke-runner 包目录下 report-out；建议显式指定）\n' +
+      '  --out <dir>       看板输出目录（缺省 fast-smoke 包目录下 report-out；建议显式指定）\n' +
       '逐项目读 smoke-out/*.json 报告聚合出 dashboard.html（按项目分组）。\n')
     return 0
   }

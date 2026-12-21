@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict'
 /**
- * smoke-runner CLI：
- *   node node_modules/smoke-runner/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--keep] [--repeat N]
+ * fast-smoke CLI：
+ *   node node_modules/fast-smoke/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--keep] [--repeat N]
  * 事件流 JSONL 写 stdout；摘要写 stderr。退出码：pass 0 / 功能失败 1 / 环境起不来 2。
  * 远程线（V2）：没写 --adapter 时 --url / flow.baseUrl 任一存在即用内置远程适配器直连测试环境（零项目文件）。
  */
