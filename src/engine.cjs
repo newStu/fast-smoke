@@ -523,7 +523,8 @@ async function executeRun(flow, shared) {
 
   const writer = createEventWriter({ flowName, livePath, stream, append: runIndex > 0, runIndex, totalRuns })
   const runStart = Date.now()
-  const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length
+  const expectedChecks = Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []
+  const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length + expectedChecks.length
   writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
   const stallAfter = flow.stallAfter !== undefined ? flow.stallAfter : C.DEFAULT_STALL_AFTER_MS
@@ -674,6 +675,8 @@ async function executeRun(flow, shared) {
     const allOps = []
     for (const op of flow.setup || []) allOps.push({ op, phase: 'setup' })
     for (const op of flow.steps) allOps.push({ op, phase: 'steps' })
+    // 用例预期结果检查（expectedChecks）：步骤跑完后自动执行，全部通过才算用例通过
+    for (const op of expectedChecks) allOps.push({ op, phase: 'expected' })
     const stopOnFailure = flow.stopOnFailure !== false
     const dryRunState = mode === 'dry-run' ? { hadZeroMatchDispatch: false, pending: [] } : null
 

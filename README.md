@@ -381,7 +381,9 @@ module.exports = defineAdapter({
 
 ## flow 文件（契约 v1）
 
-顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`stepInterval?`（每步结束后最小停留毫秒，默认 0；CLI `--step-interval` 优先）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
+顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`stepInterval?`（每步结束后最小停留毫秒，默认 0；CLI `--step-interval` 优先）、`expected?` / `expectedChecks?`（用例预期结果，见下）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
+
+- **用例预期结果（`expected` / `expectedChecks`）**：顶层可提前写用例预期结果——`expected` 是人可读的预期结果文本；`expectedChecks` 是 `assert` op 数组（每项 `{ op:'assert', ... }`，字段与 `steps` 里的 assert 完全同规则，`target` 等可插值字段可引用前序 `${var}`）。运行顺序 setup → steps → expectedChecks（`phase:'expected'`，计入 `steps[]` 与 `failedStep`）；**全部通过才算 `pass:true`**。声明 `expected` 时必须同时给 `expectedChecks`（只写文本无法判定会被校验拒绝）。报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（预期文本 + 满足/未满足 + 逐条检查）。
 
 op 清单与细节：
 
@@ -427,7 +429,7 @@ smoke-out/<name>/trace.zip         # --trace / flow.trace
 smoke-out/<name>/video.webm       # --video（浏览器线适配器；context 关闭后归位）
 ```
 
-报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`。
+报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；设置了用例预期结果时带 `expected` / `expectedChecks`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`，`phase` 为 `setup` / `steps` / `expected`（预期结果检查）。
 
 事件（`{ kind:'smoke-event', version:1, flow, ts, type, ... }`，repeat 带 `run`）：`started` / `step-start` / `step-waiting`（长等待心跳，`elapsedMs`）/ `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。步骤事件带 `stepIndex/totalSteps/op/phase`（+`target?`），环境事件不带。
 

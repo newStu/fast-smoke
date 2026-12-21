@@ -15,7 +15,7 @@ const FLOW_VERSION = 1
 
 const FLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SHOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'trace', 'setup', 'steps']
+const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'expected', 'expectedChecks', 'trace', 'setup', 'steps']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
 
 /** 每个 op 允许的字段（不含 op 自身）。新增原语先在这里与 validateOp 补定义，再补方案表格。 */
@@ -408,6 +408,23 @@ function validateFlow(flow, options = {}) {
   if (flow.stallAfter !== undefined) checkPositiveNumber(flow.stallAfter, 'stallAfter', errors, 'stallAfter')
   if (flow.settledQuiet !== undefined) checkPositiveNumber(flow.settledQuiet, 'settledQuiet', errors, 'settledQuiet')
   if (flow.stepInterval !== undefined) checkNonNegativeInteger(flow.stepInterval, 'stepInterval', errors, 'stepInterval')
+  if (flow.expected !== undefined) checkNonEmptyString(flow.expected, 'expected', errors, 'expected')
+  if (flow.expectedChecks !== undefined) {
+    if (!Array.isArray(flow.expectedChecks) || flow.expectedChecks.length === 0) {
+      pushError(errors, 'expectedChecks', 'expectedChecks 必须是非空的 assert op 数组')
+    } else {
+      flow.expectedChecks.forEach((check, index) => {
+        if (!isPlainObject(check)) {
+          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 每项必须是 assert op 对象')
+        } else if (check.op !== 'assert') {
+          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 只允许 assert op（op:"assert"）')
+        }
+      })
+    }
+  }
+  if (flow.expected !== undefined && flow.expectedChecks === undefined) {
+    pushError(errors, 'expectedChecks', '声明 expected（用例预期结果）时必须同时给 expectedChecks（可判定的断言检查）')
+  }
   if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
 
   // 自动变量（pageUrl / lastFile，引擎运行时写入）视为已定义；参数已由步骤库展开期代入
@@ -417,6 +434,7 @@ function validateFlow(flow, options = {}) {
   else if (!Array.isArray(flow.steps)) pushError(errors, 'steps', 'steps 必须是 op 数组')
   else if (flow.steps.length === 0) pushError(errors, 'steps', 'steps 不能为空数组')
   else validateOps(flow.steps, 'steps', errors, savedVars)
+  if (Array.isArray(flow.expectedChecks)) validateOps(flow.expectedChecks, 'expectedChecks', errors, savedVars)
 
   return { ok: errors.length === 0, errors }
 }

@@ -194,6 +194,21 @@ test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setVie
   assert.ok(hasError(errorsOf(baseFlow({ stepInterval: '100' })), 'stepInterval'))
   assert.ok(hasError(errorsOf(baseFlow({ trace: 'yes' })), 'trace'))
   assert.deepEqual(errorsOf(baseFlow({ stallAfter: 500, settledQuiet: 100, stepInterval: 0, trace: true })), [])
+  // 用例预期结果（expected / expectedChecks）
+  assert.deepEqual(errorsOf(baseFlow({
+    expected: '列表出现新条目并提示保存成功',
+    expectedChecks: [{ op: 'assert', target: '#row', count: 1 }, { op: 'assert', target: '#toast', text: '保存成功' }],
+  })), [])
+  assert.ok(hasError(errorsOf(baseFlow({ expected: '' })), 'expected'))
+  assert.ok(hasError(errorsOf(baseFlow({ expected: '只写预期没给检查' })), 'expectedChecks', '必须同时给'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [] })), 'expectedChecks', '非空'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'click', target: '#a' }] })), 'expectedChecks[0]', '只允许 assert'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: ['assert'] })), 'expectedChecks[0]'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'assert', target: '#${missing}', exists: true }] })), 'expectedChecks[0].target', '未定义'))
+  assert.deepEqual(errorsOf(baseFlow({
+    steps: [{ op: 'evaluate', js: '() => "saved"', save: 'toast' }],
+    expectedChecks: [{ op: 'assert', target: '#${toast}', exists: true }],
+  })), [])
 })
 
 test('validateSingleOp：live 控制通道临时插 op 复用同一份 op 校验', () => {

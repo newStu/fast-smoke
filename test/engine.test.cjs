@@ -146,6 +146,41 @@ test('stepInterval：每步结束后停留 N ms（flow 顶层），CLI 选项 st
   assert.ok(elapsed2 >= 55, 'stepIntervalMs 选项应优先于 flow 值: ' + elapsed2)
 })
 
+test('expected / expectedChecks：步骤后自动执行预期结果检查，失败计入 failedStep 并判用例不通过', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter } = makeAdapter()
+  const okFlow = makeFlow([{ op: 'click', target: '#save' }], {
+    expected: '保存后出现成功提示',
+    expectedChecks: [
+      { op: 'assert', target: '#toast', text: '已保存' },
+      { op: 'assert', target: '#toast', exists: true },
+    ],
+  })
+  const okRes = await run(okFlow, { adapter, harness: makeHarness(), options: { tmp } })
+  assert.equal(okRes.exitCode, 0)
+  assert.equal(okRes.report.pass, true)
+  assert.equal(okRes.report.expected, '保存后出现成功提示')
+  assert.equal(okRes.report.expectedChecks.length, 2)
+  assert.equal(okRes.report.steps.length, 3)
+  assert.deepEqual(okRes.report.steps.slice(1).map((s) => s.phase), ['expected', 'expected'])
+  assert.ok(okRes.report.steps.slice(1).every((s) => s.ok === true))
+
+  const badFlow = makeFlow([{ op: 'click', target: '#save' }], {
+    expected: '保存后出现成功提示',
+    expectedChecks: [
+      { op: 'assert', target: '#toast', exists: true },
+      { op: 'assert', target: '#assert-mismatch', text: '期望值' },
+    ],
+  })
+  const badRes = await run(badFlow, { adapter, harness: makeHarness(), options: { tmp } })
+  assert.equal(badRes.exitCode, 1)
+  assert.equal(badRes.report.pass, false)
+  assert.equal(badRes.report.failedStep, 2)
+  assert.equal(badRes.report.steps[2].phase, 'expected')
+  assert.equal(badRes.report.steps[2].ok, false)
+  assert.equal(badRes.report.steps[2].reason, 'assert-mismatch')
+})
+
 test('pass flow：事件流 / 报告 / 截图 / 环境事件不带步骤上下文', async (t) => {
   const tmp = makeTempDir(t)
   const { adapter, state } = makeAdapter()

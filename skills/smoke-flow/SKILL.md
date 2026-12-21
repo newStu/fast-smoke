@@ -37,6 +37,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
 5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。
 6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。
+7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果，`expectedChecks` 写 `assert` op 数组（把预期落成可判定的内容级检查，字段同 steps 里的 assert）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**；只写 `expected` 不给 `expectedChecks` 会被校验拒绝。测试给的用例预期结果先落到这两个字段再写步骤；报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（满足 / 未满足 + 逐条检查）。
 
 ## 影响面大的选项（先想清楚再开）
 
@@ -103,7 +104,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 
 ### flow JSON 速查（契约 v1）
 
-顶层：`kind:'smoke-flow'`、`version:1`、`name`、`target?`（必须等于适配器 name）、`locale?`（`zh`/`en`，走适配器 `castLocale`）、`baseUrl?`、`viewport? {width,height}`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
+顶层：`kind:'smoke-flow'`、`version:1`、`name`、`target?`（必须等于适配器 name）、`locale?`（`zh`/`en`，走适配器 `castLocale`）、`baseUrl?`、`viewport? {width,height}`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`stepInterval?`（每步结束后最小停留毫秒，默认 0）、`expected?` / `expectedChecks?`（用例预期结果：文本 + `assert` op 数组，步骤后自动执行，全部通过才算 pass；见验收纪律 7）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
 
 常用 op（目标类都支持 `index` 取第 N 个；`${var}` 来自前面 `evaluate.save`，可插值 `url/path/target/value/label/js/name/message`）：
 

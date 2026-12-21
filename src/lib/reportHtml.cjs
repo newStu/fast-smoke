@@ -33,6 +33,36 @@ function resultBadge(report) {
   return report.pass ? '<span class="badge good">✓ 通过</span>' : '<span class="badge bad">✕ 失败</span>'
 }
 
+/** 用例判定：pass 确定成功 / fail 确定失败 / unknown 无法识别（环境未执行、dry-run 分诊、运行被停止）。 */
+function reportVerdict(report) {
+  if (!report || typeof report !== 'object') return 'unknown'
+  if (report.env === true) return 'unknown'
+  if (report.mode === 'dry-run') return 'unknown'
+  if (report.stopped === true) return 'unknown'
+  if (report.pass === true) return 'pass'
+  if (report.pass === false) return 'fail'
+  return 'unknown'
+}
+
+function verdictBanner(report) {
+  const verdict = reportVerdict(report)
+  const meta = {
+    pass: { mark: '✓', label: '通过', desc: '步骤与用例预期结果检查全部满足，确定成功' },
+    fail: { mark: '✕', label: '失败', desc: '存在失败步骤或预期结果检查未满足' },
+    unknown: { mark: '?', label: '无法识别', desc: '无法判定是否成功' },
+  }[verdict]
+  let desc = meta.desc
+  if (verdict === 'unknown') {
+    if (report && report.env === true) desc = '环境挡板：预检未过、流程未执行，无法判定（不代表用例失败）'
+    else if (report && report.mode === 'dry-run') desc = 'dry-run 仅做选择器分诊，不代表功能判定'
+    else if (report && report.stopped === true) desc = '运行被停止，无最终判定'
+  }
+  return '<div class="verdict verdict-' + verdict + '" data-verdict="' + verdict + '">' +
+    '<span class="verdict-mark">' + meta.mark + '</span>' +
+    '<span class="verdict-label">' + meta.label + '</span>' +
+    '<span class="verdict-desc">' + escapeHtml(desc) + '</span></div>'
+}
+
 const THEME_JS = `
 (function () {
   try {
@@ -94,6 +124,18 @@ h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px;
 .badge { display:inline-block; font-size:12px; font-weight:600; padding:1px 9px; border-radius:999px; }
 .badge.good { color:var(--good); background:var(--good-soft); }
 .badge.bad { color:var(--bad); background:var(--bad-soft); }
+.verdict { display:flex; align-items:center; gap:10px; padding:12px 16px; margin:0 0 22px; border-radius:10px;
+  border:1px solid var(--line); background:var(--surface); font-weight:700; }
+.verdict-mark { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; flex:0 0 auto;
+  border-radius:50%; font-size:16px; font-weight:800; line-height:1; color:#fff; }
+.verdict-label { font-size:16px; }
+.verdict-desc { font-size:12px; font-weight:400; color:var(--muted); margin-left:4px; }
+.verdict-pass { color:var(--good); background:var(--good-soft); border-color:transparent; }
+.verdict-pass .verdict-mark { background:var(--good); }
+.verdict-fail { color:var(--bad); background:var(--bad-soft); border-color:transparent; }
+.verdict-fail .verdict-mark { background:var(--bad); }
+.verdict-unknown { color:#b45309; background:rgba(180,83,9,.13); border-color:transparent; }
+.verdict-unknown .verdict-mark { background:#b45309; }
 section { margin-bottom:34px; }
 .tablebox { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:22px; width:100%; }
 table { border-collapse:collapse; width:100%; min-width:680px; }
@@ -210,22 +252,23 @@ function renderRunReportHtml(report, opts = {}) {
     .filter((rel) => safeImageDataUri(images[rel]))
     .map((rel) => ({ rel, uri: safeImageDataUri(images[rel]) }))
   const steps = Array.isArray(report.steps) ? report.steps : []
+  const expectedSteps = steps.filter((s) => s && s.phase === 'expected')
+  const expectedPass = expectedSteps.length ? expectedSteps.every((s) => s.ok === true) : null
   const failedStep = report.failedStep === undefined || report.failedStep === null ? null : report.failedStep
   const chips = [
     '<span class="chip">场景 <span class="mono">' + escapeHtml(report.flow || '') + '</span></span>',
-    report.env ? '<span class="chip bad">环境挡板</span>' : (report.pass ? '<span class="chip good">✓ 全部通过</span>' : '<span class="chip bad">✕ 存在失败步</span>'),
     '<span class="chip">步骤 <span class="mono">' + steps.length + '</span></span>',
     '<span class="chip">耗时 <span class="mono">' + escapeHtml(fmtMs(report.durationMs)) + '</span></span>',
     '<span class="chip">模式 <span class="mono">' + escapeHtml(report.mode || 'batch') + '</span></span>',
   ]
   if (failedStep !== null) chips.push('<span class="chip bad">失败步 <span class="mono">#' + escapeHtml(failedStep) + '</span></span>')
 
-  // 场景表格（单场景 = 本次 flow 运行）
+  // 场景表格（单场景 = 本次 flow 运行）；判定只在表格前的 verdict 标记里出现，场景详情不复述「通过」
   const detailLines = [
-    resultBadge(report),
     '<span class="mono">' + steps.length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>',
+    (!report.env && report.pass) ? '无失败步' : '',
     failedStep !== null ? '失败于 <span class="mono">#' + escapeHtml(failedStep) + '</span>' : '',
-    report.env ? '环境预检未通过（流程未执行）' : '',
+    report.env ? '环境预检未执行（流程未执行）' : '',
   ].filter(Boolean).join('<br>')
   const shotCell = shots.length
     ? '<div class="shots">' + shots.map((s) => '<img class="thumb" src="' + s.uri + '" alt="' + escapeHtml(s.rel) + '">').join('') + '</div>'
@@ -262,8 +305,28 @@ function renderRunReportHtml(report, opts = {}) {
   const intro = report.env
     ? '本次运行被环境预检拦下（流程一步未执行）：按下表补齐环境后重跑即可，不代表用例失败。'
     : (report.pass
-      ? '本次运行全部步骤通过。步骤明细见下表，最终效果图可点击放大。'
+      ? '本次运行全部步骤已执行完成。步骤明细见下表，最终效果图可点击放大。'
       : '本次运行存在失败步（详见步骤明细表与失败原因列），终态截图保留现场。')
+
+  // 用例预期结果（flow.expected / expectedChecks）：提前写入的预期与判定结果
+  const hasExpected = (typeof report.expected === 'string' && report.expected) || expectedSteps.length > 0
+  const expectedList = expectedSteps.length
+    ? '<ul class="expected-list">' + expectedSteps.map((s, i) =>
+      '<li>' + (s.ok ? '<span class="badge good">✓</span>' : '<span class="badge bad">✕</span>') +
+      ' 检查 ' + (i + 1) + '：' + escapeHtml(s.detail || s.reason || '') +
+      (!s.ok && (s.expected !== undefined || s.actual !== undefined)
+        ? '<div class="detail">expected: ' + escapeHtml(JSON.stringify(s.expected)) + ' · actual: ' + escapeHtml(JSON.stringify(s.actual)) + '</div>'
+        : '') + '</li>').join('') + '</ul>'
+    : ''
+  const expectedBadge = expectedSteps.length
+    ? (expectedPass ? '<span class="chip good">✓ 预期结果已满足</span>' : '<span class="chip bad">✕ 预期结果未满足</span>')
+    : ''
+  const expectedSection = hasExpected
+    ? '<section data-expected-result="1"><h2>用例预期结果 <span class="note">提前写入的预期结果与判定（全部检查通过才算用例通过）</span></h2>' +
+      (report.expected ? '<p class="expected-text">' + escapeHtml(report.expected) + '</p>' : '') +
+      (expectedBadge ? '<div class="chips">' + expectedBadge + '</div>' : '') +
+      expectedList + '</section>'
+    : ''
 
   return [
     '<!DOCTYPE html>',
@@ -280,6 +343,8 @@ function renderRunReportHtml(report, opts = {}) {
     '</p>',
     '<div class="chips">' + chips.join('') + '</div>',
     '<section><h2>介绍</h2><p>' + intro + '</p></section>',
+    verdictBanner(report),
+    expectedSection,
     '<section><h2>冒烟场景表格 <span class="note">点缩略图放大：滚轮缩放 / 拖拽平移 / 双击复位 / Esc 关闭</span></h2>' + sceneTable + '</section>',
     envSection,
     stepsTable ? '<section><h2>步骤明细</h2>' + stepsTable + '</section>' : '',
@@ -293,4 +358,4 @@ function renderRunReportHtml(report, opts = {}) {
   ].filter(Boolean).join('\n')
 }
 
-module.exports = { escapeHtml, safeImageDataUri, fmtMs, resultBadge, renderRunReportHtml, BACK_NAV_JS, THEME_JS }
+module.exports = { escapeHtml, safeImageDataUri, fmtMs, resultBadge, reportVerdict, renderRunReportHtml, BACK_NAV_JS, THEME_JS }

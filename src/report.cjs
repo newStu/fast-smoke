@@ -42,6 +42,12 @@ function buildReport(input = {}) {
     video: input.video === undefined ? null : input.video,
     durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
   }
+  const expected = input.expected !== undefined ? input.expected : flow.expected
+  if (expected !== undefined && expected !== null && expected !== '') report.expected = String(expected)
+  const expectedChecks = Array.isArray(input.expectedChecks)
+    ? input.expectedChecks
+    : (Array.isArray(flow.expectedChecks) ? flow.expectedChecks : null)
+  if (expectedChecks && expectedChecks.length) report.expectedChecks = expectedChecks
   if (input.repeat !== undefined && input.repeat !== null) report.repeat = input.repeat
   // P2b 扩展（按需出现，保持 batch 报告形状不变）：
   // - dry-run 的 pending 清单；- stalled 记录；- stopped（live stop 指令中止）
@@ -133,6 +139,8 @@ function combineRepeatReports(entries, expectedRuns) {
     trace: first.trace,
     video: first.video,
     durationMs,
+    expected: first.expected,
+    expectedChecks: first.expectedChecks,
     repeat,
     pending: first.pending,
     stalled: first.stalled,
