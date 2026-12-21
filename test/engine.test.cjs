@@ -4,9 +4,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { defineAdapter, EXECUTOR_METHODS } = require('../src/executor.cjs')
-const { runFlow } = require('../src/engine.cjs')
-const { FlowValidationError, SmokeError } = require('../src/errors.cjs')
+const { defineAdapter, EXECUTOR_METHODS } = require('../dist/src/executor.cjs')
+const { runFlow } = require('../dist/src/engine.cjs')
+const { FlowValidationError, SmokeError } = require('../dist/src/errors.cjs')
 
 function makeTempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-engine-'))

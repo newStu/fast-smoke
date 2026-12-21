@@ -5,13 +5,13 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { parseArgs } = require('../bin/run.cjs')
-const { resolvePlaywrightFfmpeg } = require('../src/export.cjs')
+const { parseArgs } = require('../dist/bin/run.cjs')
+const { resolvePlaywrightFfmpeg } = require('../dist/src/export.cjs')
 
-const RUNNER_BIN = path.join(__dirname, '..', 'bin', 'run.cjs')
-const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
-const FLOWS_DIR = path.join(__dirname, '..', 'src', 'testbed', 'flows')
-const EXPORT_PATH = path.join(__dirname, '..', 'src', 'export.cjs')
+const RUNNER_BIN = path.join(__dirname, '..', 'dist', 'bin', 'run.cjs')
+const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
+const FLOWS_DIR = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'flows')
+const EXPORT_PATH = path.join(__dirname, '..', 'dist', 'src', 'export.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-cli-'))
@@ -79,7 +79,7 @@ test('parseArgs：帮助 / --adapter / --keep / --dry-run / --live / --trace / -
 /** 远程线 e2e 用本地 http 服务假扮测试环境（托管 testbed fixture，与真远程 URL 同一条代码路径）。 */
 function startRemoteEnv(t) {
   const http = require('node:http')
-  const fixturePath = path.join(__dirname, '..', 'src', 'testbed', 'fixture.html')
+  const fixturePath = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'fixture.html')
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     res.end(fs.readFileSync(fixturePath, 'utf8'))

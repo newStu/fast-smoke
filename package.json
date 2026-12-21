@@ -24,26 +24,35 @@
     "ai-friendly",
     "smoke-flow"
   ],
-  "main": "src/export.cjs",
+  "main": "dist/src/export.cjs",
+  "types": "types/export.d.ts",
   "bin": {
-    "smoke-run": "bin/run.cjs",
-    "smoke-init": "bin/init.cjs",
-    "smoke-skill": "bin/install-skill.cjs"
+    "smoke-run": "dist/bin/run.cjs",
+    "smoke-init": "dist/bin/init.cjs",
+    "smoke-skill": "dist/bin/install-skill.cjs"
   },
   "files": [
-    "bin/",
-    "src/",
+    "dist/",
     "skills/",
+    "types/",
     "LICENSE"
   ],
   "scripts": {
+    "build": "node scripts/build.cjs",
+    "pretest": "npm run build",
     "test": "node --test",
-    "postinstall": "node bin/install-skill.cjs --postinstall"
+    "typecheck": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build && npm test",
+    "postinstall": "node dist/bin/install-skill.cjs --postinstall"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "playwright-core": "1.65.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
   }
 }

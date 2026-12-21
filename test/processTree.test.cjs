@@ -2,7 +2,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
-const { killProcessTree, pidAlive, waitForPidExit } = require('../src/lib/processTree.cjs')
+const { killProcessTree, pidAlive, waitForPidExit } = require('../dist/src/lib/processTree.cjs')
 
 /** H2（2026-12-21）：Electron 收尾必须杀整树——只杀主进程会留下子进程占住 stdio 管道。 */
 test('killProcessTree：连同子进程一起结束（Windows taskkill /T /F）', async (t) => {

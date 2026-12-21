@@ -5,8 +5,8 @@ const fs = require('node:fs')
 const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
-const { runFlow } = require('../src/engine.cjs')
-const testbedAdapter = require('../src/testbed/adapter.cjs')
+const { runFlow } = require('../dist/src/engine.cjs')
+const testbedAdapter = require('../dist/src/testbed/adapter.cjs')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

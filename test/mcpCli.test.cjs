@@ -6,8 +6,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 
-const MCP_BIN = path.join(__dirname, '..', 'bin', 'mcp.cjs')
-const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
+const MCP_BIN = path.join(__dirname, '..', 'dist', 'bin', 'mcp.cjs')
+const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
 
 function writeFile(root, rel, content) {
   const abs = path.join(root, rel)

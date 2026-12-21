@@ -94,7 +94,7 @@ if (!fs.existsSync(flowFile)) {
 
 /* ---------- stdio JSON-RPC 客户端 ---------- */
 
-const mcpJs = path.resolve(__dirname, '..', 'bin', 'mcp.cjs')
+const mcpJs = path.resolve(__dirname, '..', 'dist', 'bin', 'mcp.cjs')
 child.proc = spawn(process.execPath, [mcpJs], { cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'] })
 child.proc.stderr.on('data', (d) => { /* stderr 打 [smoke-mcp] ready 等；留待失败诊断 */ })
 

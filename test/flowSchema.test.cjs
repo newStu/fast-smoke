@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { validateFlow } = require('../src/flowSchema.cjs')
+const { validateFlow } = require('../dist/src/flowSchema.cjs')
 
 function baseFlow(overrides = {}) {
   return {
@@ -220,7 +220,7 @@ test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setVie
 })
 
 test('validateSingleOp：live 控制通道临时插 op 复用同一份 op 校验', () => {
-  const { validateSingleOp } = require('../src/flowSchema.cjs')
+  const { validateSingleOp } = require('../dist/src/flowSchema.cjs')
   assert.deepEqual(validateSingleOp({ op: 'evaluate', js: '() => 1' }), { ok: true, errors: [] })
   const bad = validateSingleOp({ op: 'click', target: '#a', wat: 1 })
   assert.equal(bad.ok, false)

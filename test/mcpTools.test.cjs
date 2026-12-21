@@ -4,14 +4,14 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { McpToolError } = require('../src/mcp/protocol.cjs')
-const { createReportState } = require('../src/mcp/reportServer.cjs')
+const { McpToolError } = require('../dist/src/mcp/protocol.cjs')
+const { createReportState } = require('../dist/src/mcp/reportServer.cjs')
 const {
   resolveWithinCwd,
   resolveFlowFile,
   flowOutFile,
   isSafeFlowName,
-} = require('../src/mcp/paths.cjs')
+} = require('../dist/src/mcp/paths.cjs')
 const {
   defineMcpTools,
   listFlows,
@@ -21,9 +21,9 @@ const {
   startRun,
   aggregateFeature,
   makeRunState,
-} = require('../src/mcp/tools.cjs')
+} = require('../dist/src/mcp/tools.cjs')
 
-const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
+const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-mcp-'))

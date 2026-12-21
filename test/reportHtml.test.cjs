@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { escapeHtml, safeImageDataUri, reportVerdict, renderRunReportHtml } = require('../src/lib/reportHtml.cjs')
+const { escapeHtml, safeImageDataUri, reportVerdict, renderRunReportHtml } = require('../dist/src/lib/reportHtml.cjs')
 
 const PNG_URI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='
 const baseReport = (overrides = {}) => ({

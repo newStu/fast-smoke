@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
-const FEATURE_BIN = path.join(__dirname, '..', 'bin', 'feature.cjs')
+const FEATURE_BIN = path.join(__dirname, '..', 'dist', 'bin', 'feature.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-feature-'))

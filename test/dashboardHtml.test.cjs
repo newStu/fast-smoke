@@ -4,8 +4,8 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { aggregateDashboardData, renderDashboardHtml, renderMarkdown, fmtTime } = require('../src/lib/dashboardHtml.cjs')
-const { main, parseArgs, collectEntries } = require('../bin/dashboard.cjs')
+const { aggregateDashboardData, renderDashboardHtml, renderMarkdown, fmtTime } = require('../dist/src/lib/dashboardHtml.cjs')
+const { main, parseArgs, collectEntries } = require('../dist/bin/dashboard.cjs')
 
 const report = (overrides = {}) => ({
   kind: 'smoke-report',

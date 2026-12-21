@@ -4,11 +4,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { runFlow } = require('../src/engine.cjs')
-const { validateFlow } = require('../src/flowSchema.cjs')
-const testbedAdapter = require('../src/testbed/adapter.cjs')
+const { runFlow } = require('../dist/src/engine.cjs')
+const { validateFlow } = require('../dist/src/flowSchema.cjs')
+const testbedAdapter = require('../dist/src/testbed/adapter.cjs')
 
-const FLOWS_DIR = path.join(__dirname, '..', 'src', 'testbed', 'flows')
+const FLOWS_DIR = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'flows')
 
 function flowNames() {
   return fs.readdirSync(FLOWS_DIR).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)).sort()

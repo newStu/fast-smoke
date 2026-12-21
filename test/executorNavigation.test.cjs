@@ -1,9 +1,9 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { defineAdapter, isAdapterShape, assertExecutorShape, EXECUTOR_METHODS } = require('../src/executor.cjs')
-const { resolveGotoUrl, joinUrl, isAbsoluteUrl } = require('../src/lib/navigation.cjs')
-const { buildKeyCombo } = require('../src/executors/playwright.cjs')
+const { defineAdapter, isAdapterShape, assertExecutorShape, EXECUTOR_METHODS } = require('../dist/src/executor.cjs')
+const { resolveGotoUrl, joinUrl, isAbsoluteUrl } = require('../dist/src/lib/navigation.cjs')
+const { buildKeyCombo } = require('../dist/src/executors/playwright.cjs')
 
 test('defineAdapter：契约校验、默认 preflight、可选 castLocale / baseUrl', async () => {
   assert.throws(() => defineAdapter(null), /适配器对象/)

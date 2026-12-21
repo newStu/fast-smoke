@@ -8,7 +8,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { resolvePlaywrightFfmpeg, browsersRoot, ffmpegExeName } = require('../src/lib/ffmpeg.cjs')
+const { resolvePlaywrightFfmpeg, browsersRoot, ffmpegExeName } = require('../dist/src/lib/ffmpeg.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-ffmpeg-'))

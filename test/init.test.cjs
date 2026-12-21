@@ -5,15 +5,15 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { parseArgs } = require('../bin/init.cjs')
+const { parseArgs } = require('../dist/bin/init.cjs')
 const {
   SKILL_REL,
   skillSource,
   installSkill,
   postinstallTarget,
-} = require('../bin/install-skill.cjs')
+} = require('../dist/bin/install-skill.cjs')
 
-const INIT_BIN = path.join(__dirname, '..', 'bin', 'init.cjs')
+const INIT_BIN = path.join(__dirname, '..', 'dist', 'bin', 'init.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-init-'))

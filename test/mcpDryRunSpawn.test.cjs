@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { describeDryRunSpawnFailure, dryRunFlow } = require('../src/mcp/tools.cjs')
+const { describeDryRunSpawnFailure, dryRunFlow } = require('../dist/src/mcp/tools.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-mcp-dry-'))
@@ -32,7 +32,7 @@ test('describeDryRunSpawnFailure：超时被杀不再误报为「子进程启动
 
 test('smoke_dry_run 端到端：子进程超时 → 报「超过 timeoutMs 被终止」而非启动失败', async (t) => {
   const cwd = tempDir(t)
-  const exportPath = path.join(__dirname, '..', 'src', 'export.cjs')
+  const exportPath = path.join(__dirname, '..', 'dist', 'src', 'export.cjs')
   fs.mkdirSync(path.join(cwd, 'scripts', 'flows'), { recursive: true })
   fs.writeFileSync(path.join(cwd, 'scripts', 'smoke-adapter.cjs'), [
     "'use strict'",

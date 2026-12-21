@@ -13,7 +13,7 @@ const {
   describeValue,
   REPORT_KIND,
   REPORT_VERSION,
-} = require('../src/report.cjs')
+} = require('../dist/src/report.cjs')
 
 const flow = { name: 'demo-flow', target: 'testbed' }
 

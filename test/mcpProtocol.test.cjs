@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { createMcpServer, McpToolError, ERROR_PARSE, ERROR_INVALID_REQUEST, ERROR_METHOD_NOT_FOUND, ERROR_INVALID_PARAMS } = require('../src/mcp/protocol.cjs')
+const { createMcpServer, McpToolError, ERROR_PARSE, ERROR_INVALID_REQUEST, ERROR_METHOD_NOT_FOUND, ERROR_INVALID_PARAMS } = require('../dist/src/mcp/protocol.cjs')
 
 function makeServer(tools, extra = {}) {
   return createMcpServer({ tools, serverInfo: { name: 'fast-smoke', version: '0.1.0' }, ctx: extra.ctx || {} })

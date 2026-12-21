@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { classifyZeroMatches, describeFound, describePending, describeSuspect } = require('../src/lib/dryRun.cjs')
+const { classifyZeroMatches, describeFound, describePending, describeSuspect } = require('../dist/src/lib/dryRun.cjs')
 
 test('classifyZeroMatches：in-flight → loading；刚完成（settledQuiet 内）→ loading', () => {
   assert.equal(classifyZeroMatches({ inFlight: 1, lastCompletedAt: null, settledQuiet: 2000, earlierZeroMatch: false, now: 10000 }), 'loading')

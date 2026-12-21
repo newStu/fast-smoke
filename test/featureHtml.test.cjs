@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { extractProblems, renderFeatureReportHtml } = require('../src/lib/featureHtml.cjs')
+const { extractProblems, renderFeatureReportHtml } = require('../dist/src/lib/featureHtml.cjs')
 
 const PNG_URI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='
 const passReport = (flow, overrides = {}) => ({

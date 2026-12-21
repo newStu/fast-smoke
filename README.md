@@ -82,7 +82,7 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 
 - **Node ≥ 18**（建议 22 LTS）
 - **本机装有 Edge 浏览器**（Windows 默认有；macOS 装 Edge 或 `SMOKE_RUNNER_CHANNEL=chrome` 换 Chrome）
-- `--video` 过程录制需要 Playwright 自己 revision 的 ffmpeg（browsers.json 钉版本，旧 `ffmpeg-1011` 目录不算数；缺失/不可用时自动降级不录制，stderr 打原因与安装命令；检测入口 `resolvePlaywrightFfmpeg()` 见 `src/lib/ffmpeg.cjs`）
+- `--video` 过程录制需要 Playwright 自己 revision 的 ffmpeg（browsers.json 钉版本，旧 `ffmpeg-1011` 目录不算数；缺失/不可用时自动降级不录制，stderr 打原因与安装命令；检测入口 `resolvePlaywrightFfmpeg()` 见 `src/lib/ffmpeg.cts`）
 
 ### 60 秒接入
 
@@ -111,18 +111,18 @@ npm run smoke -- scripts/flows/demo.json        # 没探测到时（演示页）
 ```bash
 npm install -D fast-smoke
 # flow.json 里不写 baseUrl，地址从命令行注入（换环境只换 --url）
-node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/登录.json --report
+node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/登录.json --report
 ```
 
 也可以把地址写死在 flow 的 `baseUrl` 字段里，然后**不带 `--adapter` 也不带 `--url`** 直接跑（自动走远程线）；两者同时存在时 `--url` 胜出（stderr 会提示覆盖发生），所以换环境跑同一个 flow 只换 `--url` 就行。
 
-- 远程线用内置适配器（`src/remoteAdapter.cjs`）：headless Edge 直连测试环境，不起本地服务；`flow.target` 任意（不校验适配器名，V2 `anyTarget`）。
+- 远程线用内置适配器（`src/remoteAdapter.cts`）：headless Edge 直连测试环境，不起本地服务；`flow.target` 任意（不校验适配器名，V2 `anyTarget`）。
 - **登录阻拦**：普通账号密码表单在 flow 里写 `setup` 步骤（goto 登录页 → `input` → `click` → wait 登录后元素）；验证码 / 扫码 / SSO 这类无法自动填的，用登录态复用——人工或用登录 flow 先登录一次存盘，之后每次注入：
   ```bash
   # 跑登录 flow（或人工登录后存盘）→ 产 state.json
-  node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com <登录flow.json> --save-state auth-state.json
+  node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com <登录flow.json> --save-state auth-state.json
   # 后续业务 flow 注入登录态
-  node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/业务.json --storage-state auth-state.json
+  node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/业务.json --storage-state auth-state.json
   ```
   （`--storage-state` 文件不存在 → 启动失败走 env 管道 exit 2；`--save-state` 在 context 关闭前存出 Playwright storageState JSON）
 - 跑前先探可达性：网络不通 / 网关 5xx → 退出码 `2`（`envChecks` 里 `remote.reachable` 带 hint），**不算功能失败**；任何 <500 的响应都算环境在线。
@@ -200,12 +200,12 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 
 ```bash
 # 看步骤库里有哪些可选（缺省自动发现 scripts/steps/*.steps.json；别的路径加 --steps <file>）
-node node_modules/fast-smoke/bin/run.cjs --list-steps
+node node_modules/fast-smoke/dist/bin/run.cjs --list-steps
 # 用步骤库跑 flow；放 scripts/steps/ 时无需 --steps；参数可随时覆盖
-node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com --param file=D:/我的测试文件.md upload-doc.json --report
+node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com --param file=D:/我的测试文件.md upload-doc.json --report
 # 显式指定步骤库（可多次）
-node node_modules/fast-smoke/bin/run.cjs --steps doc.steps.json --list-steps
-node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com --steps doc.steps.json upload-doc.json --report
+node node_modules/fast-smoke/dist/bin/run.cjs --steps doc.steps.json --list-steps
+node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com --steps doc.steps.json upload-doc.json --report
 ```
 
 ### 跑法（接入后的日常）
@@ -233,9 +233,9 @@ npm run smoke -- scripts/flows/<name>.json --live     # 交互模式（卡死排
 
 ```bash
 # 功能级报告：一个功能 = 多条 flow，聚合成五板块 HTML（整体效果/验收表格/待确定项/问题/修复）
-node node_modules/fast-smoke/bin/feature.cjs scripts/flows/<feature>.feature.json
+node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<feature>.feature.json
 # 看板：聚合项目全部 smoke-out 出 dashboard.html（tiles / 耗时 / 未通过与挡板）
-node node_modules/fast-smoke/bin/dashboard.cjs
+node node_modules/fast-smoke/dist/bin/dashboard.cjs
 ```
 
 ### 让 AI 接管（可选）
@@ -243,7 +243,7 @@ node node_modules/fast-smoke/bin/dashboard.cjs
 fast-smoke 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后，AI 能自己列 flow、跑冒烟、读报告、出功能报告：
 
 ```json
-{ "smoke": { "command": "node", "args": ["node_modules/fast-smoke/bin/mcp.cjs", "--cwd", "<你的项目根>"] } }
+{ "smoke": { "command": "node", "args": ["node_modules/fast-smoke/dist/bin/mcp.cjs", "--cwd", "<你的项目根>"] } }
 ```
 
 ### 适配器契约（要接非静态站应用时看）
@@ -271,10 +271,10 @@ fast-smoke 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后，A
 
 ```bash
 # 在项目 cwd 跑 flow（事件流 JSONL 写 stdout，摘要写 stderr；报告/截图/事件流落 <cwd>/smoke-out/）
-node node_modules/fast-smoke/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
+node node_modules/fast-smoke/dist/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
 
 # 远程线（V2）：零项目文件直连测试环境；--url 与 flow.baseUrl 同时存在时 --url 胜出
-node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
+node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 
 # 开关
 #   --keep              跑完保留浏览器 / Electron 进程供排查（不 close、不清临时目录）
@@ -300,7 +300,7 @@ node node_modules/fast-smoke/bin/run.cjs --url https://test-env.example.com scri
 #                       未带 --report 时结束时 stderr 会提示「未生成 HTML 报告」及补加方式（不阻断运行）
 
 # 功能级冒烟报告：先逐 flow 跑冒烟（可带 --report --video），再聚合
-node node_modules/fast-smoke/bin/feature.cjs scripts/flows/<feature>.feature.json
+node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<feature>.feature.json
 # 功能清单 scripts/flows/<feature>.feature.json：
 #   { "kind":"smoke-feature", "version":1, "name":"A功能",
 #     "points":[ { "file":"<flow名>", "title":"功能点1", "desc":"介绍" } ],
@@ -309,7 +309,7 @@ node node_modules/fast-smoke/bin/feature.cjs scripts/flows/<feature>.feature.jso
 #       + 每个功能点补产 <flow>.report.html 单场景详情（验收表格「查看详情」指向它）
 
 # 冒烟数据看板（聚合各项目 smoke-out → dashboard.html，按项目分组）
-node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
+node node_modules/fast-smoke/dist/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
 #   --roots <项目根...>  项目根清单（缺省聚合 cwd（cwd 下需有 smoke-out/））
 #   --out <dir>          输出目录（缺省包目录下 report-out/，建议显式给一个你项目里的路径）
 # 产出 <out>/dashboard.html：tiles / 运行明细（按项目分组，详情链到各 flow .report.html）/ 耗时 / op 分布 / 最慢步骤 / 未通过与挡板（带 envChecks）
@@ -320,7 +320,7 @@ node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <
 
 退出码：`0` pass / `1` 功能失败、dry-run suspect、flow 校验失败或 live stop / `2` 环境起不来（`env:true`，含 preflight 失败、适配器 launch 失败、setup 失败）。
 
-程序化入口：`require('fast-smoke/src/export.cjs')`。
+程序化入口：`require('fast-smoke/dist/src/export.cjs')`。
 
 ## MCP 接入
 
@@ -328,17 +328,17 @@ node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <
 
 ```bash
 # 挂到 Claude Code：--cwd 把项目根钉死（缺省 process.cwd()，即客户端启动目录）
-claude mcp add smoke -- node node_modules/fast-smoke/bin/mcp.cjs --cwd <你的项目根>
+claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <你的项目根>
 
 # 或直接在项目目录里注册（server 继承该目录作项目根）
-claude mcp add smoke -- node node_modules/fast-smoke/bin/mcp.cjs
+claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs
 
 # 手工探查（stdio 一行一条 JSON-RPC）
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | node node_modules/fast-smoke/bin/mcp.cjs --cwd "$PWD"
+  | node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd "$PWD"
 ```
 
 `bin/mcp.cjs [--cwd <项目根>]`（`--help` 打用法；`--cwd` 不是目录退出 1）。`--cwd` 钉死项目根后，所有工具解析 `scripts/flows/`、`smoke-out/`、`pageBaseUrl` 都以它为准（与请求方 cwd 无关）。
@@ -351,53 +351,65 @@ printf '%s\n' \
 | `smoke_dry_run` | `flow`（必填）/ `adapter?`（缺省 `scripts/smoke-adapter.cjs`）/ `timeoutMs?` / `steps?` / `requireSteps?` | `{ exitCode, report, address, pageBaseUrl }`：复用 `bin/run.cjs --dry-run` 子进程，秒级，报告带 `pending[]`；`steps` 显式指定步骤库文件（cwd 内 `*.steps.json` 数组，避免加载无关库）；`requireSteps` 透传测试场景护栏 |
 | `smoke_read_report` | `flow` 或 `path`（二选一） | `{ path, bytes, report, address, reportHtml, reportHtmlHint, pageBaseUrl }`：读 `smoke-out/<flow>.json` 或 cwd 内相对 path（≤5MB）；该 flow 是本 server 起的后台 run 且事件流已有 `done` 时先等子进程落完报告再读；`reportHtml` 为同场景 `.report.html` 存在时的地址对象（仅当以 `report:true` / `--report` 跑过才有；为 null 时看 `reportHtmlHint`） |
 | `smoke_read_events` | `flow` 或 `path` + `offset?`（字节游标）/ `limit?` | `{ path, fileSizeBytes, events[], nextOffset, truncated, hasDone, run? }`：增量批读 JSONL；半行留到下次；`hasDone` 见 `done` 即终态；`run` 为对应后台 run 状态（runId / pid / alive / exitCode / logPath；未落 done 就非零退出时附 `logTail`） |
-| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `steps?` / `report?` / `video?` / `stepInterval?` / `requireSteps?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；`stepInterval` = `--step-interval <ms>`（每步最小停留，配合 video 用）；`requireSteps: true` 透传 `--require-steps` 测试场景护栏；`steps` 显式指定步骤库文件（`*.steps.json` 数组），缺省自动发现 `scripts/steps/*.steps.json`；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
-| `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, htmlAddress, pageBaseUrl, stderr }`：同步 spawn `bin/feature.cjs` 聚合五板块功能报告；`htmlAddress` 同地址对象；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
+| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `steps?` / `report?` / `video?` / `stepInterval?` / `requireSteps?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cts`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；`stepInterval` = `--step-interval <ms>`（每步最小停留，配合 video 用）；`requireSteps: true` 透传 `--require-steps` 测试场景护栏；`steps` 显式指定步骤库文件（`*.steps.json` 数组），缺省自动发现 `scripts/steps/*.steps.json`；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
+| `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, htmlAddress, pageBaseUrl, stderr }`：同步 spawn `bin/feature.cts` 聚合五板块功能报告；`htmlAddress` 同地址对象；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
 
 - **产物地址对象**：`{ path, absPath, fileUrl, url }`——`path` 为 cwd 内相对 POSIX 路径；`absPath` 本机绝对路径；`fileUrl` 是 `file:///…`（恒可用）；`url` 是报告页服务的 `http://127.0.0.1:<port>/…`（仅产物在 `smoke-out/` 下且服务可用时非空；`pageBaseUrl` 为首页（看板式报告列表）`http://127.0.0.1:<port>/`）。中文文件名自动 percent-encoding。
-- **本机报告页服务**（`src/mcp/reportServer.cjs`）：MCP server 进程内**首次需要地址时懒启动**，随机空闲端口，静态挂载 `<cwd>/smoke-out/`；**`/` 是报告列表首页（看板版式）**——扫 `smoke-out/*.json`（`kind:'smoke-report'`）按当前项目成组，列 flow / 模式 / 结果徽章 / 步骤数 / 耗时 / 运行时间，行内「报告↗」直链同目录 `<flow>.report.html`（有才给），下方按同款看板呈现耗时 / op 分布 / 最慢步骤 / 未通过与挡板记录，末尾「功能级报告」节列 `*.feature.html`。子目录保留目录索引（看截图与视频），任意产物文件也可直接按路径打开。只读边界：只绑 `127.0.0.1`、**Host 头校验**（只接受 `127.0.0.1` / `localhost` / `[::1]`，防 DNS rebinding）、只接受 `GET` / `HEAD`、路径 decode 后拒绝 `..` / 反斜杠 / NUL 且 resolve 必须落在 `smoke-out/` 内、`Cache-Control: no-cache` + `nosniff`；支持单段 `Range`（视频可拖进度条），坏 Range 回 416。启动失败静默降级（`url` / `pageBaseUrl` 为 `null`，`fileUrl` 仍可用）；MCP server 退出（stdin EOF / SIGINT / SIGTERM）时随 `shutdown()` 关闭。
+- **本机报告页服务**（`src/mcp/reportServer.cts`）：MCP server 进程内**首次需要地址时懒启动**，随机空闲端口，静态挂载 `<cwd>/smoke-out/`；**`/` 是报告列表首页（看板版式）**——扫 `smoke-out/*.json`（`kind:'smoke-report'`）按当前项目成组，列 flow / 模式 / 结果徽章 / 步骤数 / 耗时 / 运行时间，行内「报告↗」直链同目录 `<flow>.report.html`（有才给），下方按同款看板呈现耗时 / op 分布 / 最慢步骤 / 未通过与挡板记录，末尾「功能级报告」节列 `*.feature.html`。子目录保留目录索引（看截图与视频），任意产物文件也可直接按路径打开。只读边界：只绑 `127.0.0.1`、**Host 头校验**（只接受 `127.0.0.1` / `localhost` / `[::1]`，防 DNS rebinding）、只接受 `GET` / `HEAD`、路径 decode 后拒绝 `..` / 反斜杠 / NUL 且 resolve 必须落在 `smoke-out/` 内、`Cache-Control: no-cache` + `nosniff`；支持单段 `Range`（视频可拖进度条），坏 Range 回 416。启动失败静默降级（`url` / `pageBaseUrl` 为 `null`，`fileUrl` 仍可用）；MCP server 退出（stdin EOF / SIGINT / SIGTERM）时随 `shutdown()` 关闭。
 - 后台 run 约定：同一 flow 已有存活 run 时 `smoke_run_flow` 拒绝并发（共用同一组 `smoke-out/` 产物）；**起跑前清掉同名旧产物**（`<flow>.live.jsonl` / `<flow>.json` / `<flow>.report.html`）——新 run 的引擎启动后才截断事件流，不清的话轮询窗口期会误读上一次的 `done` / 旧报告；后台 run 刚起步、事件流还没创建时 `smoke_read_events` 回空批次 + `run` 状态而不是报错；`done` 事件先于报告落盘，`smoke_read_report` 对「已见 done 且 run 仍存活」会等子进程退出（≤5s）；报告 JSON 与 CLI 产物同一份文件、逐字段一致。
 - 安全边界：所有路径参数解析后必须落在 cwd 内（拒绝 `..` 与绝对路径）；flow / feature 只认 `scripts/flows/` 白名单清单并过安全文件名；`flow` 与 `path` 互斥。
 - live 模式 v1 不暴露（继续走 CLI + curl 直连控制通道）；工具返回值在 `content[0].text` 是一份 JSON 文本；业务失败回 `isError: true`（协议面错误另按 JSON-RPC error）。
-- 协议层 / 工具层分离：`src/mcp/protocol.cjs` 零 I/O 可 `node --test` 直测，`src/mcp/tools.cjs` 只做参数校验与文件 / 子进程，`src/mcp/reportServer.cjs` 只做静态报告页服务，`bin/mcp.cjs` 仅 stdio 接线。
+- 协议层 / 工具层分离：`src/mcp/protocol.cts` 零 I/O 可 `node --test` 直测，`src/mcp/tools.cts` 只做参数校验与文件 / 子进程，`src/mcp/reportServer.cts` 只做静态报告页服务，`bin/mcp.cts` 仅 stdio 接线。
 
 ## 落点与文件地图
 
+> **发布形态（Q1=B，2026-12-21 起）**：npm 包发**编译产物 `dist/`**（源码 `bin/` + `src/` 经 `scripts/build.cjs` 逐字节拷贝 + TS 编译；`.cjs` 未迁移模块零改动）。改源码后 `npm run build`（`npm test` 的 pretest 会自动跑）；安装后的命令路径是 `node_modules/fast-smoke/dist/bin/…`、程序化入口 `require('fast-smoke/dist/src/export.cjs')`。下表路径均指源码仓。
+
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps`（缺省自动发现 `scripts/steps/*.steps.json`）/ `--require-steps`（测试场景护栏）/ `--param k=v` / `--list-steps` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--step-interval N` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
-| `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本 / `.claude/skills/smoke-flow/SKILL.md`（幂等，已存在跳过；`--force-skill` 覆盖 skill） |
-| `bin/install-skill.cjs` | `smoke-skill` skill 安装器（`--root <dir>` / `--force`）；npm `postinstall` 自动调用（`SMOKE_RUNNER_NO_SKILL=1` 可关闭），把包内 `skills/smoke-flow/SKILL.md` 装到项目 `.claude/skills/smoke-flow/SKILL.md` |
-| `bin/feature.cjs` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
-| `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
-| `src/mcp/protocol.cjs` | MCP 协议层（手写 JSON-RPC 2.0，零新依赖）：initialize / notifications/initialized / ping / tools/list / tools/call；`McpToolError` 映射为 `isError` 结果 |
-| `src/mcp/paths.cjs` | 安全纯函数：`resolveWithinCwd`（拒 `..` / 绝对路径 / 越出 cwd）、`resolveFlowFile`（只认 `scripts/flows/` 白名单）、`flowOutFile`、`isSafeFlowName` |
-| `src/mcp/tools.cjs` | MCP 工具层：只读面（`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`）+ 执行面（`smoke_run_flow` 后台 run 句柄 + 轮询 / `smoke_feature_report`）+ 产物地址对象（`fileUrl` / `url`） |
-| `src/mcp/reportServer.cjs` | 本机报告页服务（懒启动，只绑 127.0.0.1，挂载 `smoke-out/`）：`/` 看板式报告列表（复用 `dashboardHtml`）+ 子目录索引 + 静态文件 + Range + Host 校验 / 路径防穿越 / no-cache；纯函数 + HTTP 服务均 node --test 直测 |
-| `bin/dashboard.cjs` | 冒烟数据看板聚合 CLI：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到汇聚路径）+ 报告产物汇聚到 `report-out/reports/<项目>/<flow>/` |
-| `src/export.cjs` | 程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
-| `src/flowSchema.cjs` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
-| `src/engine.cjs` | 流程解释器：逐 op 分发 → executor；事件流 + step-waiting 心跳 + page-error 重试 1 次 + 诊断包 + 预检 + dry-run 分流 + stall 监视 + trace 生命周期 + live 边界/暂停/失败暂停/停止 + repeat 汇总 |
-| `src/live.cjs` | live 控制服务：127.0.0.1 + Host 校验 + `x-smoke-token` 头；`state/op/pause/resume/stop`；op 队列边界执行（paused/stalled 即消化）；控制事件镜像事件流 |
-| `src/executor.cjs` | 执行器抽象面方法清单 + `defineAdapter` 适配器契约 |
-| `src/executors/playwright.cjs` | 执行内核实现：op → Playwright API；`smoke-text` / `smoke-text-contains` 选择器引擎；网络 / console 捕获；`mock` / `inspectTarget` / `progressProbe` / `getNetworkState` / tracing；diagnostics |
-| `src/report.cjs` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、可选 `pending` / `stalled` / `stopped`、落盘 |
-| `src/constants.cjs` | 阈值单源：wait 10s / heartbeat 5s / retry 500ms / stallAfter 20s / settledQuiet 2s / 控制端口 39800+100 / 诊断条数等 |
-| `src/lib/dryRun.cjs` | dry-run 0 matches 三分判据纯函数（loading / cascade / suspect）与文案 |
-| `src/lib/reportHtml.cjs` | 运行报告 HTML 渲染纯函数（`--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox）；全宽响应式、截图 `.shots` 并排（缩略图 140px）、顶部「返回列表」、双主题跟随系统；`node --test` 直测 |
-| `src/lib/reportFile.cjs` | 单场景报告落盘胶水：report + 产物 → base64 → `<name>.report.html`；engine 与 feature.cjs 共用 |
-| `src/lib/featureHtml.cjs` | 功能级报告渲染纯函数：清单 + 各点报告 → 五板块 HTML；`extractProblems` 自动提取问题 |
-| `src/lib/dashboardHtml.cjs` | 冒烟看板聚合 + 渲染纯函数：报告条目 → 分组数据（含 `byProject` 项目维度切片）→ 全宽响应式双主题看板 HTML + 项目筛选视图（服务端预渲染、前端切显隐）+ 点选运行行在该行下方替换步骤明细（内嵌 `#stepData`）+ AI 总结 Markdown 安全渲染（`renderMarkdown` 单源注入客户端） |
-| `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
-| `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
-| `src/lib/vars.cjs` | `${var}` 插值（含 upload.files 数组字段）、evaluate js 编译分类与表达式包装、自动变量表 `AUTO_VARS`（pageUrl / lastFile）、步骤参数替换 `substituteStepParams` |
-| `src/lib/stepLibrary.cjs` | 步骤库（`*.steps.json`）：`validateStepLibrary` / `mergeStepLibraries` / `expandFlowSteps`（use 展开 + 参数解析 + requires 检查）/ `describeStepLibrary`（--list-steps） |
-| `src/lib/navigation.cjs` | goto URL 解析（`flow.baseUrl` > launch `baseUrl` > adapter `baseUrl`） |
-| `src/remoteAdapter.cjs` | 内置远程环境适配器（V2）：`createRemoteAdapter({ baseUrl })`，headless Edge 直连测试环境；`probeReachable` 可达性 preflight（网络错误 / 5xx → env 失败） |
+| `bin/run.cts` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps`（缺省自动发现 `scripts/steps/*.steps.json`）/ `--require-steps`（测试场景护栏）/ `--param k=v` / `--list-steps` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--step-interval N` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/init.cts` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本 / `.claude/skills/smoke-flow/SKILL.md`（幂等，已存在跳过；`--force-skill` 覆盖 skill） |
+| `bin/install-skill.cts` | `smoke-skill` skill 安装器（`--root <dir>` / `--force`）；npm `postinstall` 自动调用（`SMOKE_RUNNER_NO_SKILL=1` 可关闭），把包内 `skills/smoke-flow/SKILL.md` 装到项目 `.claude/skills/smoke-flow/SKILL.md` |
+| `bin/feature.cts` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
+| `bin/mcp.cts` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
+| `src/mcp/protocol.cts` | MCP 协议层（手写 JSON-RPC 2.0，零新依赖）：initialize / notifications/initialized / ping / tools/list / tools/call；`McpToolError` 映射为 `isError` 结果 |
+| `src/mcp/paths.cts` | 安全纯函数：`resolveWithinCwd`（拒 `..` / 绝对路径 / 越出 cwd）、`resolveFlowFile`（只认 `scripts/flows/` 白名单）、`flowOutFile`、`isSafeFlowName` |
+| `src/mcp/tools.cts` | MCP 工具层：只读面（`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events`）+ 执行面（`smoke_run_flow` 后台 run 句柄 + 轮询 / `smoke_feature_report`）+ 产物地址对象（`fileUrl` / `url`） |
+| `src/mcp/reportServer.cts` | 本机报告页服务（懒启动，只绑 127.0.0.1，挂载 `smoke-out/`）：`/` 看板式报告列表（复用 `dashboardHtml`）+ 子目录索引 + 静态文件 + Range + Host 校验 / 路径防穿越 / no-cache；纯函数 + HTTP 服务均 node --test 直测 |
+| `bin/dashboard.cts` | 冒烟数据看板聚合 CLI：扫各项目 `smoke-out/*.json` → `report-out/dashboard.html`（按项目分组；详情链到汇聚路径）+ 报告产物汇聚到 `report-out/reports/<项目>/<flow>/` |
+| `src/export.cts` | 程序化出口（defineAdapter / runFlow / validateFlow / 报告纯函数 / 错误类型） |
+| `src/flowSchema.cts` | flow / op 定义与校验（纯函数）：未知 op/字段、类型枚举、`${var}` 引用、evaluate js 只编译不执行、`validateSingleOp`（live 插 op 复用） |
+| `src/engine.cts` | barrel（原 1,037 行协议层核心 2026-12-21 拆分完成，对外导出清单不变）；职责见下 `src/engine/*` 各行 |
+| `src/engine/util.cts` | `delay` / `toRelPosix` 小工具 |
+| `src/engine/eventWriter.cts` | 事件写入器：同步 append 落 `smoke-out/<name>.live.jsonl` + stdout 镜像（`EVENT_KIND` / `EVENT_VERSION` / `createEventWriter`） |
+| `src/engine/dispatch.cts` | 逐 op 分发 → executor 抽象面（`DISPATCH_OPS` / `dispatchOp` / `applyAutoVars` 自动变量） |
+| `src/engine/diagnostics.cts` | 错误归一（`normalizeStepError`）+ 失败 / stalled 共用诊断包（`captureSnapshot`：URL / readyState / 请求尾部 / 可见元素 / console / 截图） |
+| `src/engine/stallMonitor.cts` | 卡死检测：stallAfter 无进展发 stalled 事件 + snapshot，live 就地暂停、batch 只记录（`createStallMonitor`） |
+| `src/engine/dryRunDispatch.cts` | dry-run 分流：派发类 op 只找目标 + 可见性，0 matches 三分判据（`TARGET_DISPATCH_OPS` / `dryRunDispatch`） |
+| `src/engine/executeStep.cts` | 单步执行：step-start/waiting/ok/fail 事件、心跳、page-error 重试 1 次、失败附诊断包（`executeStep`） |
+| `src/engine/envReport.cts` | 环境失败报告（env:true / exit 2）：`normalizeEnvChecks` / `createEnvFailureReport` |
+| `src/engine/runFlow.cts` | run 编排：预检 → live 控制服务 → launch → executor → locale → trace → 主循环 → 收尾（`executeRun`）+ 校验 / repeat N / 报告落盘（`runFlow`）+ 网络落定等待（`waitForNetworkSettle`） |
+| `src/live.cts` | live 控制服务：127.0.0.1 + Host 校验 + `x-smoke-token` 头；`state/op/pause/resume/stop`；op 队列边界执行（paused/stalled 即消化）；控制事件镜像事件流 |
+| `src/executor.cts` | 执行器抽象面方法清单 + `defineAdapter` 适配器契约 |
+| `src/executors/playwright.cts` | 执行内核实现：op → Playwright API；`smoke-text` / `smoke-text-contains` 选择器引擎；网络 / console 捕获；`mock` / `inspectTarget` / `progressProbe` / `getNetworkState` / tracing；diagnostics |
+| `src/report.cts` | 报告 `smoke-report` v1 组装、退出码映射、repeat 汇总、可选 `pending` / `stalled` / `stopped`、落盘 |
+| `src/constants.cts` | 阈值单源：wait 10s / heartbeat 5s / retry 500ms / stallAfter 20s / settledQuiet 2s / 控制端口 39800+100 / 诊断条数等 |
+| `src/lib/dryRun.cts` | dry-run 0 matches 三分判据纯函数（loading / cascade / suspect）与文案 |
+| `src/lib/reportHtml.cts` | 运行报告 HTML 渲染纯函数（`--report`）：report JSON → 自包含 HTML（图内嵌 + lightbox）；全宽响应式、截图 `.shots` 并排（缩略图 140px）、顶部「返回列表」、双主题跟随系统；`node --test` 直测 |
+| `src/lib/reportFile.cts` | 单场景报告落盘胶水：report + 产物 → base64 → `<name>.report.html`；engine 与 feature.cjs 共用 |
+| `src/lib/featureHtml.cts` | 功能级报告渲染纯函数：清单 + 各点报告 → 五板块 HTML；`extractProblems` 自动提取问题 |
+| `src/lib/dashboardHtml.cts` | 冒烟看板聚合 + 渲染纯函数：报告条目 → 分组数据（含 `byProject` 项目维度切片）→ 全宽响应式双主题看板 HTML + 项目筛选视图（服务端预渲染、前端切显隐）+ 点选运行行在该行下方替换步骤明细（内嵌 `#stepData`）+ AI 总结 Markdown 安全渲染（`renderMarkdown` 单源注入客户端） |
+| `src/lib/textSelector.cts` / `targetSelector.cts` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
+| `src/lib/network.cts` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
+| `src/lib/vars.cts` | `${var}` 插值（含 upload.files 数组字段）、evaluate js 编译分类与表达式包装、自动变量表 `AUTO_VARS`（pageUrl / lastFile）、步骤参数替换 `substituteStepParams` |
+| `src/lib/stepLibrary.cts` | 步骤库（`*.steps.json`）：`validateStepLibrary` / `mergeStepLibraries` / `expandFlowSteps`（use 展开 + 参数解析 + requires 检查）/ `describeStepLibrary`（--list-steps） |
+| `src/lib/navigation.cts` | goto URL 解析（`flow.baseUrl` > launch `baseUrl` > adapter `baseUrl`） |
+| `src/remoteAdapter.cts` | 内置远程环境适配器（V2）：`createRemoteAdapter({ baseUrl })`，headless Edge 直连测试环境；`probeReachable` 可达性 preflight（网络错误 / 5xx → env 失败） |
 | `src/testbed/` | 自测用适配器 + 埋坑 fixture 页（`?quiet=1` 静止模式）+ `flows/*.json` 回归面（18 份） |
 | `test/*.test.cjs` | node --test：schema / 选择器 / 网络 / 报告 / dryRun / 假 executor 协议层 / 真 Edge testbed / live / CLI（源码仓库内，不随 npm 包分发） |
 | `scripts/mcp-smoke.cjs` | MCP 全链出账脚本：对任一接入项目起 stdio server 做端到端验收（源码仓库内，不随 npm 包分发） |
-| `.github/workflows/ci.yml` | GitHub Actions CI：windows-latest + Node 22 跑 `npm test`（真 Edge testbed；Linux/macOS 矩阵待跨平台验证后加） |
+| `scripts/build.cjs` | 构建：bin/ + src/ 非 TS 文件逐字节拷到 dist/，.ts/.cts 交 tsc（tsconfig.build.json）编译；npm 包发 dist/（Q1=B） |
+| `.github/workflows/ci.yml` | GitHub Actions CI：windows-latest + Node 22 跑 build → typecheck → `npm test`（真 Edge testbed；Linux/macOS 矩阵待跨平台验证后加） |
 
 第三方依赖仅 `playwright-core` 一个，`package.json` 钉精确版本；升级先跑 `npm test` 全套。
 
@@ -405,7 +417,7 @@ printf '%s\n' \
 
 ```js
 // scripts/smoke-adapter.cjs
-const { defineAdapter } = require('fast-smoke/src/executor.cjs')
+const { defineAdapter } = require('fast-smoke/dist/src/executor.cjs')
 module.exports = defineAdapter({
   name: 'my-project',                       // flow.target 若写必须等于它（anyTarget:true 时免校验）
   anyTarget: true,                          // 可选：适配器与具体项目无关（远程线用），flow.target 任意
@@ -489,4 +501,4 @@ HTML 报告（`--report`）在冒烟场景表格前给出判定标记：**通过
 
 ## testbed（自测面）
 
-`src/testbed/adapter.cjs` 起临时 http + `fixture.html`（`?quiet=1` 静止模式），`chromium.launch({ channel: 'msedge', headless: true })`（`SMOKE_RUNNER_CHANNEL` 可覆盖）。回归 flow 18 份（`src/testbed/flows/*.json`：pass / select-option / console-error / fail-* / setup-fail / mock-* / locale / trace / stalled-batch / dry-run-*）；live 控制通道在 `test/live.test.cjs` 用内联 flow 覆盖。testbed 只验共享引擎 + 执行器映射；适配器层（Electron 握手 / 真应用启动 / preflight）由真实项目 flow 验证。
+`src/testbed/adapter.cts` 起临时 http + `fixture.html`（`?quiet=1` 静止模式），`chromium.launch({ channel: 'msedge', headless: true })`（`SMOKE_RUNNER_CHANNEL` 可覆盖）。回归 flow 18 份（`src/testbed/flows/*.json`：pass / select-option / console-error / fail-* / setup-fail / mock-* / locale / trace / stalled-batch / dry-run-*）；live 控制通道在 `test/live.test.cjs` 用内联 flow 覆盖。testbed 只验共享引擎 + 执行器映射；适配器层（Electron 握手 / 真应用启动 / preflight）由真实项目 flow 验证。

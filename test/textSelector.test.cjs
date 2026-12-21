@@ -1,8 +1,8 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { normalizeText, matchesText, pickMinimalMatches } = require('../src/lib/textSelector.cjs')
-const { parseTargetSelector, translateTarget, validateTarget, TEXT_ENGINE, TEXT_CONTAINS_ENGINE } = require('../src/lib/targetSelector.cjs')
+const { normalizeText, matchesText, pickMinimalMatches } = require('../dist/src/lib/textSelector.cjs')
+const { parseTargetSelector, translateTarget, validateTarget, TEXT_ENGINE, TEXT_CONTAINS_ENGINE } = require('../dist/src/lib/targetSelector.cjs')
 
 test('normalizeText：trim + 连续空白折叠（空格 / 换行 / tab / NBSP）', () => {
   assert.equal(normalizeText('  你好   世界  '), '你好 世界')

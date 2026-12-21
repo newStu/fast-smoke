@@ -13,7 +13,7 @@ const {
   renderDirectoryIndex,
   startReportServer,
   createReportState,
-} = require('../src/mcp/reportServer.cjs')
+} = require('../dist/src/mcp/reportServer.cjs')
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-report-server-'))

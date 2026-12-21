@@ -10,10 +10,10 @@ const {
   mergeStepLibraries,
   expandFlowSteps,
   describeStepLibrary,
-} = require('../src/lib/stepLibrary.cjs')
+} = require('../dist/src/lib/stepLibrary.cjs')
 
-const RUNNER_BIN = path.join(__dirname, '..', 'bin', 'run.cjs')
-const TESTBED_ADAPTER = path.join(__dirname, '..', 'src', 'testbed', 'adapter.cjs')
+const RUNNER_BIN = path.join(__dirname, '..', 'dist', 'bin', 'run.cjs')
+const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
 
 function makeLibrary() {
   return {

@@ -2,7 +2,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
-const { createRemoteAdapter, probeReachable } = require('../src/remoteAdapter.cjs')
+const { createRemoteAdapter, probeReachable } = require('../dist/src/remoteAdapter.cjs')
 
 function startServer(t, handler) {
   const server = http.createServer(handler)

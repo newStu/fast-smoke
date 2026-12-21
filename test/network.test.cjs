@@ -10,7 +10,7 @@ const {
   compileUrlPattern,
   countMatchedRequests,
   recentRequests,
-} = require('../src/lib/network.cjs')
+} = require('../dist/src/lib/network.cjs')
 
 test('redactUrl：只打码 query 值，保留 path / 参数名 / hash', () => {
   assert.equal(redactUrl('http://127.0.0.1:2815/agent/console/api/runs?judgeScoreBelow=5&token=secret#frag'),
