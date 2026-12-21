@@ -73,7 +73,9 @@ async function startLive(t, flow) {
   return { tmp, control: info, runPromise, send }
 }
 
-async function waitState(send, predicate, timeout = 6000) {
+// 2026-12-22：默认 6s 在 GitHub Windows runner 上偶发不够——Edge 冷启动有时 >6s，
+// 首个 waitState 还没等到流程开跑就超时（CI #2 live-state-op 实测）。放宽到 20s。
+async function waitState(send, predicate, timeout = 20000) {
   const deadline = Date.now() + timeout
   let last = null
   while (Date.now() < deadline) {
