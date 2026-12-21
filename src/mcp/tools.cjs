@@ -197,7 +197,21 @@ function runStatusOf(run, hasDone) {
 
 // ---------- P1 只读面工具 ----------
 
-/** 列 scripts/flows/*.json：flow（带最近报告摘要）与 feature 清单分开标注；坏文件不炸清单。 */
+/** 可选 steps 参数：cwd 内相对路径的 *.steps.json 数组（显式指定步骤库，避免加载无关库 / 解决重名隔离）。 */
+function readStepsArg(value, cwd, name = 'steps') {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim())) {
+    throw new McpToolError(name + ' 需要 cwd 内相对路径字符串数组（*.steps.json）')
+  }
+  const files = []
+  for (const item of value) {
+    const target = resolveWithinCwd(cwd, item)
+    if (!target.ok) throw new McpToolError(target.error)
+    if (!target.rel.endsWith('.steps.json')) throw new McpToolError(name + ' 只接受 *.steps.json: ' + target.rel)
+    files.push(target.rel)
+  }
+  return files
+}
 /** 读项目 scripts/steps/*.steps.json 摘要（供 AI 发现可用步骤库与步骤名；坏文件标 error 不炸清单）。 */
 function readStepLibraries(cwd) {
   const dirAbs = path.join(cwd, STEPS_DIR)
@@ -317,8 +331,10 @@ async function dryRunFlow(args, ctx, reportState) {
     throw new McpToolError('timeoutMs 需要 ≥1000 的整数毫秒')
   }
   const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
+  const stepFiles = readStepsArg(args.steps, cwd)
   const cliArgs = ['--adapter', adapter.rel, flow.rel, '--dry-run']
   if (requireSteps) cliArgs.push('--require-steps')
+  for (const file of stepFiles) cliArgs.push('--steps', file)
   const result = spawnSync(process.execPath, [RUN_BIN, ...cliArgs], {
     cwd,
     encoding: 'utf8',
@@ -545,6 +561,7 @@ async function startRun(args, ctx, runState, reportState) {
   const trace = readBoolArg(args.trace, 'trace')
   const video = readBoolArg(args.video, 'video')
   const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
+  const stepFiles = readStepsArg(args.steps, cwd)
   let stepInterval = null
   if (args.stepInterval !== undefined) {
     stepInterval = Number(args.stepInterval)
@@ -585,6 +602,7 @@ async function startRun(args, ctx, runState, reportState) {
   if (trace) cliArgs.push('--trace')
   if (video) cliArgs.push('--video')
   if (requireSteps) cliArgs.push('--require-steps')
+  for (const file of stepFiles) cliArgs.push('--steps', file)
   if (stepInterval !== null) cliArgs.push('--step-interval', String(stepInterval))
   if (repeat > 1) cliArgs.push('--repeat', String(repeat))
 
@@ -730,13 +748,14 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_dry_run',
-      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON 与报告地址（address: path/absPath/fileUrl/url）。flow 名只认 scripts/flows/ 白名单；秒级同步返回，不产生浏览器之外的长任务。',
+      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON 与报告地址（address: path/absPath/fileUrl/url）。flow 名只认 scripts/flows/ 白名单；秒级同步返回，不产生浏览器之外的长任务。步骤库缺省自动发现 scripts/steps/*.steps.json，可用 steps 显式指定。',
       inputSchema: {
         type: 'object',
         properties: {
           flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
           timeoutMs: { type: 'integer', description: '可选：子进程超时毫秒，缺省 120000' },
+          steps: { type: 'array', items: { type: 'string' }, description: '可选：显式指定步骤库文件（cwd 内相对路径，*.steps.json，可多个；只加载这些库，避免加载无关库 / 解决重名隔离）' },
           requireSteps: { type: 'boolean', description: '可选：--require-steps 测试场景护栏（必须有步骤库，flow 只允许步骤库节点 use + screenshot/log，不允许裸 op）' },
         },
         required: ['flow'],
@@ -774,12 +793,13 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_run_flow',
-      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。flow 用到 {"use":"步骤名"} 时自动加载项目 scripts/steps/*.steps.json（无需传参数）；测试场景传 requireSteps:true 强制必须有步骤库且只允许步骤库节点（use）+ screenshot/log。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。flow 用到 {"use":"步骤名"} 时自动加载项目 scripts/steps/*.steps.json（无需传参数；可用 steps 显式指定库避免混用）；测试场景传 requireSteps:true 强制必须有步骤库且只允许步骤库节点（use）+ screenshot/log。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
       inputSchema: {
         type: 'object',
         properties: {
           flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
+          steps: { type: 'array', items: { type: 'string' }, description: '可选：显式指定步骤库文件（cwd 内相对路径，*.steps.json，可多个；只加载这些库，避免加载无关库 / 解决重名隔离）' },
           report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
           video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
           stepInterval: { type: 'integer', description: '可选：--step-interval <ms>，每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 video 让过程画面看得清）' },

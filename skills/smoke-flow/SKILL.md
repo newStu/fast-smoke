@@ -74,7 +74,8 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 开发给一份 `*.steps.json`（`{ kind:'smoke-steps', version:1, steps:{ 名字:{ description?, requires?, params?, steps:[op...] } } }`），flow 只写 `{ "use": "步骤名" }` 组合；`upload` op 走 Playwright 原生 filechooser（点 target → 选文件）。
 
 - 看可选步骤：`run.cjs --list-steps`（自动发现 `scripts/steps/*.steps.json`；别的路径用 `--steps <steps.json> --list-steps`），列出名称 / 参数默认 / requires / 说明。
-- **自动发现**：flow 用到 `{"use":"步骤名"}` 时 run.cjs 自动加载 `scripts/steps/*.steps.json`（按文件名排序合并；显式 `--steps` 优先；找不到才报错）；MCP `smoke_run_flow` 同款；`smoke_list_flows` 返回 `stepLibraries`（各库可用步骤名 / 说明 / 参数 / requires）。
+- **自动发现与隔离**：flow 用到 `{"use":"步骤名"}` 时 run.cjs 自动加载 `scripts/steps/*.steps.json`（按文件名排序合并；显式 `--steps` 优先且只加载指定库；找不到才报错）；MCP `smoke_run_flow` / `smoke_dry_run` 支持 `steps: ["scripts/steps/<feature>.steps.json"]` 显式选库；`smoke_list_flows` 返回 `stepLibraries`（各库可用步骤名 / 说明 / 参数 / requires）。
+- **防混库约定**：每个项目只用自己的 `scripts/steps/`（不跨项目共享）；同项目一功能一文件 `scripts/steps/<feature>.steps.json`，步骤名带 `<feature>-` 或 `<feature>.` 前缀；跨文件同名步骤会被校验拒绝（报「重复定义」）不会静默覆盖；测试跑指定功能时用 `--steps` / MCP `steps` 只加载该功能库。
 - 参数默认全自动：use 条目字段 > `--param k=v` > `SMOKE_PARAM_<NAME>` > 步骤库默认值 > 自动变量；表单值在 use 条目上写（`{ "use":"pick-file", "file":"test.md" }`）。
 - 自动变量（不用传）：`${pageUrl}`（goto/click 后当前 URL）、`${lastFile}`（upload 后最后一个文件的 basename）。
 - `requires`：本步骤前必须先执行的步骤（乱序报错）；步骤库内不允许嵌套 use。

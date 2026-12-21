@@ -292,6 +292,9 @@ test('mcp tools：smoke_run_flow 参数校验（flow / adapter / 布尔开关 / 
   await rejects({ flow: 'demo', stepInterval: -1 }, /stepInterval/)
   await rejects({ flow: 'demo', stepInterval: 1.5 }, /stepInterval/)
   await rejects({ flow: 'demo', requireSteps: 'yes' }, /requireSteps 需要布尔值/)
+  await rejects({ flow: 'demo', steps: 'x' }, /steps 需要 cwd 内相对路径字符串数组/)
+  await rejects({ flow: 'demo', steps: ['../x.steps.json'] }, /拒绝路径穿越/)
+  await rejects({ flow: 'demo', steps: ['scripts/flows/a.json'] }, /只接受 \*\.steps\.json/)
   // 校验失败不产生 run 记录 / 不 spawn
   assert.equal(state.latestByFlow.size, 0)
 })
