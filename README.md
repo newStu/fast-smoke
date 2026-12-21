@@ -6,6 +6,25 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 
 > 注：文末「落点与文件地图」等节属于开发维护说明，浏览器线依赖 Playwright；不要求预先读过任何方案文档。
 
+## 和普通冒烟的区别
+
+普通冒烟 = 会测试框架的人写 Playwright / Cypress / Selenium / 自研 CDP 脚本跑；smoke-runner = **一份 flow JSON 描述「点哪里 → 断言什么」**，开发写、测试给环境跑、AI 也能生成，不要求会写代码。
+
+| 维度 | 普通冒烟（手写脚本） | smoke-runner（flow JSON） |
+| --- | --- | --- |
+| 怎么写 | 写代码（框架 + 语言绑定，选择器/等待/断言都是编程） | 写 JSON：`goto` / `click` / `input` / `assert` / `upload` …（ops 速查见下） |
+| 谁能写 | 懂该测试框架的研发 | 开发、测试、AI 都能写；会看页面就会写 |
+| 跑起来要什么 | 装框架、浏览器驱动、起 dev server | `npm i -D smoke-runner` + 本机 Edge；`smoke-init` 铺样板；测试端零项目文件 `--url` 直连测试环境 |
+| 怎么写步骤 | 每份脚本各自实现，复制粘贴 | 开发提供独立**步骤库** `*.steps.json`，flow 只写 `use` 组合；`requires` 校验依赖顺序；`--list-steps` 列可选项 |
+| 参数/换环境 | 改代码里的 URL / 路径 | 默认全自动：`${pageUrl}` / `${lastFile}` 运行时自动带；换环境 `--url`，换文件/表单值 `--param`（不用改 flow） |
+| 退出码语义 | 失败一律 red（环境没起来也算测试失败） | 三分：0 pass / **1 功能失败** / **2 环境起不来**；报告 `envChecks[]` 逐项给 hint——环境问题不冤枉功能 |
+| 失败现场 | 看堆栈 / 日志，手动重跑复现 | 失败步自动附 `fail-step<N>.png` + 可见 DOM 摘要 + 请求尾部 + console 错误；`--live` 可现场暂停、插 op 试探；`--trace` 产 `trace.zip` 回放 |
+| 稳定性 | 等待/重试靠自己写 | auto-wait + 可见性过滤；`--dry-run` 秒级只找不点先验选择器；`--repeat N` 连跑判 flaky；stalled 检测自动拍现场 |
+| 报告 | 控制台日志 / JUnit XML | 报告 JSON（结构化）+ 自包含 `.report.html`（截图内嵌、点图放大）+ 事件流 `.live.jsonl` |
+| 接口/异常态 | 测 UI 就是 UI | 网络捕获 + `request` 断言某请求发生；`mock` 浏览器层拦接口，测错误态 / 空态 / 慢接口 |
+| 对 AI | 生成/维护脚本成本高 | 契约化 ops 表 + `--dry-run` 反馈闭环（报 `target-not-found` 附实际 DOM 摘要）+ 步骤库可选清单，AI 能独立写、验、改 |
+| 适用边界 | 全量 E2E / 复杂业务逻辑 | 冒烟、关键路径回归、UI 改动验收（不替代单元测试） |
+
 ## 快速上手
 
 ### 环境（一次性）
