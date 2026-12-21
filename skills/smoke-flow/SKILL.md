@@ -36,7 +36,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 3. **最终断言走内容级**：截图前用 evaluate/组合断言页面文本包含业务特征（如列头「文件名」+ 文件行 `.wav`/`.md`），不是只等某个元素 visible。
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
 5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。
-6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。
+6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。HTML 报告在场景表格前有判定标记：**通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run、stopped），场景详情不复述「通过」。
 7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果，`expectedChecks` 写 `assert` op 数组（把预期落成可判定的内容级检查，字段同 steps 里的 assert）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**；只写 `expected` 不给 `expectedChecks` 会被校验拒绝。测试给的用例预期结果先落到这两个字段再写步骤；报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（满足 / 未满足 + 逐条检查）。
 
 ## 影响面大的选项（先想清楚再开）

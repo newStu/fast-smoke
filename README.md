@@ -431,6 +431,8 @@ smoke-out/<name>/video.webm       # --video（浏览器线适配器；context �
 
 报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；设置了用例预期结果时带 `expected` / `expectedChecks`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`，`phase` 为 `setup` / `steps` / `expected`（预期结果检查）。
 
+HTML 报告（`--report`）在冒烟场景表格前给出判定标记：**通过**（`✓`，确定成功：步骤与预期结果检查全部满足）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板未执行、dry-run 仅分诊、运行被停止，无法判定成功）；场景详情列不复述判定（只列步数 / 耗时 / 失败步 / 无失败步）。
+
 事件（`{ kind:'smoke-event', version:1, flow, ts, type, ... }`，repeat 带 `run`）：`started` / `step-start` / `step-waiting`（长等待心跳，`elapsedMs`）/ `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。步骤事件带 `stepIndex/totalSteps/op/phase`（+`target?`），环境事件不带。
 
 ## 安全与脱敏
