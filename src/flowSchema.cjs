@@ -6,7 +6,7 @@
  * evaluate 的 js 编译不过（new Function 只编译不执行；含 ${var} 占位时先替换成占位标识再编译）。
  */
 
-const { classifyEvaluateJs, isValidVarName, findVarRefs, INTERPOLATED_FIELDS } = require('./lib/vars.cjs')
+const { classifyEvaluateJs, isValidVarName, findVarRefs, INTERPOLATED_FIELDS, INTERPOLATED_ARRAY_FIELDS, AUTO_VARS } = require('./lib/vars.cjs')
 const { validateTarget } = require('./lib/targetSelector.cjs')
 const { validateUrlPattern } = require('./lib/network.cjs')
 
@@ -26,6 +26,7 @@ const OP_DEFS = {
   input: { fields: ['target', 'value', 'clear', 'pressEnter', 'waitTimeout', 'index'] },
   key: { fields: ['key', 'modifiers'] },
   selectOption: { fields: ['target', 'label', 'optionTarget', 'waitTimeout', 'index'] },
+  upload: { fields: ['target', 'files', 'waitTimeout', 'index'] },
   scroll: { fields: ['target', 'to', 'x', 'y', 'index'] },
   wait: { fields: ['target', 'state', 'timeout', 'index'] },
   waitGone: { fields: ['target', 'timeout', 'index'] },
@@ -191,6 +192,22 @@ function validateOp(op, path, errors) {
       if (op.waitTimeout !== undefined) checkPositiveNumber(op.waitTimeout, path + '.waitTimeout', errors, 'waitTimeout')
       break
     }
+    case 'upload': {
+      // 文件上传（V2）：点击 target 触发文件选择器（filechooser），再把 files 里的文件设进去。
+      // files 路径相对 flow 运行 cwd（与 mock bodyFile 同规则），绝对路径原样。
+      checkTargetField(op, path, errors)
+      if (!Array.isArray(op.files) || op.files.length === 0) {
+        pushError(errors, path + '.files', 'files 必须是非空字符串数组（至少一个文件路径，相对 cwd 或绝对路径）')
+      } else {
+        for (let i = 0; i < op.files.length; i += 1) {
+          if (typeof op.files[i] !== 'string' || !op.files[i].trim()) {
+            pushError(errors, path + '.files[' + i + ']', 'files[' + i + '] 必须是非空字符串')
+          }
+        }
+      }
+      if (op.waitTimeout !== undefined) checkPositiveNumber(op.waitTimeout, path + '.waitTimeout', errors, 'waitTimeout')
+      break
+    }
     case 'scroll': {
       checkTargetField(op, path, errors)
       const hasTo = op.to !== undefined
@@ -324,6 +341,18 @@ function validateOps(ops, prefix, errors, savedVars) {
         }
       }
     }
+    for (const field of INTERPOLATED_ARRAY_FIELDS) {
+      const value = op[field]
+      if (!Array.isArray(value)) continue
+      for (const item of value) {
+        if (typeof item !== 'string') continue
+        for (const ref of findVarRefs(item)) {
+          if (!savedVars.has(ref)) {
+            pushError(errors, path + '.' + field, '引用了未定义的流程变量 ${' + ref + '}（需由前面的 evaluate.save 定义）')
+          }
+        }
+      }
+    }
     if (op.op === 'evaluate' && isValidVarName(op.save)) savedVars.add(op.save)
   }
 }
@@ -380,7 +409,8 @@ function validateFlow(flow, options = {}) {
   if (flow.settledQuiet !== undefined) checkPositiveNumber(flow.settledQuiet, 'settledQuiet', errors, 'settledQuiet')
   if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
 
-  const savedVars = new Set()
+  // 自动变量（pageUrl / lastFile，引擎运行时写入）视为已定义；参数已由步骤库展开期代入
+  const savedVars = new Set(AUTO_VARS)
   validateOps(flow.setup, 'setup', errors, savedVars)
   if (flow.steps === undefined) pushError(errors, 'steps', '缺少必填字段 steps')
   else if (!Array.isArray(flow.steps)) pushError(errors, 'steps', 'steps 必须是 op 数组')

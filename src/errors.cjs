@@ -16,6 +16,7 @@ const ERROR_KINDS = Object.freeze([
   'invalid-url',
   'invalid-mode',
   'selector-suspect',
+  'upload-file-missing',
 ])
 
 class SmokeError extends Error {

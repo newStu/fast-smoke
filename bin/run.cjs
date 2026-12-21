@@ -12,16 +12,20 @@ const path = require('node:path')
 const { isAdapterShape } = require('../src/executor.cjs')
 const { runFlow } = require('../src/engine.cjs')
 const { createRemoteAdapter } = require('../src/remoteAdapter.cjs')
+const { mergeStepLibraries, expandFlowSteps, describeStepLibrary } = require('../src/lib/stepLibrary.cjs')
 const { FlowValidationError } = require('../src/errors.cjs')
 const { formatValidationErrors } = require('../src/flowSchema.cjs')
 
 const URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i
 
 const USAGE = [
-  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--report]',
+  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--report]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
+  '  --steps <file>         步骤库文件（*.steps.json，开发提供；可多次，合并）；flow 里用 {"use":"步骤名"} 组合',
+  '  --param k=v            运行时参数（可多次；覆盖步骤库默认值，表单值等也可在 flow 的 use 条目里直接写）',
+  '  --list-steps           列出 --steps 步骤库里的步骤（名称 / 参数 / 依赖 / 说明）后退出',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
   '  --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线）',
   '  --save-state <file>    跑完把当前登录态存成 storageState JSON（人工登录 / 登录 flow 后复用）',
@@ -41,6 +45,9 @@ function parseArgs(argv) {
     url: null,
     storageState: null,
     saveState: null,
+    steps: [],
+    params: {},
+    listSteps: false,
     flow: null,
     keep: false,
     repeat: 1,
@@ -62,6 +69,22 @@ function parseArgs(argv) {
     if (arg === '--trace') { parsed.trace = true; continue }
     if (arg === '--video') { parsed.video = true; continue }
     if (arg === '--report') { parsed.report = true; continue }
+    if (arg === '--list-steps') { parsed.listSteps = true; continue }
+    if (arg === '--steps' || arg.startsWith('--steps=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--steps 需要一个步骤库文件路径（*.steps.json）' }
+      parsed.steps.push(value)
+      continue
+    }
+    if (arg === '--param' || arg.startsWith('--param=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value || !value.includes('=')) return { error: '--param 需要 k=v 形式（如 --param file=D:/x.md）' }
+      const eq = value.indexOf('=')
+      const key = value.slice(0, eq).trim()
+      if (!key) return { error: '--param 的键不能为空（--param k=v）' }
+      parsed.params[key] = value.slice(eq + 1)
+      continue
+    }
     if (arg === '--control-port' || arg.startsWith('--control-port=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       const port = Number(value)
@@ -112,8 +135,10 @@ function parseArgs(argv) {
   if (parsed.live && parsed.repeat > 1) return { error: '--live 不支持 --repeat（live 为交互会话）' }
   if (parsed.controlPort !== undefined && !parsed.live) return { error: '--control-port 只能与 --live 一起用' }
   if (parsed.adapter && parsed.url) return { error: '--adapter 与 --url 不能同时使用（项目适配器与远程线二选一）' }
+  // --list-steps 只看步骤库，不需要 flow；其余情况必须有 flow。
+  if (!parsed.flow && !parsed.listSteps) return { error: '缺少 <flow.json>' }
+  if (parsed.listSteps && parsed.steps.length === 0) return { error: '--list-steps 需要同时给 --steps <file>' }
   // 缺 --adapter / --url 不在语法层报错：远程线可从 flow.baseUrl 回退，决策在 main 里读到 flow 之后做。
-  if (!parsed.flow) return { error: '缺少 <flow.json>' }
   return parsed
 }
 
@@ -142,6 +167,29 @@ async function main(argv) {
     return 0
   }
   const cwd = process.cwd()
+  // 步骤库（--steps）：开发提供的独立文件，可多次合并；--list-steps 只打清单后退出。
+  const stepInputs = []
+  for (const file of parsed.steps) {
+    try {
+      stepInputs.push({ path: file, lib: JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8')) })
+    } catch (err) {
+      process.stderr.write('[smoke-run] 读取步骤库失败 (' + file + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+      return 1
+    }
+  }
+  let stepLibrary = null
+  if (stepInputs.length) {
+    const merged = mergeStepLibraries(stepInputs)
+    if (!merged.ok) {
+      process.stderr.write('[smoke-run] 步骤库校验失败:\n' + formatValidationErrors(merged.errors) + '\n')
+      return 1
+    }
+    stepLibrary = merged.library
+  }
+  if (parsed.listSteps) {
+    process.stdout.write(describeStepLibrary(stepLibrary) + '\n')
+    return 0
+  }
   const flowPath = path.resolve(cwd, parsed.flow)
   let flow
   try {
@@ -149,6 +197,21 @@ async function main(argv) {
   } catch (err) {
     process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
     return 1
+  }
+  // flow 步骤组合 { use: 步骤名 } 展开成 op 数组（只用普通 op 的 flow 不需要 --steps）。
+  const flowEntries = [].concat(Array.isArray(flow.steps) ? flow.steps : [], Array.isArray(flow.setup) ? flow.setup : [])
+  const hasUse = flowEntries.some((entry) => entry && typeof entry === 'object' && typeof entry.use === 'string')
+  if (hasUse && !stepLibrary) {
+    process.stderr.write('[smoke-run] flow 里用了 {"use": "步骤名"} 步骤组合，需要 --steps <步骤库.steps.json>（步骤库由开发提供）\n')
+    return 1
+  }
+  if (hasUse) {
+    const expanded = expandFlowSteps(flow, stepLibrary, { paramOverrides: parsed.params, env: process.env })
+    if (!expanded.ok) {
+      process.stderr.write('[smoke-run] 步骤展开失败 (' + parsed.flow + '):\n' + formatValidationErrors(expanded.errors) + '\n')
+      return 1
+    }
+    flow = expanded.flow
   }
   // 适配器选择：--adapter 项目线优先；否则远程线（--url > flow.baseUrl 回退），两者皆无才报用法错。
   let adapter

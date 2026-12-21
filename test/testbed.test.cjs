@@ -351,7 +351,7 @@ test('mock bodyFile：按 cwd 读文件伪造 JSON 响应（Content-Type 由扩�
       { op: 'wait', target: '#mock-btn', timeout: 2000 },
       { op: 'mock', urlPattern: '/api/mock-target', action: 'fulfill', bodyFile: 'mock-body.json' },
       { op: 'click', target: 'text=加载伪数据' },
-      { op: 'wait', target: '#mock-result', timeout: 2000 },
+      { op: 'wait', target: 'text=data:文件标题', timeout: 2000 },
       { op: 'assert', target: '#mock-result', text: 'data:文件标题' },
     ],
   }
@@ -484,4 +484,62 @@ test('dry-run：mock / evaluate / request 等无目标派发 op 整条跳过、�
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('upload：filechooser 原生上传（点触发按钮 → setFiles → change 处理显示文件名）', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-testbed-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(tmp, 'upload-a.txt'), 'hello-a')
+  fs.writeFileSync(path.join(tmp, 'upload-b.txt'), 'hello-b')
+  const flow = {
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'upload-pass',
+    target: 'testbed',
+    steps: [
+      { op: 'goto', path: '/fixture.html' },
+      { op: 'upload', target: '#upload-btn', files: ['upload-a.txt', 'upload-b.txt'] },
+      { op: 'assert', target: '#upload-result', text: 'uploaded:upload-a.txt,upload-b.txt' },
+    ],
+  }
+  const result = await runFlow(flow, {
+    adapter: testbedAdapter,
+    cwd: tmp,
+    outDir: path.join(tmp, 'smoke-out'),
+    stream: null,
+    heartbeatMs: 0,
+    retryDelayMs: 5,
+  })
+  assert.equal(result.exitCode, 0, JSON.stringify(result.report.steps.filter((s) => !s.ok)))
+  assert.equal(result.report.pass, true)
+  const step = result.report.steps[1]
+  assert.match(step.detail, /upload 2 file\(s\)/)
+})
+
+test('upload：文件不存在判 upload-file-missing（step-fail + 提示路径）', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-testbed-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const flow = {
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'upload-missing',
+    target: 'testbed',
+    steps: [
+      { op: 'goto', path: '/fixture.html' },
+      { op: 'upload', target: '#upload-btn', files: ['nope.txt'] },
+    ],
+  }
+  const result = await runFlow(flow, {
+    adapter: testbedAdapter,
+    cwd: tmp,
+    outDir: path.join(tmp, 'smoke-out'),
+    stream: null,
+    heartbeatMs: 0,
+    retryDelayMs: 5,
+  })
+  assert.equal(result.exitCode, 1)
+  const step = result.report.steps[1]
+  assert.equal(step.ok, false)
+  assert.equal(step.reason, 'upload-file-missing')
+  assert.match(step.detail, /nope\.txt/)
 })

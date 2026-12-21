@@ -62,6 +62,10 @@
 <div id="name-echo"></div>
 <div id="key-echo"></div>
 
+<button id="upload-btn">选择文件上传</button>
+<input id="upload-input" type="file" multiple style="display:none">
+<div id="upload-result"></div>
+
 <button id="hover-target">悬停我</button>
 <div id="tooltip">提示内容</div>
 <div id="mouse-pos">mouse:none</div>
@@ -196,6 +200,17 @@
     if (event.key === 'Escape') {
       document.getElementById('key-echo').textContent = 'escaped'
     }
+  })
+
+  var uploadBtn = document.getElementById('upload-btn')
+  var uploadInput = document.getElementById('upload-input')
+  uploadBtn.addEventListener('click', function () {
+    uploadInput.click()
+  })
+  uploadInput.addEventListener('change', function () {
+    var names = []
+    for (var i = 0; i < uploadInput.files.length; i += 1) names.push(uploadInput.files[i].name)
+    document.getElementById('upload-result').textContent = 'uploaded:' + names.join(',')
   })
 
   document.getElementById('hover-target').addEventListener('mouseenter', function () {

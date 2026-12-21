@@ -34,6 +34,7 @@ const EXECUTOR_METHODS = Object.freeze([
   'input',
   'key',
   'selectOption',
+  'upload',
   'scroll',
   'wait',
   'waitGone',

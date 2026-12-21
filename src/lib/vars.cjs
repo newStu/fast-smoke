@@ -11,6 +11,10 @@ const VAR_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 
 /** 允许做 ${var} 插值的 op 字段（方案明文清单）。 */
 const INTERPOLATED_FIELDS = Object.freeze(['url', 'path', 'target', 'value', 'label', 'js', 'name', 'message'])
+/** 允许做 ${var} 插值的字符串数组字段（upload.files，V2 步骤库）。 */
+const INTERPOLATED_ARRAY_FIELDS = Object.freeze(['files'])
+/** 引擎运行时自动写入的变量（V2 步骤库）：不需要流程/参数提供，校验期视为已定义。 */
+const AUTO_VARS = Object.freeze(['pageUrl', 'lastFile'])
 
 function isValidVarName(name) {
   return typeof name === 'string' && VAR_NAME_RE.test(name)
@@ -47,6 +51,36 @@ function interpolateStep(step, vars) {
   const out = { ...step }
   for (const field of INTERPOLATED_FIELDS) {
     if (typeof out[field] === 'string') out[field] = interpolateString(out[field], vars)
+  }
+  for (const field of INTERPOLATED_ARRAY_FIELDS) {
+    if (Array.isArray(out[field])) {
+      out[field] = out[field].map((item) => (typeof item === 'string' ? interpolateString(item, vars) : item))
+    }
+  }
+  return out
+}
+
+/** 只替换已知参数引用的字符串（未知 ${x} 原样保留，留给运行时/后续校验）。步骤库展开用。 */
+function substituteKnownString(value, params) {
+  if (typeof value !== 'string') return value
+  return value.replace(VAR_REF_RE, (all, name) => (
+    params && Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined
+      ? String(params[name])
+      : all
+  ))
+}
+
+/** 同 interpolateStep，但只替换 params 里有的 ${name}，其余留着。 */
+function substituteStepParams(step, params) {
+  if (!step || typeof step !== 'object') return step
+  const out = { ...step }
+  for (const field of INTERPOLATED_FIELDS) {
+    if (typeof out[field] === 'string') out[field] = substituteKnownString(out[field], params)
+  }
+  for (const field of INTERPOLATED_ARRAY_FIELDS) {
+    if (Array.isArray(out[field])) {
+      out[field] = out[field].map((item) => (typeof item === 'string' ? substituteKnownString(item, params) : item))
+    }
   }
   return out
 }
@@ -94,10 +128,14 @@ module.exports = {
   VAR_NAME_RE,
   VAR_REF_RE,
   INTERPOLATED_FIELDS,
+  INTERPOLATED_ARRAY_FIELDS,
+  AUTO_VARS,
   isValidVarName,
   findVarRefs,
   interpolateString,
   interpolateStep,
+  substituteKnownString,
+  substituteStepParams,
   classifyEvaluateJs,
   buildEvaluateExpression,
 }

@@ -28,8 +28,8 @@ const { buildReport, exitCodeForReport, combineRepeatReports, writeReport } = re
 const EVENT_KIND = 'smoke-event'
 const EVENT_VERSION = 1
 
-const DISPATCH_OPS = new Set(['click', 'move', 'input', 'key', 'selectOption', 'scroll', 'evaluate', 'request', 'mock'])
-const TARGET_DISPATCH_OPS = new Set(['click', 'move', 'input', 'selectOption', 'scroll'])
+const DISPATCH_OPS = new Set(['click', 'move', 'input', 'key', 'selectOption', 'upload', 'scroll', 'evaluate', 'request', 'mock'])
+const TARGET_DISPATCH_OPS = new Set(['click', 'move', 'input', 'selectOption', 'upload', 'scroll'])
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -83,6 +83,7 @@ async function dispatchOp(executor, op, ctx, vars) {
     case 'input': return executor.input(op, ctx)
     case 'key': return executor.key(op, ctx)
     case 'selectOption': return executor.selectOption(op, ctx)
+    case 'upload': return executor.upload(op, ctx)
     case 'scroll': return executor.scroll(op, ctx)
     case 'wait': return executor.wait(op, ctx)
     case 'waitGone': return executor.waitGone(op, ctx)
@@ -114,6 +115,23 @@ async function dispatchOp(executor, op, ctx, vars) {
     default:
       throw new SmokeError('not-implemented', '未实现的 op: ' + op.op)
   }
+}
+
+/**
+ * 步骤库自动变量（V2）：动作成功时自动写入 vars，后续步骤可直接 ${pageUrl} / ${lastFile}。
+ * - goto / click 后：pageUrl = 当前页面 URL（executor 提供 currentUrl 时）
+ * - upload 后：lastFile = 最后一个上传文件的 basename
+ */
+async function applyAutoVars(op, executor, vars) {
+  try {
+    if (op.op === 'upload' && Array.isArray(op.files) && op.files.length) {
+      vars.lastFile = path.basename(String(op.files[op.files.length - 1]))
+    }
+    if ((op.op === 'goto' || op.op === 'click') && typeof executor.currentUrl === 'function') {
+      const url = await executor.currentUrl()
+      if (typeof url === 'string' && url) vars.pageUrl = url
+    }
+  } catch (_err) { /* 自动变量失败不影响步骤结果 */ }
 }
 
 /** 采集诊断包（失败 / stalled 共用）：截当前步截图 + executor.diagnostics()。 */
@@ -376,6 +394,7 @@ async function executeStep({
         } else {
           const result = await dispatchOp(executor, resolvedOp, ctx, vars)
           detail = result === undefined || result === null ? '' : String(result)
+          await applyAutoVars(resolvedOp, executor, vars)
         }
         break
       } catch (err) {

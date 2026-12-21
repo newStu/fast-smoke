@@ -276,6 +276,29 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
       return 'selectOption ' + describeTarget(op.target, op.index) + ' → ' + op.label
     },
 
+    async upload(op, ctx) {
+      const timeout = timeoutOf(op.waitTimeout, ctx)
+      const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
+      const files = op.files.map((file) => (path.isAbsolute(file) ? file : path.resolve(base, file)))
+      for (const file of files) {
+        if (!fs.existsSync(file)) {
+          throw new SmokeError('upload-file-missing', 'upload 文件不存在: ' + file + '（相对 cwd: ' + base + '）', { target: op.target })
+        }
+      }
+      try {
+        // Playwright 原生 filechooser：点 target 弹出文件选择器 → setFiles 灌入真实文件
+        // （不走 DataTransfer 伪造；页面 change/files 处理与用户选文件一致）。
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout }),
+          locatorOf(op.target, op.index).click({ timeout }),
+        ])
+        await chooser.setFiles(files)
+      } catch (err) {
+        throw wrap(err, { target: op.target })
+      }
+      return 'upload ' + files.length + ' file(s) → ' + describeTarget(op.target, op.index)
+    },
+
     async scroll(op, ctx) {
       try {
         const locator = locatorOf(op.target, op.index)
@@ -659,6 +682,11 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent } = {}) {
 
     getConsoleErrors() {
       return consoleErrors.slice()
+    },
+
+    /** 当前页面 URL（步骤库自动变量 ${pageUrl} 取值用；可选能力，不在 EXECUTOR_METHODS 必需清单里）。 */
+    async currentUrl() {
+      try { return page.url() } catch (_err) { return null }
     },
 
     dispose() {

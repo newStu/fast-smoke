@@ -66,6 +66,7 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 | `input` | `target`、`value`，可选 `clear:false` / `pressEnter` | 填输入框 |
 | `key` | `key`、`modifiers?` | 键盘（`ArrowUp` / `Enter` / `Control+a`…） |
 | `selectOption` | `target`、`label` | 下拉选项 |
+| `upload` | `target`（触发文件选择器的按钮 / 上传区）、`files`（文件路径数组，相对 cwd 或绝对路径）、`waitTimeout?` | 原生文件上传：点击 target → filechooser → setFiles（文件不存在报 `upload-file-missing`；dry-run 只找不点） |
 | `assert` | `target` + `exists/hidden/text/contains/count` | 即时断言（不等） |
 | `wait` | `target`、`state?:'visible'/'existent'`、`timeout?` | 等元素出现 |
 | `waitGone` | `target`、`timeout?` | 等元素消失（遮罩关闭、清空） |
@@ -79,6 +80,55 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 | `log` | `message` | 报告备注 |
 
 **选择器怎么写**（按优先级）：`text=按钮文字`（用户可见语义，首选）→ `data-testid`（高频锚点）→ 稳定的 CSS class。多匹配会报 `target-ambiguous`，加 `index` 或收窄。
+
+### 步骤库：开发给测试的独立步骤库（use 组合）
+
+开发把步骤连同依赖/参数默认值写进独立文件（`*.steps.json`）交给测试；flow 只写组合（`{ "use": "步骤名" }`），测试换环境/换文件时用覆盖参数，不必改步骤里的选择器和路径。
+
+**步骤库文件**（`kb.steps.json`）：
+
+```json
+{
+  "kind": "smoke-steps",
+  "version": 1,
+  "steps": {
+    "open-upload-modal": {
+      "description": "打开上传弹窗（本地上传）",
+      "steps": [
+        { "op": "click", "target": "text=开始上传" },
+        { "op": "wait", "target": ".local-dropzone" }
+      ]
+    },
+    "pick-file": {
+      "description": "上传一个文件",
+      "requires": ["open-upload-modal"],
+      "params": { "file": "kb-upload-core.md" },
+      "steps": [{ "op": "upload", "target": ".local-dropzone", "files": ["${file}"] }]
+    }
+  }
+}
+```
+
+**flow 组合**（`kb-upload.json`）：
+
+```json
+{ "kind": "smoke-flow", "version": 1, "name": "kb-upload",
+  "steps": [{ "use": "open-upload-modal" }, { "use": "pick-file" }] }
+```
+
+- **参数默认全自动**：路径 / 文件这类参数用步骤库默认值或运行时给的值；在 use 条目上写字段 = 覆盖该参数（表单值等需要显式给的东西写这里）：
+  `{ "use": "pick-file", "file": "D:/我的测试文件.md" }`
+- 参数解析优先级：use 条目上的值 > `--param k=v` > 环境变量 `SMOKE_PARAM_<NAME>`（如 `SMOKE_PARAM_FILE`）> 步骤库默认值 > 自动变量；`params` 写成 `null` 表示无默认、必须从前面来源之一给。
+- **自动变量**（动作执行时自动产生，不用传）：`${pageUrl}`（最近一次 goto/click 后的当前页面 URL）、`${lastFile}`（最近一次 upload 后最后一个文件的 basename），可在步骤库 / flow 任意插值字段用。
+- **`requires`**：使用本步骤前必须先执行过的前置步骤（按展开顺序检查，乱序报错）。
+- 校验规则：未知步骤 / 未声明参数 / 缺必填参数 / requires 未满足 → 校验失败退出 1，带位置提示；步骤库内不允许嵌套 `use`。
+
+```bash
+# 看步骤库里有哪些可选（给测试 / AI 选步骤用）
+node node_modules/smoke-runner/bin/run.cjs --steps kb.steps.json --list-steps
+# 用步骤库跑 flow；参数可随时覆盖
+node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com --steps kb.steps.json --param file=D:/我的测试文件.md kb-upload.json --report
+```
 
 ### 跑法（接入后的日常）
 
@@ -157,6 +207,9 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #   --trace             Playwright tracing → smoke-out/<name>/trace.zip
 #   --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线适配器，V2）
 #   --save-state <file>    跑完存出当前登录态（context 关闭前 storageState；远程线，V2）
+#   --steps <file>         步骤库文件（*.steps.json，可多次合并；flow 用 {"use":"步骤名"} 组合）
+#   --param k=v            运行时参数（可多次；覆盖步骤库默认值）
+#   --list-steps           列出 --steps 步骤库里的步骤（配合 --steps，不需要 flow）
 #   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
 #                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；按 playwright-core/browsers.json 的 ffmpeg revision 精确检测，
 #                       缺 ffmpeg 时适配器降级为不录制（video:null）并在 stderr 打原因 + 安装命令
@@ -228,7 +281,7 @@ printf '%s\n' \
 
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps` / `--param k=v` / `--list-steps`（步骤库）/ `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
 | `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本（幂等） |
 | `bin/feature.cjs` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
 | `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
@@ -252,7 +305,8 @@ printf '%s\n' \
 | `src/lib/dashboardHtml.cjs` | 冒烟看板聚合 + 渲染纯函数：报告条目 → 分组数据（含 `byProject` 项目维度切片）→ 全宽响应式双主题看板 HTML + 项目筛选视图（服务端预渲染、前端切显隐）+ 点选运行行在该行下方替换步骤明细（内嵌 `#stepData`）+ AI 总结 Markdown 安全渲染（`renderMarkdown` 单源注入客户端） |
 | `src/lib/textSelector.cjs` / `targetSelector.cjs` | `text=` / `text*=` 匹配语义（trim + 空白折叠 + 大小写敏感；可见；后代数最少）/ target 翻译 |
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
-| `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |
+| `src/lib/vars.cjs` | `${var}` 插值（含 upload.files 数组字段）、evaluate js 编译分类与表达式包装、自动变量表 `AUTO_VARS`（pageUrl / lastFile）、步骤参数替换 `substituteStepParams` |
+| `src/lib/stepLibrary.cjs` | 步骤库（`*.steps.json`）：`validateStepLibrary` / `mergeStepLibraries` / `expandFlowSteps`（use 展开 + 参数解析 + requires 检查）/ `describeStepLibrary`（--list-steps） |
 | `src/lib/navigation.cjs` | goto URL 解析（`flow.baseUrl` > launch `baseUrl` > adapter `baseUrl`） |
 | `src/remoteAdapter.cjs` | 内置远程环境适配器（V2）：`createRemoteAdapter({ baseUrl })`，headless Edge 直连测试环境；`probeReachable` 可达性 preflight（网络错误 / 5xx → env 失败） |
 | `src/testbed/` | 自测用适配器 + 埋坑 fixture 页（`?quiet=1` 静止模式）+ `flows/*.json` 回归面（18 份） |
