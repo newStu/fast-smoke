@@ -17,6 +17,8 @@ const FLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SHOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'expected', 'expectedChecks', 'trace', 'setup', 'steps']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
+/** 用例预期结果检查允许的只读 op（assert 内容级 / evaluate 自定义谓词 / request 接口检查）。 */
+const EXPECTED_CHECK_OPS = ['assert', 'evaluate', 'request']
 
 /** 每个 op 允许的字段（不含 op 自身）。新增原语先在这里与 validateOp 补定义，再补方案表格。 */
 const OP_DEFS = {
@@ -411,19 +413,16 @@ function validateFlow(flow, options = {}) {
   if (flow.expected !== undefined) checkNonEmptyString(flow.expected, 'expected', errors, 'expected')
   if (flow.expectedChecks !== undefined) {
     if (!Array.isArray(flow.expectedChecks) || flow.expectedChecks.length === 0) {
-      pushError(errors, 'expectedChecks', 'expectedChecks 必须是非空的 assert op 数组')
+      pushError(errors, 'expectedChecks', 'expectedChecks 必须是非空检查 op 数组（assert / evaluate / request）')
     } else {
       flow.expectedChecks.forEach((check, index) => {
         if (!isPlainObject(check)) {
-          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 每项必须是 assert op 对象')
-        } else if (check.op !== 'assert') {
-          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 只允许 assert op（op:"assert"）')
+          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 每项必须是检查 op 对象')
+        } else if (!EXPECTED_CHECK_OPS.includes(check.op)) {
+          pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 只允许只读检查 op（assert / evaluate / request）')
         }
       })
     }
-  }
-  if (flow.expected !== undefined && flow.expectedChecks === undefined) {
-    pushError(errors, 'expectedChecks', '声明 expected（用例预期结果）时必须同时给 expectedChecks（可判定的断言检查）')
   }
   if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
 

@@ -321,11 +321,14 @@ function renderRunReportHtml(report, opts = {}) {
   const expectedBadge = expectedSteps.length
     ? (expectedPass ? '<span class="chip good">✓ 预期结果已满足</span>' : '<span class="chip bad">✕ 预期结果未满足</span>')
     : ''
+  const expectedNoChecksNote = hasExpected && expectedSteps.length === 0
+    ? '<p class="detail">未提供 expectedChecks：预期结果仅作说明，判定按步骤执行结果（需要按预期结果判定时请补 assert / evaluate / request 检查）。</p>'
+    : ''
   const expectedSection = hasExpected
     ? '<section data-expected-result="1"><h2>用例预期结果 <span class="note">提前写入的预期结果与判定（全部检查通过才算用例通过）</span></h2>' +
       (report.expected ? '<p class="expected-text">' + escapeHtml(report.expected) + '</p>' : '') +
       (expectedBadge ? '<div class="chips">' + expectedBadge + '</div>' : '') +
-      expectedList + '</section>'
+      expectedList + expectedNoChecksNote + '</section>'
     : ''
 
   return [

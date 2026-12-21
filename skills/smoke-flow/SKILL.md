@@ -37,7 +37,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
 5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。
 6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。HTML 报告在场景表格前有判定标记：**通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run、stopped），场景详情不复述「通过」。
-7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果，`expectedChecks` 写 `assert` op 数组（把预期落成可判定的内容级检查，字段同 steps 里的 assert）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**；只写 `expected` 不给 `expectedChecks` 会被校验拒绝。测试给的用例预期结果先落到这两个字段再写步骤；报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（满足 / 未满足 + 逐条检查）。
+7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果（**可以是测试给的模糊原文**，不要求精确文案），`expectedChecks` 写只读检查 op 数组——`assert`（内容级 `exists/hidden/text/contains/count`）、`evaluate`（自定义谓词，不满足 throw）、`request`（接口检查）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**。只写 `expected` 不给 `expectedChecks` 合法（仅预期说明，判定按 steps，HTML 标「未提供 expectedChecks」）。模糊预期处理：优先拆成具体可判定的内容级 `assert`（能从前端源码提取的文案/结构）；写法/状态类不确定的用 `evaluate` 或 `request`；仍无法落成检查的先和测试确认或记入待确定点，**不要硬编造精确文案**。报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（满足 / 未满足 + 逐条检查）。
 
 ## 影响面大的选项（先想清楚再开）
 
@@ -208,6 +208,7 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
 
 - **交付 / 验收必带 `report: true`**：`smoke_run_flow({ flow, report: true })` 才会产 `smoke-out/<flow>.report.html`；漏传不产 HTML，句柄里 `hint` 会提醒（`reportHtmlPath` / `reportHtmlUrl` 为 null）。
 - `smoke_run_flow` 同样支持 `video: true`、`stepInterval: 800`（配 `video` 保证录屏细节）、`trace: true`、`repeat: 3`。
+- **用例预期结果（`expected` / `expectedChecks`）**：flow 顶层可写 `expected`（预期结果文本，允许模糊描述）与 `expectedChecks`（只读检查 op：`assert` / `evaluate` / `request`）；steps 后自动执行并计入 pass，详见验收纪律 7。
 - `smoke_read_report` 返回 `reportHtml`（同名 `.report.html` 存在时给可打开地址）；为 null 时看 `reportHtmlHint`，需要 HTML 报告就重跑并带 `report: true`（CLI 对应 `--report`）。
 - 标准流程：`smoke_run_flow` → `smoke_read_events({ flow, offset })` 轮询到 `hasDone` → `smoke_read_report` 取最终报告与 HTML 地址；功能级用 `smoke_feature_report` 聚合 `.feature.html`。
 - 工具描述与 `README.md` 同口径；改 MCP 返回字段 / 工具描述时同步本节。

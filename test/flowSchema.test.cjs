@@ -199,11 +199,19 @@ test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setVie
     expected: '列表出现新条目并提示保存成功',
     expectedChecks: [{ op: 'assert', target: '#row', count: 1 }, { op: 'assert', target: '#toast', text: '保存成功' }],
   })), [])
+  // 模糊 / 仅文字预期：允许只写 expected（人读说明，判定仍按步骤），不强制机器检查
+  assert.deepEqual(errorsOf(baseFlow({ expected: '操作后页面表现正常，列表有更新' })), [])
   assert.ok(hasError(errorsOf(baseFlow({ expected: '' })), 'expected'))
-  assert.ok(hasError(errorsOf(baseFlow({ expected: '只写预期没给检查' })), 'expectedChecks', '必须同时给'))
   assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [] })), 'expectedChecks', '非空'))
-  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'click', target: '#a' }] })), 'expectedChecks[0]', '只允许 assert'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'click', target: '#a' }] })), 'expectedChecks[0]', '只允许只读检查'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'log', message: 'ok' }] })), 'expectedChecks[0]', '只允许只读检查'))
   assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: ['assert'] })), 'expectedChecks[0]'))
+  assert.deepEqual(errorsOf(baseFlow({
+    expectedChecks: [
+      { op: 'evaluate', js: '() => { if (!document.title) throw new Error("no title"); return true }' },
+      { op: 'request', urlPattern: '/api/save', status: 200 },
+    ],
+  })), [])
   assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'assert', target: '#${missing}', exists: true }] })), 'expectedChecks[0].target', '未定义'))
   assert.deepEqual(errorsOf(baseFlow({
     steps: [{ op: 'evaluate', js: '() => "saved"', save: 'toast' }],

@@ -86,6 +86,14 @@ test('renderRunReportHtml：用例预期结果区块展示 expected 与检查判
   assert.match(okHtml, /保存后列表出现新条目并提示保存成功/)
   assert.match(okHtml, /预期结果已满足/)
   assert.match(okHtml, /检查 1：assert ok #toast/)
+  assert.doesNotMatch(okHtml, /未提供 expectedChecks/)
+
+  // 只写模糊 expected 文本（未提供机器检查）：展示说明，不报错
+  const textOnlyHtml = renderRunReportHtml(baseReport({ expected: '操作后页面表现正常，列表有更新' }))
+  assert.match(textOnlyHtml, /用例预期结果/)
+  assert.match(textOnlyHtml, /操作后页面表现正常，列表有更新/)
+  assert.match(textOnlyHtml, /未提供 expectedChecks/)
+  assert.doesNotMatch(textOnlyHtml, /预期结果已满足/)
 
   const badHtml = renderRunReportHtml(baseReport({
     pass: false,

@@ -383,7 +383,7 @@ module.exports = defineAdapter({
 
 顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`stepInterval?`（每步结束后最小停留毫秒，默认 0；CLI `--step-interval` 优先）、`expected?` / `expectedChecks?`（用例预期结果，见下）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
 
-- **用例预期结果（`expected` / `expectedChecks`）**：顶层可提前写用例预期结果——`expected` 是人可读的预期结果文本；`expectedChecks` 是 `assert` op 数组（每项 `{ op:'assert', ... }`，字段与 `steps` 里的 assert 完全同规则，`target` 等可插值字段可引用前序 `${var}`）。运行顺序 setup → steps → expectedChecks（`phase:'expected'`，计入 `steps[]` 与 `failedStep`）；**全部通过才算 `pass:true`**。声明 `expected` 时必须同时给 `expectedChecks`（只写文本无法判定会被校验拒绝）。报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（预期文本 + 满足/未满足 + 逐条检查）。
+- **用例预期结果（`expected` / `expectedChecks`）**：顶层可提前写用例预期结果——`expected` 是人可读的预期结果文本（可以是测试给的模糊描述，不强制精确文案）；`expectedChecks` 是只读检查 op 数组，允许 `assert`（内容级：`exists/hidden/text/contains/count`）、`evaluate`（自定义谓词，不满足 throw）、`request`（接口检查）；字段与同 op 在 steps 里完全同规则，可插值字段引用前序 `${var}`。运行顺序 setup → steps → expectedChecks（`phase:'expected'`，计入 `steps[]` 与 `failedStep`）；**全部通过才算 `pass:true`**。只写 `expected` 没给 `expectedChecks` 合法（仅作预期说明，判定仍按 steps，HTML 会标「未提供 expectedChecks」）。报告 JSON 带 `expected` / `expectedChecks`，HTML 报告有「用例预期结果」区块（预期文本 + 满足/未满足 + 逐条检查）。模糊预期优先拆成可判定的内容级 `assert`，不能直接断言的用 `evaluate` / `request`，仍落不了的先与测试确认或记待确定点，不硬编精确文案。
 
 op 清单与细节：
 
