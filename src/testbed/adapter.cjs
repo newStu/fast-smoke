@@ -95,11 +95,22 @@ module.exports = defineAdapter({
       server.listen(0, '127.0.0.1', () => resolve())
     })
     const port = server.address().port
+    // H4（2026-12-21）：并发负载下关闭连接要快——先断 keep-alive 连接再 close，并限时，
+    // 避免 --repeat / 并发跑时 server.close 等连接超时拖慢收尾。
+    const closeServer = () => new Promise((resolve) => {
+      let done = false
+      const finish = () => { if (!done) { done = true; clearTimeout(timer); resolve() } }
+      const timer = setTimeout(finish, 3000)
+      try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections() } catch (_err) { /* ignore */ }
+      try { server.close(finish) } catch (_err) { finish() }
+    })
+    const launchTimeoutMs = Number(process.env.SMOKE_RUNNER_LAUNCH_TIMEOUT_MS) || 60000
     let browser = null
     try {
       browser = await chromium.launch({
         channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
         headless: true,
+        timeout: launchTimeoutMs,
       })
       let context = null
       try {
@@ -114,7 +125,7 @@ module.exports = defineAdapter({
       }
       const page = await context.newPage()
       const base = 'http://127.0.0.1:' + port
-      await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 15000 })
+      await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 30000 })
       let closed = false
       const close = async () => {
         if (closed) return
@@ -122,7 +133,7 @@ module.exports = defineAdapter({
         try { await context.close() } catch (_err) { /* ignore */ }
         try { await browser.close() } catch (_err) { /* ignore */ }
         finalizeVideo()
-        await new Promise((resolve) => server.close(() => resolve()))
+        await closeServer()
       }
       return {
         page,
@@ -131,7 +142,7 @@ module.exports = defineAdapter({
       }
     } catch (err) {
       try { if (browser) await browser.close() } catch (_err) { /* ignore */ }
-      await new Promise((resolve) => server.close(() => resolve()))
+      await closeServer()
       throw err
     }
   },

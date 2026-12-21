@@ -20,10 +20,11 @@ function tempDir(t) {
 }
 
 function runCli(args, cwd) {
+  // H4（2026-12-21）：并发负载下 Edge 启动 / --repeat 3 可能接近 60s，放宽到 120s
   return spawnSync(process.execPath, [RUNNER_BIN, ...args], {
     cwd,
     encoding: 'utf8',
-    timeout: 60000,
+    timeout: 120000,
   })
 }
 

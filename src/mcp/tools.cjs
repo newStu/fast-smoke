@@ -250,6 +250,26 @@ async function listFlows(args, ctx, reportState) {
   return { cwd, pageBaseUrl, count: flows.length, flows }
 }
 
+/**
+ * H3（2026-12-21）：区分 spawnSync 的两种失败——超时被杀（result.error 为
+ * ETIMEDOUT 或带 signal）与子进程启动失败（ENOENT 等），不再把超时误报成启动失败。
+ * 返回 null 表示无启动/超时错误。
+ */
+function describeDryRunSpawnFailure(result, timeoutMs) {
+  const err = result && result.error ? result.error : null
+  const signal = result && result.signal ? result.signal : null
+  if (err && err.code === 'ETIMEDOUT') {
+    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（ETIMEDOUT）；可加大 timeoutMs 重试'
+  }
+  if (signal) {
+    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（signal=' + signal + '）；可加大 timeoutMs 重试'
+  }
+  if (err) {
+    return 'dry-run 子进程启动失败: ' + err.message
+  }
+  return null
+}
+
 /** dry-run（选择器分诊，秒级）：复用 bin/run.cjs --dry-run 子进程，跑完读报告回传。 */
 async function dryRunFlow(args, ctx, reportState) {
   const cwd = ctx.cwd
@@ -264,12 +284,8 @@ async function dryRunFlow(args, ctx, reportState) {
     encoding: 'utf8',
     timeout: timeoutMs,
   })
-  if (result.error) {
-    throw new McpToolError('dry-run 子进程启动失败: ' + result.error.message)
-  }
-  if (result.signal) {
-    throw new McpToolError('dry-run 超过 ' + timeoutMs + 'ms 被终止（signal=' + result.signal + '）；可加大 timeoutMs 重试')
-  }
+  const spawnFailure = describeDryRunSpawnFailure(result, timeoutMs)
+  if (spawnFailure) throw new McpToolError(spawnFailure)
   // flow 名校验已由 requireFlowParam 做过；报告路径固定 smoke-out/<name>.json
   const reportPath = path.join(cwd, 'smoke-out', path.basename(flow.abs, '.json') + '.json')
   if (!fs.existsSync(reportPath)) {
@@ -766,6 +782,7 @@ module.exports = {
   // 导出实现便于 node --test 直测（不经协议层）
   listFlows,
   dryRunFlow,
+  describeDryRunSpawnFailure,
   readReport,
   readEvents,
   startRun,

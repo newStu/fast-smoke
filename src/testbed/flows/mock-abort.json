@@ -5,10 +5,10 @@
   "target": "testbed",
   "steps": [
     { "op": "goto", "path": "/fixture.html" },
-    { "op": "wait", "target": "#mock-btn", "timeout": 2000 },
+    { "op": "wait", "target": "#mock-btn", "timeout": 5000 },
     { "op": "mock", "urlPattern": "/api/mock-target", "action": "abort" },
     { "op": "click", "target": "text=加载伪数据" },
-    { "op": "wait", "target": "text=mock-failed", "timeout": 2000 },
+    { "op": "wait", "target": "text=mock-failed", "timeout": 5000 },
     { "op": "assert", "target": "#mock-result", "text": "mock-failed" }
   ]
 }

@@ -493,6 +493,26 @@ function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks }) 
 }
 
 /**
+ * H4（2026-12-21）：步骤结束后等 in-flight 请求全部收到终态事件（response /
+ * requestfailed）再出网络摘要；无 in-flight 立即返回，长连接最多等 timeoutMs。
+ * @param {any} executor @param {number} [timeoutMs]
+ */
+async function waitForNetworkSettle(executor, timeoutMs) {
+  if (!executor || typeof executor.getNetworkState !== 'function') return
+  const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 0
+    ? Number(timeoutMs)
+    : C.DEFAULT_NETWORK_SETTLE_TIMEOUT_MS
+  if (limit <= 0) return
+  const deadline = Date.now() + limit
+  while (Date.now() < deadline) {
+    let state = null
+    try { state = await executor.getNetworkState() } catch (_err) { return }
+    if (!state || !state.inFlight) return
+    await delay(25)
+  }
+}
+
+/**
  * 执行一遍 flow（完整环境生命周期：preflight → live 控制服务 → launch → executor → locale → trace → steps → 收尾）。
  * shared 由 runFlow 组装：cwd / outDir / livePath / stream / keep / executorFactory 等。
  * 返回 { report, exitCode, control? }（落盘与 repeat 汇总由 runFlow 负责）。
@@ -519,6 +539,8 @@ async function executeRun(flow, shared) {
     saveState,
     controlPort,
     onControlReady,
+    closeTimeoutMs,
+    networkSettleTimeoutMs,
   } = shared
 
   const writer = createEventWriter({ flowName, livePath, stream, append: runIndex > 0, runIndex, totalRuns })
@@ -601,7 +623,25 @@ async function executeRun(flow, shared) {
     const closeHandle = async () => {
       if (handleClosed || keep) return
       handleClosed = true
-      try { await handle.close() } catch (_closeErr) {}
+      const timeoutMs = Number.isFinite(Number(closeTimeoutMs)) && Number(closeTimeoutMs) > 0
+        ? Number(closeTimeoutMs)
+        : C.DEFAULT_CLOSE_TIMEOUT_MS
+      let timer = null
+      try {
+        const outcome = await Promise.race([
+          Promise.resolve().then(() => handle.close()).then(() => 'ok', (err) => ({ err })),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), timeoutMs)
+          }),
+        ])
+        if (outcome === 'timeout') {
+          process.stderr.write('[smoke-run] adapter close 超过 ' + timeoutMs + 'ms 未完成，已跳过等待\n')
+        } else if (outcome && outcome.err) {
+          process.stderr.write('[smoke-run] adapter close 失败: ' + (outcome.err.message || outcome.err) + '\n')
+        }
+      } catch (_closeErr) { /* ignore */ } finally {
+        if (timer) clearTimeout(timer)
+      }
     }
 
     let executor
@@ -781,6 +821,11 @@ async function executeRun(flow, shared) {
       // stop 指令在最后一步执行期间到达：步骤跑完后同样按用户中止记账
       if (live && live.aborted && !envFailed) stoppedByControl = true
 
+      // H4（2026-12-21）：步骤结束后等网络事件（response / requestfailed）落定再出
+      // 网络摘要——DOM 已更新但 Playwright 事件回调可能晚到（mock-fulfill 计数 /
+      // mock-abort 状态偶发读到未完成条目）。有长连接时最多等上限时间。
+      await waitForNetworkSettle(executor, networkSettleTimeoutMs)
+
       let finalShot = null
       try {
         const abs = path.join(flowOutDir, 'final.png')
@@ -933,6 +978,8 @@ async function runFlow(flow, options = {}) {
     saveState: options.saveState,
     controlPort: options.controlPort,
     onControlReady: options.onControlReady,
+    closeTimeoutMs: options.closeTimeoutMs,
+    networkSettleTimeoutMs: options.networkSettleTimeoutMs,
   }
   const runs = []
   for (let runIndex = 0; runIndex < repeatCount; runIndex += 1) {

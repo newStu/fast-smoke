@@ -211,7 +211,7 @@ smoke-runner 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后�
 适配器是唯一的项目知识落点，导出 `defineAdapter({ name, preflight, launch, castLocale })`：
 
 - `preflight()` → `[{ check, ok, hint }]`：启动前查前置（构建产物在不在、服务起没起来），任一失败落退 2；
-- `launch()` → `{ page, close, baseUrl }`：起浏览器并打开入口页（Playwright page）；临时 profile / 临时端口由你管理，`close()` 负责清理；
+- `launch()` → `{ page, close, baseUrl }`：起浏览器并打开入口页（Playwright page）；临时 profile / 临时端口由你管理，`close()` 负责清理（杀整棵进程树 + 清临时目录；引擎等待 `close()` 有上限——默认 15s，超时 / 失败在 stderr 告警并继续，不让 run 卡死）；
 - `castLocale(page, locale)`：flow 带 `locale` 时切换语言（单语言页占位即可）。
 
 样板（静态站）在你项目 `scripts/smoke-adapter.cjs`；要接 Electron / dev server / 登录态，照契约改 launch 即可，公共核不感知项目类型。
@@ -376,7 +376,7 @@ module.exports = defineAdapter({
 ```
 
 - engine 在 `launch` 前调 `preflight()`；任一 `ok:false` 即退 2、不启动浏览器 / Electron，`envChecks` 放完整清单；preflight 抛错 / 非数组按单条失败。
-- `launch` 负责起进程；executor 拿到 `page` 后只走 Playwright page API。`--keep` 时引擎不调 `close()`。
+- `launch` 负责起进程；executor 拿到 `page` 后只走 Playwright page API。`--keep` 时引擎不调 `close()`。`close()` 必须杀整棵进程树（Windows 下 Electron 只杀主进程会留下 renderer / gpu 子进程占住 stdio 管道，Node 进程收尾不退出）；引擎侧等待 `close()` 默认上限 15s（`closeTimeoutMs` 可覆盖），超时 / 抛错在 stderr 告警但不改运行结论。
 - 静态站接入可直接用 `smoke-init` 生成的样板（`ROOT` / `ENTRY` 常量可经 `npx smoke-init --root <dir> --entry <file>` 指定，缺省自动探测 `dist/` / `build/` / `out/` / `public/` 等目录里的 `index.html`）；Electron / dev server / 需要登录态的应用按上面契约改写 `launch` 即可（起进程、临时 profile、清理都归适配器）。
 
 ## flow 文件（契约 v1）
@@ -429,7 +429,7 @@ smoke-out/<name>/trace.zip         # --trace / flow.trace
 smoke-out/<name>/video.webm       # --video（浏览器线适配器；context 关闭后归位）
 ```
 
-报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；设置了用例预期结果时带 `expected` / `expectedChecks`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`，`phase` 为 `setup` / `steps` / `expected`（预期结果检查）。
+报告字段：`kind/version/flow/target/pass/env/mode/envChecks/failedStep/steps/network/consoleErrors/screenshots/trace/video/durationMs`；设置了用例预期结果时带 `expected` / `expectedChecks`；失败步带 `reason/retried?/expected?/actual?/snapshot`；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`（顶层主体取第一遍）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`，`phase` 为 `setup` / `steps` / `expected`（预期结果检查）。步骤结束后引擎会等 in-flight 请求收到终态事件（response / requestfailed）再出 `network` 摘要（上限 1s，长连接不卡死），避免事件回调晚到导致计数 / 状态漏记。
 
 HTML 报告（`--report`）在冒烟场景表格前给出判定标记：**通过**（`✓`，确定成功：步骤与预期结果检查全部满足）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板未执行、dry-run 仅分诊、运行被停止，无法判定成功）；场景详情列不复述判定（只列步数 / 耗时 / 失败步 / 无失败步）。
 

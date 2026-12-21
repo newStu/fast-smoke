@@ -6,7 +6,7 @@
   "steps": [
     { "op": "goto", "path": "/fixture.html" },
     { "op": "assert", "target": "#title", "text": "Testbed Fixture" },
-    { "op": "wait", "target": "#remount-btn", "timeout": 1000 },
+    { "op": "wait", "target": "#remount-btn", "timeout": 5000 },
     { "op": "screenshot", "name": "tiny-shot" }
   ]
 }

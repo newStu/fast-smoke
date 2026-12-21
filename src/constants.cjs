@@ -15,6 +15,10 @@ module.exports = Object.freeze({
   DEFAULT_REQUEST_TIMEOUT_MS: 10000,
   /** --repeat 默认遍数 */
   DEFAULT_REPEAT: 1,
+  /** adapter.close() 收尾等待上限（H2，2026-12-21）：超时后不再等（避免 run 卡死不退出） */
+  DEFAULT_CLOSE_TIMEOUT_MS: 15000,
+  /** 步骤结束后等网络事件（response / requestfailed）落定的上限（H4，2026-12-21） */
+  DEFAULT_NETWORK_SETTLE_TIMEOUT_MS: 1000,
   /** 诊断包：请求尾部条数 */
   REQUEST_TAIL_LIMIT: 10,
   /** request-missing：已捕获请求尾部条数 */
