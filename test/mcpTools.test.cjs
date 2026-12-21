@@ -270,6 +270,8 @@ test('mcp tools：smoke_run_flow 参数校验（flow / adapter / 布尔开关 / 
   await rejects({ flow: 'demo', video: 1 }, /video 需要布尔值/)
   await rejects({ flow: 'demo', repeat: 0 }, /repeat/)
   await rejects({ flow: 'demo', repeat: 1.5 }, /repeat/)
+  await rejects({ flow: 'demo', stepInterval: -1 }, /stepInterval/)
+  await rejects({ flow: 'demo', stepInterval: 1.5 }, /stepInterval/)
   // 校验失败不产生 run 记录 / 不 spawn
   assert.equal(state.latestByFlow.size, 0)
 })
@@ -390,9 +392,10 @@ test('mcp tools：smoke_run_flow 起跑前清掉同名旧产物（防轮询误�
   writeFile(cwd, 'smoke-out/bad-flow.report.html', '<html></html>')
 
   const state = makeRunState()
-  const handle = await startRun({ flow: 'bad-flow' }, { cwd }, state)
+  const handle = await startRun({ flow: 'bad-flow', stepInterval: 30 }, { cwd }, state)
   assert.equal(handle.flow, 'bad-flow')
   assert.match(handle.hint, /未启用 report.*report: true/)
+  assert.match(handle.command, /--step-interval 30/)
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.live.jsonl')), false, '旧事件流应在起跑前清掉')
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.json')), false, '旧报告应在起跑前清掉')
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.report.html')), false)

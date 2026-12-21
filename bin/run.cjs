@@ -19,7 +19,7 @@ const { formatValidationErrors } = require('../src/flowSchema.cjs')
 const URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i
 
 const USAGE = [
-  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--report]',
+  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
@@ -35,6 +35,7 @@ const USAGE = [
   '  --control-port <N>     live 控制端口（缺省 39800 起后扫；0 = 随机）',
   '  --trace                用 Playwright tracing 产 smoke-out/<name>/trace.zip',
   '  --video                用 Playwright recordVideo 产 smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略）',
+  '  --step-interval <ms>   每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 --video 让过程画面看得清，最后一步也停留）',
   '  --report               跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌、点图放大）',
   '  --help                 显示本帮助',
 ].join('\n')
@@ -55,6 +56,7 @@ function parseArgs(argv) {
     live: false,
     trace: false,
     video: false,
+    stepInterval: undefined,
     report: false,
     controlPort: undefined,
     help: false,
@@ -68,6 +70,15 @@ function parseArgs(argv) {
     if (arg === '--live') { parsed.live = true; continue }
     if (arg === '--trace') { parsed.trace = true; continue }
     if (arg === '--video') { parsed.video = true; continue }
+    if (arg === '--step-interval' || arg.startsWith('--step-interval=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      const ms = Number(value)
+      if (value === undefined || value === '' || !Number.isInteger(ms) || ms < 0) {
+        return { error: '--step-interval 需要 ≥0 的整数毫秒' }
+      }
+      parsed.stepInterval = ms
+      continue
+    }
     if (arg === '--report') { parsed.report = true; continue }
     if (arg === '--list-steps') { parsed.listSteps = true; continue }
     if (arg === '--steps' || arg.startsWith('--steps=')) {
@@ -245,6 +256,7 @@ async function main(argv) {
       mode,
       trace: parsed.trace,
       video: parsed.video,
+      stepIntervalMs: parsed.stepInterval,
       storageState: parsed.storageState ? path.resolve(cwd, parsed.storageState) : undefined,
       saveState: parsed.saveState ? path.resolve(cwd, parsed.saveState) : undefined,
       reportHtml: parsed.report,

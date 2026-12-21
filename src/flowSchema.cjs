@@ -15,7 +15,7 @@ const FLOW_VERSION = 1
 
 const FLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SHOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'trace', 'setup', 'steps']
+const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'target', 'locale', 'baseUrl', 'viewport', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'trace', 'setup', 'steps']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
 
 /** 每个 op 允许的字段（不含 op 自身）。新增原语先在这里与 validateOp 补定义，再补方案表格。 */
@@ -407,6 +407,7 @@ function validateFlow(flow, options = {}) {
   if (flow.waitTimeout !== undefined) checkPositiveNumber(flow.waitTimeout, 'waitTimeout', errors, 'waitTimeout')
   if (flow.stallAfter !== undefined) checkPositiveNumber(flow.stallAfter, 'stallAfter', errors, 'stallAfter')
   if (flow.settledQuiet !== undefined) checkPositiveNumber(flow.settledQuiet, 'settledQuiet', errors, 'settledQuiet')
+  if (flow.stepInterval !== undefined) checkNonNegativeInteger(flow.stepInterval, 'stepInterval', errors, 'stepInterval')
   if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
 
   // 自动变量（pageUrl / lastFile，引擎运行时写入）视为已定义；参数已由步骤库展开期代入

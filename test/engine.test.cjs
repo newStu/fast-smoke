@@ -31,7 +31,7 @@ function makeHarness() {
     emitHandlers.push(args.onEvent)
     let attemptedOnce = false
     const handle = async (name, op) => {
-      calls.push({ name, op })
+      calls.push({ name, op, at: Date.now() })
       if (op && op.target === '#emit-env') args.onEvent({ type: 'console-error', channel: 'console', text: 'env-error-text' })
       if (op && op.target === '#always-page-error') throw new Error('fake page boom')
       if (op && op.target === '#first-page-error') {
@@ -118,6 +118,33 @@ async function run(flow, { adapter, harness, options = {} } = {}) {
     ...options.extra,
   })
 }
+
+test('stepInterval：每步结束后停留 N ms（flow 顶层），CLI 选项 stepIntervalMs 优先', async (t) => {
+  const tmp = makeTempDir(t)
+  const { adapter } = makeAdapter()
+  const harness = makeHarness()
+  const flow = makeFlow([
+    { op: 'click', target: '#a' },
+    { op: 'click', target: '#b' },
+    { op: 'click', target: '#c' },
+  ], { stepInterval: 50 })
+  const started = Date.now()
+  const result = await run(flow, { adapter, harness, options: { tmp } })
+  const elapsed = Date.now() - started
+  assert.equal(result.exitCode, 0)
+  const clicks = harness.calls.filter((c) => c.name === 'click')
+  assert.equal(clicks.length, 3)
+  assert.ok(clicks[1].at - clicks[0].at >= 45, '步间应至少停留 ~50ms: ' + (clicks[1].at - clicks[0].at))
+  assert.ok(elapsed >= 140, '三步各停留 50ms（含最后一步）: ' + elapsed)
+
+  const harness2 = makeHarness()
+  const fastFlow = makeFlow([{ op: 'click', target: '#a' }], { stepInterval: 0 })
+  const started2 = Date.now()
+  const result2 = await run(fastFlow, { adapter, harness: harness2, options: { tmp, extra: { stepIntervalMs: 60 } } })
+  const elapsed2 = Date.now() - started2
+  assert.equal(result2.exitCode, 0)
+  assert.ok(elapsed2 >= 55, 'stepIntervalMs 选项应优先于 flow 值: ' + elapsed2)
+})
 
 test('pass flow：事件流 / 报告 / 截图 / 环境事件不带步骤上下文', async (t) => {
   const tmp = makeTempDir(t)

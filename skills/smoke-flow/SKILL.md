@@ -1,18 +1,18 @@
 ---
 name: smoke-flow
-description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时使用——覆盖 PC 端（agent-console 部署版、learning-hub Electron）的真流程生成、batch / dry-run / live 交互、mock 拦截、trace 排查、失败诊断包阅读、AI 收尾判图，以及交付 / 验收选项提醒（HTML 报告 --report、关键节点截图、--video / --trace / --repeat 等影响面选项）与方案归档后的契约速查（tools/smoke-runner + 各项目 scripts/smoke-adapter.cjs + scripts/flows/*.json）。只要用户说「冒烟一下这个页面 / 给这个功能写冒烟 / 跑个 smoke flow / live 看看卡在哪 / mock 个接口测错误态 / dry-run 验一下选择器」，就先用本 skill；agent-service 行为面的真机冒烟走 agent-smoke，不是这里。
+description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时使用——覆盖真流程生成、batch / dry-run / live 交互、mock 拦截、trace 排查、失败诊断包阅读、AI 收尾判图，以及交付 / 验收选项提醒（HTML 报告 --report、关键节点截图、--video / --trace / --repeat 等影响面选项）与契约速查（smoke-runner + 项目 scripts/smoke-adapter.cjs + scripts/flows/*.json）。只要用户说「冒烟一下这个页面 / 给这个功能写冒烟 / 跑个 smoke flow / live 看看卡在哪 / mock 个接口测错误态 / dry-run 验一下选择器」，就先用本 skill。
 ---
 
 # smoke-flow —— 用流程 JSON 做 UI 冒烟
 
-> 公共核：`smoke-runner`（npm 包 `node_modules/smoke-runner/`；本仓库在 `tools/smoke-runner/`；唯一第三方依赖 `playwright-core@1.65.1`）。
-> 完整用法与契约：`smoke-runner/README.md`（本仓库 `tools/smoke-runner/README.md`；方案文档在仓库 `tools/docs/已处理/通用冒烟流程Runner方案.md`）。
-> 公共核零项目知识：适配器与 flow 归各项目所有。安装 npm 包即可用：`npm install -D smoke-runner` 会把本 skill 装到 `.claude/skills/smoke-flow/SKILL.md`（`npx smoke-init` 也会确保它在位；`--force-skill` 更新，`npx smoke-skill --force` 单独重装）。
+> 工具：`smoke-runner`（npm 包 `node_modules/smoke-runner/`；唯一第三方依赖 `playwright-core@1.65.1`）。
+> 完整用法与契约：`node_modules/smoke-runner/README.md`。
+> 公共核零项目知识：适配器与 flow 归各项目所有。安装 npm 包即装好本 skill（`.claude/skills/smoke-flow/SKILL.md`；`npx smoke-init` 也会确保它在位，`--force-skill` / `npx smoke-skill --force` 更新）。
 
 ## 红线（先过一遍）
 
 - **flow 文件按代码对待**：`evaluate` 可执行任意页面 JS，跑别人给的 flow 前先读一遍。
-- **只碰临时数据**：适配器负责临时 profile / 临时资料根 / 临时 userData，用完即删；不要指向用户真实课程目录。
+- **只碰临时数据**：适配器负责临时 profile / 临时资料根 / 临时 userData，用完即删；不要指向用户真实数据目录。
 - **不改存量手写冒烟**（`scripts/*-smoke.cjs`、`ui-smoke.cjs` 等继续有效）；新冒烟写 flow。
 - 产物（报告 / 截图 / `.live.jsonl` / `trace.zip`）落 `<cwd>/smoke-out/`，已 gitignore，**不进库**。
 - `evaluate` / control 通道是工具合法的逃生舱；不要为了一个选择器大量改业务组件（打点 `data-testid` 仅限高频/图标类锚点，且一个打点当轮要被 flow 消费）。
@@ -27,16 +27,16 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 - **`--trace`**：默认**关**——只在排查失败 / 卡死时开，体积大。
 - **`--repeat 3`**：验收 / 归档前**开**，日常迭代跑 1 遍即可。
 
-## 验收纪律（每次冒烟必守，2026-12-21 起）
+## 验收纪律（每次冒烟必守）
 
-写 flow / 步骤库时必须按这套验收强度，不满足视为流程没写完（真实案例：GameWiki 搜索跳转，只等标题文本被面板残留文本骗过 PASS，其实没跳转）：
+写 flow / 步骤库时必须按这套验收强度，不满足视为流程没写完（真实案例：搜索跳转只等标题文本被面板残留文本骗过 PASS，其实没跳转）：
 
 1. **强验收等「真实内容」**：跳转类动作先 `waitGone` 旧界面特征（如命令面板输入框消失），再等**业务内容**渲染（列头、文件行、业务文案），加载态/骨架屏/残留文本不算通过。
 2. **输入必须带值校验**：凡 `input` 写入，紧跟一条 evaluate 断言输入框 value === 期望值（展开期 `${param}` 已代入）。
 3. **最终断言走内容级**：截图前用 evaluate/组合断言页面文本包含业务特征（如列头「文件名」+ 文件行 `.wav`/`.md`），不是只等某个元素 visible。
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
-5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走（样例：`C:\Work\WeKnora\DataBrain-WeKnora-Frontend\scripts\smoke.README.md`）。
-6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾（2026-12-21 实录：漏加 `--report` 被用户追问）。
+5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。
+6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。
 
 ## 影响面大的选项（先想清楚再开）
 
@@ -45,6 +45,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 | `--report` | 产自包含 `smoke-out/<name>.report.html`（截图内嵌、点图放大） | **交付 / 验收必带**（MCP：`report: true`）；中间迭代可不带（未带时结束 stderr 会提示） |
 | `--video` | 录全过程 `smoke-out/<name>/video.webm`（**仅浏览器线适配器；Electron 线忽略**，`video:null`）；需先装 ffmpeg；文件大、略增耗时 | 只在用户要过程录屏、验证动画 / 闪烁 / 滚动问题、或功能级报告要挂视频时开（MCP：`video: true`）；普通结构验收别开 |
 | `--trace` | 产 `smoke-out/<name>/trace.zip`（Playwright trace，体积大） | 排查失败 / 卡死 / 时序问题时开；验收交付不需要（MCP：`trace: true`） |
+| `--step-interval <ms>` | 每步执行结束后停留 N ms 再走下一步（最后一步也停留；默认 0） | **配合 `--video` 必开**（建议 500–1200ms，按流程步数控制总时长），保证视频里每一步结果看得清；不录屏时保持 0 不拖慢验收 |
 | flow 内 `screenshot` 步骤 | 每步额外截 `smoke-out/<name>/<shot>.png` 并嵌入 HTML 报告 | **关键节点 / 每阶段各一张**（派发后、弹窗打开、筛选 / 搜索、空态、终态）；不要每步都加，报告臃肿且跑得慢 |
 | 自动截图（无需配置） | 每次运行必截 `final.png`（成败都截）；失败另截 `fail-step<N>.png` 并附诊断包 snapshot | 没有关闭开关；收尾判图先看 `final.png` / `fail-step*.png`，它们也是 HTML 报告的主要图像 |
 | `--repeat 3` | 连跑 3 遍、每遍完整重启（约 3× 时间） | **验收 / 归档前**才跑（MCP：`repeat: 3`）；日常迭代跑 1 遍 |
@@ -54,38 +55,31 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 | `--storage-state` / `--save-state` | 注入 / 保存登录态（Playwright storageState；远程线 / 浏览器线） | 远程线免登录：先跑登录 flow `--save-state`，业务 flow `--storage-state` 复用 |
 | `--steps` / `--param` | 复用 `*.steps.json` 步骤库 / 运行时参数（优先 use 条目字段 > `--param` > 步骤库默认） | 同一场景多处复用；不要为换测试数据改编排 |
 
-- **交付默认组合**：`npm run smoke -- scripts/flows/<name>.json --report --repeat 3`（关键节点截图写进 flow 的 `screenshot` 步骤；用户没要视频就不加 `--video`）；MCP 对应 `smoke_run_flow({ flow, report: true, repeat: 3 })`。
-- **flow 顶层也有影响面**：`viewport`（改断点 / 可见元素，失败先核对）、`locale`（启动期定死语言，适配器校验 `navigator.language`）、`trace:true`（等价 `--trace`）、`stopOnFailure`、`waitTimeout`（默认 10s）、`stallAfter`（默认 20s）。
+- **交付默认组合**：`npm run smoke -- scripts/flows/<name>.json --report --repeat 3`（关键节点截图写进 flow 的 `screenshot` 步骤；用户没要视频就不加 `--video`；要录屏就加 `--video --step-interval 800`）；MCP 对应 `smoke_run_flow({ flow, report: true, repeat: 3 })` / `smoke_run_flow({ flow, report: true, video: true, stepInterval: 800 })`。
+- **flow 顶层也有影响面**：`viewport`（改断点 / 可见元素，失败先核对）、`locale`（启动期定死语言，适配器校验 `navigator.language`）、`trace:true`（等价 `--trace`）、`stepInterval`（每步最小停留 ms，CLI `--step-interval` 优先）、`stopOnFailure`、`waitTimeout`（默认 10s）、`stallAfter`（默认 20s）。
 
 ## 项目入口（适配器线）
 
 | 项目 | 适配器 | 跑 flow | 前置 |
 | --- | --- | --- | --- |
 | 你的项目（npm） | `scripts/smoke-adapter.cjs`（`npx smoke-init` 铺） | `cd <项目> && npm run smoke -- scripts/flows/<name>.json --report` | `npm i -D smoke-runner`；静态目录已构建；非静态站按 README「适配器契约」改写 `launch` |
-| agent-console | `tools/agent-console/scripts/smoke-adapter.cjs` | `cd tools/agent-console && npm run smoke -- scripts/flows/<name>.json` | agent-service 在线（discovery `/agent-service/data/agent-service.json` 或 `AGENT_CONSOLE_*`）；`npm run build && npm run deploy`；Edge channel `msedge`；令牌有效 |
-| learning-hub | `tools/learning-hub/scripts/smoke-adapter.cjs` | `cd tools/learning-hub && npm run smoke -- scripts/flows/<name>.json` | `dist/web/index.html` 已构建（`npm run build`）；Electron 依赖已装 |
-| mycompany | `tools/mycompany/scripts/smoke-adapter.cjs` | `cd tools/mycompany && npm run smoke -- scripts/flows/<name>.json` | `out/` 已构建（`npm run build`）；Electron 依赖已装；Node 22（临时目录含中文任务目录，高版本 rmSync 静默 no-op）；适配器强制 `MYCOMPANY_MOCK_AGENT=1` 只跑 mock 替身 |
-| 自测/testbed | `tools/smoke-runner/src/testbed/adapter.cjs` | `cd tools/smoke-runner && npm test` | 本机 Edge，离线本地静态页 |
-| 远程测试环境（无源码，V2） | 内置（无需适配器文件） | `node tools/smoke-runner/bin/run.cjs --url https://<测试环境> <flow.json>` | 本机 Edge + 环境可达（不可达退 2，`envChecks` 里 `remote.reachable`） |
+| 远程测试环境（无源码，V2） | 内置（无需适配器文件） | `node node_modules/smoke-runner/bin/run.cjs --url https://<测试环境> <flow.json>` | 本机 Edge + 环境可达（不可达退 2，`envChecks` 里 `remote.reachable`） |
 
-> 后四行是本仓库项目示例（适配器都在各项目 `scripts/smoke-adapter.cjs`）；你的项目用第一行同款命令（npm 安装后的 bin：`smoke-run` / `smoke-init` / `smoke-skill`）。
+通用 CLI：`node node_modules/smoke-runner/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--list-steps] [--keep] [--repeat N] [--dry-run | --live] [--control-port N] [--trace] [--video] [--step-interval N] [--report] [--storage-state <file> | --save-state <file>]`（npm 安装后的 bin：`smoke-run` / `smoke-init` / `smoke-skill`；`--video` 录过程 video.webm，仅浏览器线适配器，前置 playwright ffmpeg：`node node_modules/playwright-core/cli.js install ffmpeg`，按 browsers.json 的 ffmpeg revision 精确判定——旧 revision 目录不算数，缺时 stderr 打原因与安装命令；`--step-interval <ms>` 每步结束后最小停留毫秒（配合 `--video`）；`--report` 跑完产自包含 HTML 报告 `<name>.report.html`，截图点图放大）
 
-通用 CLI：`node tools/smoke-runner/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--list-steps] [--keep] [--repeat N] [--dry-run | --live] [--control-port N] [--trace] [--video] [--report] [--storage-state <file> | --save-state <file>]`（`--video` 录过程 video.webm，仅浏览器线适配器，前置 playwright ffmpeg：`node tools/smoke-runner/node_modules/playwright-core/cli.js install ffmpeg`，按 browsers.json 的 ffmpeg revision 精确判定——旧 revision 目录不算数，缺时 stderr 打原因与安装命令；`--report` 跑完产自包含 HTML 报告 `<name>.report.html`，截图点图放大）
-公共核自带测试：`cd tools/smoke-runner && npm test`（node test，真 Edge testbed 回归 + 假 executor 协议层 + live + 远程线 e2e + 步骤库）。
-
-## 步骤库（开发给测试的独立步骤库，use 组合；2026-12-21 起）
+## 步骤库（开发给测试的独立步骤库，use 组合）
 
 开发给一份 `*.steps.json`（`{ kind:'smoke-steps', version:1, steps:{ 名字:{ description?, requires?, params?, steps:[op...] } } }`），flow 只写 `{ "use": "步骤名" }` 组合；`upload` op 走 Playwright 原生 filechooser（点 target → 选文件）。
 
 - 看可选步骤：`run.cjs --steps <steps.json> --list-steps`（名称 / 参数默认 / requires）。
-- 参数默认全自动：use 条目字段 > `--param k=v` > `SMOKE_PARAM_<NAME>` > 步骤库默认值 > 自动变量；表单值在 use 条目上写（`{ "use":"pick-file", "file":"D:/我的.md" }`）。
+- 参数默认全自动：use 条目字段 > `--param k=v` > `SMOKE_PARAM_<NAME>` > 步骤库默认值 > 自动变量；表单值在 use 条目上写（`{ "use":"pick-file", "file":"test.md" }`）。
 - 自动变量（不用传）：`${pageUrl}`（goto/click 后当前 URL）、`${lastFile}`（upload 后最后一个文件的 basename）。
 - `requires`：本步骤前必须先执行的步骤（乱序报错）；步骤库内不允许嵌套 use。
 - 写 flow 时优先「选步骤库的步骤」，不要自己复制粘贴里面的选择器/路径。
 
-## 远程线（零项目文件跑测试环境，2026-12-21 起）
+## 远程线（零项目文件跑测试环境，V2）
 
-测试同学 / AI 手里没有源码与构建产物、只有一个部署好的测试环境 URL 时：
+手里没有源码与构建产物、只有一个部署好的测试环境 URL 时：
 
 1. flow JSON **不写 `baseUrl`**（推荐），地址从 `--url` 注入——同一个 flow 换环境只换 `--url`；flow 里写了 `baseUrl` 也能跑（回退），但 `--url` 同时给出时胜出（stderr 提示覆盖），避免打错环境。
 2. 任意空目录放 flow 即可跑，内置适配器（`src/remoteAdapter.cjs`）headless Edge 直连，不起本地服务；V1 能力全可用（`--dry-run` 对远程页面只找不点、`mock` 浏览器层拦接口、`--trace` / `--repeat` / `--report`）；`flow.target` 任意（不校验适配器名）。
@@ -120,7 +114,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 | `move` | `target` 或 `x,y` | hover / 鼠标移动 |
 | `input` | `target`、`value`，可选 `clear:false`、`pressEnter` | fill 原生输入；`pressEnter` 追加 Enter |
 | `key` | `key`、`modifiers?`（`Control/Ctrl/Shift/Alt/Meta`） | 键盘 |
-| `selectOption` | `target`、`label`、`optionTarget?`（默认 `[role="option"]`，naive-ui 常用 `.n-base-select-option`） | 点开下拉 → 等选项 → 按归一化文本点项 |
+| `selectOption` | `target`、`label`、`optionTarget?`（默认 `[role="option"]`） | 点开下拉 → 等选项 → 按归一化文本点项 |
 | `scroll` | `target` + `to:'top'/'bottom'` 或 `x/y` | 滚到顶/底或滚轮 |
 | `wait` | `target`、`state?:'visible'/'existent'`、`timeout?` | auto-wait 可见/存在 |
 | `waitGone` | `target`、`timeout?` | 等元素不可见（遮罩消失 / 列表清空） |
@@ -139,7 +133,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 ## live 模式配方（卡死诊断 / 现场试探）
 
 1. **后台跑**：把 runner 作为后台任务起，stderr 落文件（stdout 是事件流 JSONL，可另落文件或丢弃）：
-   `node tools/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json --live > out/events.jsonl 2> out/stderr.log`
+   `node node_modules/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json --live > out/events.jsonl 2> out/stderr.log`
 2. **取控制入口**：读 `stderr.log` 的
    `[smoke-run] live control ready: http://127.0.0.1:<port>/command token=<token> header=x-smoke-token`
    （token 只在 stderr；不要放进 URL query，必须 `x-smoke-token` 自定义头；只绑 127.0.0.1 且 Host 需本机）。
@@ -157,18 +151,18 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 5. **stalled 处置**：收到 `stalled` / `state.stalled===true` → `state` 拿现场截图与 DOM 摘要 → 用 `op` 试一试（读数、点一下遮蔽元素）→ `resume` 继续；若同一个 sleep/等待仍无进展会再次 stalled（每轮 `stallAfter` 一报）；`--live` 与 `--repeat` / `--dry-run` 互斥。live 收到 `step-fail` 默认暂停等指令，`resume` 后按 `stopOnFailure` 收尾或继续。
 6. 会话侧就把 runner 当后台任务；会话结束记得 `stop` 或杀树，别留孤儿浏览器 / Electron。
 
-## 游戏场景配方（场景编排，2026-12-19 起）
+## 游戏场景配方（场景编排）
 
-游戏类 UI（状态在 canvas / 闭包、键盘驱动、时序敏感）不走「找 DOM 元素断言」的路子，走**场景编排**：JSON 定义「初始局面 + 时间轴动作 + 期望结果」，游戏按 JSON 摆局面，冒烟按 JSON 演剧本。完整样板见 [projects/snake-game/README.md](../../../projects/snake-game/README.md)，三件套可复制：
+游戏类 UI（状态在 canvas / 闭包、键盘驱动、时序敏感）不走「找 DOM 元素断言」的路子，走**场景编排**：JSON 定义「初始局面 + 时间轴动作 + 期望结果」，游戏按 JSON 摆局面，冒烟按 JSON 演剧本。
 
 1. **受控场景入口（游戏侧）**：`window.__scene = { apply(board), state() }`，用 `?smoke=1` 之类的 URL 门禁挂载，不带参数整段不存在。`apply` 按 JSON 摆初始局面并 stub `Math.random`（固定种子 LCG）让后续随机确定可复现；`state()` 只返回**语义视图**（`score` / `dead` / `dir`…），断言不碰内部实现结构。
-2. **场景 → flow 编译器（项目侧）**：场景 JSON（`board` / `actions[{at,key}]` / `settleMs` / `expect`）编译成 flow：`evaluate` 调 `apply` → `sleep` 差值 + `key` 时间轴 → `evaluate` 读 `state()` → 每条 expect 一个「不满足就 throw」的 evaluate（落 page-error 诊断包，expected/actual 进报告）。未知 expect 字段编译期报错（拼错悄悄丢断言比失败危险）。样板 `projects/snake-game/scripts/scenario-to-flow.cjs`（node --test 直测）。
-3. **最薄静态站适配器**：临时 http 服务 + headless Edge 开 `?smoke=1`，与 testbed 适配器同构。样板 `projects/snake-game/scripts/smoke-adapter.cjs`。
+2. **场景 → flow 编译器（项目侧）**：场景 JSON（`board` / `actions[{at,key}]` / `settleMs` / `expect`）编译成 flow：`evaluate` 调 `apply` → `sleep` 差值 + `key` 时间轴 → `evaluate` 读 `state()` → 每条 expect 一个「不满足就 throw」的 evaluate（落 page-error 诊断包，expected/actual 进报告）。未知 expect 字段编译期报错（拼错悄悄丢断言比失败危险）。
+3. **最薄静态站适配器**：临时 http 服务 + headless Edge 开 `?smoke=1`，与 testbed 适配器同构。
 
-时序模型有两种，按游戏选（同骨架两份样板）：
+时序模型有两种，按游戏选：
 
-- **实时 tick 型**（贪吃蛇，样板 [projects/snake-game](../../../projects/snake-game/)）：`actions` 带 `at` 毫秒时间轴，编译成 `sleep` 差值 + `key`；expect 面是 score / dead / dir 这类演化语义。
-- **回合制**（2048，样板 [projects/2048-game](../../../projects/2048-game/)）：keydown 同步落定，`actions` 就是纯按键序列，**无 sleep 无截图**，没有时序漂移问题；expect 面加 `grid` 逐格对比（盘面本身是游戏语言，不算实现耦合）。
+- **实时 tick 型**：`actions` 带 `at` 毫秒时间轴，编译成 `sleep` 差值 + `key`；expect 面是 score / dead / dir 这类演化语义。
+- **回合制**：keydown 同步落定，`actions` 就是纯按键序列，**无 sleep 无截图**，没有时序漂移问题；expect 面加 `grid` 逐格对比（盘面本身是游戏语言，不算实现耦合）。
 
 时序铁律（吃过亏的）：
 
@@ -199,12 +193,12 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
   - 每步 detail：`would click: found 1 (visible)` / `would click: found 2 (hidden)` / `skipped (dry-run): mock（不注册路由）` / `pending (loading|cascade): ...` / `would click: 0 matches (suspect) for <target>`。
   - 0 matches 三分判据（按序）：① 有 in-flight 或 `settledQuiet` 内刚有请求完成 → `pending (loading)`；② 更早派发 op 已 0 matches → `pending (cascade)`；③ 网络静默且更早派发全命中 → `suspect`（步骤失败 `reason:'selector-suspect'`，退出 1）。
   - 报告 `mode:'dry-run'`、`pending[]`；`pass` 仅代表「没有 suspect 且只读步骤通过」，不代表功能正确。**依赖前序点击后才出现的只读 wait/assert 会如实挂起**（因为没真点），这是预期语义——整条功能验收要跑 batch；dry-run 专门在写 flow 时秒级抓 class 写错 / 等待态问题。`evaluate.save` 在 dry-run 里置占位 `<dry-run>`。
-- **`mock`（错误态 / 空态 / 离线重试）**：`mock` 放在会触发请求的步骤之前；SPA 已在 launch 时加载过初始数据的（如 agent-console 首屏 `/runs`），要 `goto` 带查询参数触发整页 reload 让首屏请求也被拦截（例：`/agent/console/?mock=1#/runs`）。`fulfill` 用 `json` 或 `bodyFile`（相对 cwd，按扩展名推 Content-Type）；`abort` 让 fetch reject；`clear:true`（仍带 `action` 字段）按原 `urlPattern` 卸载该 pattern 的全部 mock 路由。网络捕获仍旁听记录（abort 记 status 0）。
+- **`mock`（错误态 / 空态 / 离线重试）**：`mock` 放在会触发请求的步骤之前；SPA 已在 launch 时加载过初始数据的，要 `goto` 带查询参数触发整页 reload 让首屏请求也被拦截（例：`/app/?mock=1`）。`fulfill` 用 `json` 或 `bodyFile`（相对 cwd，按扩展名推 Content-Type）；`abort` 让 fetch reject；`clear:true`（仍带 `action` 字段）按原 `urlPattern` 卸载该 pattern 的全部 mock 路由。网络捕获仍旁听记录（abort 记 status 0）。
 - **`trace`（人的排查面）**：`--trace` 或 flow `trace:true` → `smoke-out/<name>/trace.zip`（路径在报告 `trace` 与 `done.trace`）；用 `npx playwright show-trace smoke-out/<name>/trace.zip` 看逐步快照 / 网络 / console。
-- **功能级报告（`bin/feature.cjs`）**：功能 = 多个功能点（每点一条 flow）。先逐 flow 跑冒烟（可带 `--report --video`），再写清单 `<项目>/scripts/flows/<feature>.feature.json`（`{kind:'smoke-feature', name, points:[{file,title,desc}], pending, issues, fixes}`）并跑 `node tools/smoke-runner/bin/feature.cjs <feature.json>`（项目根 cwd）→ 产五板块 `smoke-out/<name>.feature.html`（整体效果/验收表格/待确定项/遇到的问题/修复情况；「查看详情」指向各点 .report.html）。
-- **数据看板（`bin/dashboard.cjs`）**：`node tools/smoke-runner/bin/dashboard.cjs`（仓库根跑，缺省聚合三项目；`--roots` 换项目根清单、`--out` 换输出目录，缺省 `tools/smoke-runner/report-out/`）→ `dashboard.html` 数据看板（tiles / 运行明细按项目分组 / 耗时 / op 分布 / 最慢步骤 / 未通过与挡板带 envChecks，详情链到各 flow `.report.html`）。跑完冒烟想「看整体盘面」用它，不用再手填 DATA。
-- **`--video / --report（交付面）**：`--video` 给场景表挂过程视频（浏览器线适配器支持；缺 ffmpeg 自动降级不录制）；`--report` 自动产 HTML 冒烟报告（标题/介绍/场景表格/步骤明细/待确定点，图可点击放大），随公共核迁移自带，无需各项目单独配；未带 `--report` 结束时 stderr 会提示「未生成 HTML 报告」及补加方式（2026-12-21 起）。
-- **`--repeat 3`（验收）**：每遍完整重启环境，只比结论（pass / failedStep / exitCode），报告 `repeat:{count,consistent,runs[],steps[{minMs,maxMs}]}`；结论不一致整体 fail。归档前 / 写完后验收再跑（是 3× 时间，不是每次迭代都跑）。
+- **功能级报告（`bin/feature.cjs`）**：功能 = 多个功能点（每点一条 flow）。先逐 flow 跑冒烟（可带 `--report --video`），再写清单 `<项目>/scripts/flows/<feature>.feature.json`（`{kind:'smoke-feature', name, points:[{file,title,desc}], pending, issues, fixes}`）并跑 `node node_modules/smoke-runner/bin/feature.cjs <feature.json>`（项目根 cwd）→ 产五板块 `smoke-out/<name>.feature.html`（整体效果/验收表格/待确定项/遇到的问题/修复情况；「查看详情」指向各点 .report.html）。
+- **数据看板（`bin/dashboard.cjs`）**：`node node_modules/smoke-runner/bin/dashboard.cjs`（项目根 cwd，缺省聚合 cwd 下 `smoke-out/`；`--roots` 换项目根清单、`--out` 换输出目录）→ `dashboard.html` 数据看板（tiles / 运行明细按项目分组 / 耗时 / op 分布 / 最慢步骤 / 未通过与挡板带 envChecks，详情链到各 flow `.report.html`）。跑完冒烟想「看整体盘面」用它，不用再手填 DATA。
+- **`--video / --report（交付面）**：`--video` 给场景表挂过程视频（浏览器线适配器支持；缺 ffmpeg 自动降级不录制）；`--report` 自动产 HTML 冒烟报告（标题/介绍/场景表格/步骤明细/待确定点，图可点击放大），随公共核迁移自带，无需各项目单独配；未带 `--report` 结束时 stderr 会提示「未生成 HTML 报告」及补加方式。
+- **`--repeat 3`（验收）**：每遍完整重启环境，只比结论（pass / failedStep / exitCode），报告 `repeat:{count,consistent,runs[],steps[{minMs,maxMs}]}`；结论不一致整体 fail。验收 / 交付前再跑（是 3× 时间，不是每次迭代都跑）。
 - **`--keep`**：保留进程排查（默认跑完即杀并清临时目录）。
 
 ## MCP 服务（smoke-runner MCP，`bin/mcp.cjs`）
@@ -212,15 +206,17 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
 工具面：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_feature_report`。
 
 - **交付 / 验收必带 `report: true`**：`smoke_run_flow({ flow, report: true })` 才会产 `smoke-out/<flow>.report.html`；漏传不产 HTML，句柄里 `hint` 会提醒（`reportHtmlPath` / `reportHtmlUrl` 为 null）。
+- `smoke_run_flow` 同样支持 `video: true`、`stepInterval: 800`（配 `video` 保证录屏细节）、`trace: true`、`repeat: 3`。
 - `smoke_read_report` 返回 `reportHtml`（同名 `.report.html` 存在时给可打开地址）；为 null 时看 `reportHtmlHint`，需要 HTML 报告就重跑并带 `report: true`（CLI 对应 `--report`）。
 - 标准流程：`smoke_run_flow` → `smoke_read_events({ flow, offset })` 轮询到 `hasDone` → `smoke_read_report` 取最终报告与 HTML 地址；功能级用 `smoke_feature_report` 聚合 `.feature.html`。
 - 工具描述与 `README.md` 同口径；改 MCP 返回字段 / 工具描述时同步本节。
 
 ## 常见环境坑
 
-- node 用 **26.11.1**：shell 没有时先 `eval "$(fnm env)" && fnm use 26.11.1`。
-- agent-console：`npm run build && npm run deploy` 后才有新 dist；改后端路由 / 模块要重启 dev 后端；服务重启会轮换令牌，适配器每次从 discovery 现读。naive-ui 下拉的选项用 `.n-base-select-option`（不是 `[role=option]`）。
-- agent-console 适配器 launch 已打开 `/agent/console/` 且 SPA 默认落 `#/runs`：同页面 hash `goto` 只是路由切换（不重载）；要等首屏请求被 mock 需整页 reload。
-- learning-hub：适配器用 `_electron.launch`（Playwright 会在入口前插 `--inspect=0`/`--remote-debugging-port=0`，`_smoke-electron-main.cjs` 已按脚本后缀找入口）；启动默认等开屏淡出（`body` 去掉 `is-booting`）。Hub 启动时 `/api/git/install/current`、`/api/video/install/current` 404 是基线噪声，会进 `consoleErrors`，别按空数组断言。`stalled` 检测不观察 attribute 变化（Playwright 截图会临时改 INPUT style，已规避）。
-- learning-hub 截图走 **Electron 原生 `webContents.capturePage()`**（适配器把返回 page 的 `screenshot` 换成原生抓帧，其余 API 透传，fullPage 与视口截图同形）：离屏（`HUB_SMOKE_SILENT` 哨位）窗口命中后台 / 遮挡节流后，CDP `page.screenshot` 等不到合成面呈现的新帧会 **30s 挂死**——2026-12-19 编码工作台 flow 实机复现（rAF 探针 1s 仅 2 帧、同一时刻 evaluate 与诊断截图都正常），不要把适配器改回 CDP 截图；诊断症状「step screenshot 超时 + 同刻诊断截图成功 + done 前 fullPage 再超时」即此坑。
+- Node ≥ 18（建议 22 LTS）；`--video` 需 Playwright 自己的 ffmpeg（按 browsers.json revision 匹配，缺时自动降级不录制）。
+- **「按钮点了没反应」**：先强刷页面排除旧资源缓存，再排查；`--dry-run` 显示 `suspect` 说明选择器真没匹配上。
+- **SPA 首屏请求要 mock 时**：`goto` 的 URL 加一个查询参数触发整页 reload，否则 launch 时的首屏请求拦不到；同页面 hash `goto` 只是路由切换不重载。
+- **`assert` 是即时断言**：刚点击完就 assert 可能跑在渲染前面，用 `wait` 先等元素，或 `waitGone` 等遮罩。
+- **`:hover` 展开的菜单**：用 `move` 到触发元素再 `click`，不要直接点隐藏项。
+- **Electron 场景**：截图优先走 Electron 原生 `webContents.capturePage()`（CDP `page.screenshot` 在离屏 / 遮挡节流时可能等不到新帧而挂死）；`stalled` 检测看 DOM / 状态变化，不观察 attribute（Playwright 截图会临时改元素 style）。
 - `--control-port` 仅 `--live` 用（缺省 39800 起扫，0=随机）；控制通道只接受 `POST /command` + `Host` 本机 + `x-smoke-token` 头，token 进 query 无效。

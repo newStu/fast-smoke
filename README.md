@@ -251,6 +251,8 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
 #                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；按 playwright-core/browsers.json 的 ffmpeg revision 精确检测，
 #                       缺 ffmpeg 时适配器降级为不录制（video:null）并在 stderr 打原因 + 安装命令
+#   --step-interval <ms> 每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 --video 让过程画面看得清，最后一步也停留；
+#                       也可在 flow 顶层写 stepInterval，CLI 优先）
 #   --report            跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌 base64、点图放大；派生件，重渲染覆盖人工改动）
 #                       未带 --report 时结束时 stderr 会提示「未生成 HTML 报告」及补加方式（不阻断运行）
 
@@ -306,7 +308,7 @@ printf '%s\n' \
 | `smoke_dry_run` | `flow`（必填）/ `adapter?`（缺省 `scripts/smoke-adapter.cjs`）/ `timeoutMs?` | `{ exitCode, report, address, pageBaseUrl }`：复用 `bin/run.cjs --dry-run` 子进程，秒级，报告带 `pending[]` |
 | `smoke_read_report` | `flow` 或 `path`（二选一） | `{ path, bytes, report, address, reportHtml, reportHtmlHint, pageBaseUrl }`：读 `smoke-out/<flow>.json` 或 cwd 内相对 path（≤5MB）；该 flow 是本 server 起的后台 run 且事件流已有 `done` 时先等子进程落完报告再读；`reportHtml` 为同场景 `.report.html` 存在时的地址对象（仅当以 `report:true` / `--report` 跑过才有；为 null 时看 `reportHtmlHint`） |
 | `smoke_read_events` | `flow` 或 `path` + `offset?`（字节游标）/ `limit?` | `{ path, fileSizeBytes, events[], nextOffset, truncated, hasDone, run? }`：增量批读 JSONL；半行留到下次；`hasDone` 见 `done` 即终态；`run` 为对应后台 run 状态（runId / pid / alive / exitCode / logPath；未落 done 就非零退出时附 `logTail`） |
-| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
+| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `stepInterval?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；`stepInterval` = `--step-interval <ms>`（每步最小停留，配合 video 用）；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
 | `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, htmlAddress, pageBaseUrl, stderr }`：同步 spawn `bin/feature.cjs` 聚合五板块功能报告；`htmlAddress` 同地址对象；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
 
 - **产物地址对象**：`{ path, absPath, fileUrl, url }`——`path` 为 cwd 内相对 POSIX 路径；`absPath` 本机绝对路径；`fileUrl` 是 `file:///…`（恒可用）；`url` 是报告页服务的 `http://127.0.0.1:<port>/…`（仅产物在 `smoke-out/` 下且服务可用时非空；`pageBaseUrl` 为首页（看板式报告列表）`http://127.0.0.1:<port>/`）。中文文件名自动 percent-encoding。
@@ -379,7 +381,7 @@ module.exports = defineAdapter({
 
 ## flow 文件（契约 v1）
 
-顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
+顶层：`kind:'smoke-flow'`、`version:1`、`name`（安全文件名）、`target?`、`locale?`、`baseUrl?`、`viewport?`、`stopOnFailure?`（默认 true）、`waitTimeout?`（默认 10000）、`stallAfter?`（默认 20000）、`settledQuiet?`（默认 2000）、`stepInterval?`（每步结束后最小停留毫秒，默认 0；CLI `--step-interval` 优先）、`trace?`（布尔）、`setup?[]`、`steps[]`（非空）。
 
 op 清单与细节：
 

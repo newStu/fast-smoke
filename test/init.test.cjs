@@ -88,12 +88,18 @@ test('smoke-init CLI：铺接入样板时同步安装 skill；重跑跳过、--f
   assert.equal(fs.readFileSync(dst, 'utf8'), fs.readFileSync(skillSource(), 'utf8'))
 })
 
-test('仓库 .claude/skills/smoke-flow/SKILL.md 与包内 skills/smoke-flow/SKILL.md 保持一致', () => {
-  const repoSkill = path.join(__dirname, '..', '..', '..', '.claude', 'skills', 'smoke-flow', 'SKILL.md')
-  assert.equal(fs.existsSync(repoSkill), true, '仓库 skill 不存在: ' + repoSkill)
-  assert.equal(
-    fs.readFileSync(repoSkill, 'utf8'),
-    fs.readFileSync(skillSource(), 'utf8'),
-    '两份 SKILL.md 不一致：以 .claude/skills/smoke-flow/SKILL.md 为准同步到 tools/smoke-runner/skills/smoke-flow/SKILL.md',
-  )
+test('包内分发用 SKILL.md 不含项目专属信息（通用版）且含交付提醒', () => {
+  const text = fs.readFileSync(skillSource(), 'utf8')
+  const forbidden = [
+    'agent-console', 'learning-hub', 'mycompany', 'MyCompany', 'agent-smoke',
+    'agent-service', 'WeKnora', 'tools/docs', 'tools/smoke-runner',
+    'projects/snake-game', 'projects/2048-game', 'fnm', '26.11.1', '本仓库',
+  ]
+  for (const token of forbidden) {
+    assert.equal(text.includes(token), false, 'npm 分发 skill 不应含项目专属信息: ' + token)
+  }
+  assert.match(text, /--report/)
+  assert.match(text, /--step-interval/)
+  assert.match(text, /report: true/)
+  assert.match(text, /screenshot/)
 })

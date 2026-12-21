@@ -488,6 +488,13 @@ async function startRun(args, ctx, runState, reportState) {
   const report = readBoolArg(args.report, 'report')
   const trace = readBoolArg(args.trace, 'trace')
   const video = readBoolArg(args.video, 'video')
+  let stepInterval = null
+  if (args.stepInterval !== undefined) {
+    stepInterval = Number(args.stepInterval)
+    if (!Number.isInteger(stepInterval) || stepInterval < 0) {
+      throw new McpToolError('stepInterval 需要 ≥0 的整数毫秒')
+    }
+  }
   let repeat = 1
   if (args.repeat !== undefined) {
     repeat = Number(args.repeat)
@@ -520,6 +527,7 @@ async function startRun(args, ctx, runState, reportState) {
   if (report) cliArgs.push('--report')
   if (trace) cliArgs.push('--trace')
   if (video) cliArgs.push('--video')
+  if (stepInterval !== null) cliArgs.push('--step-interval', String(stepInterval))
   if (repeat > 1) cliArgs.push('--repeat', String(repeat))
 
   const logFd = fs.openSync(logAbs, 'w')
@@ -715,6 +723,7 @@ function defineMcpTools(ctx) {
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
           report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
           video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
+          stepInterval: { type: 'integer', description: '可选：--step-interval <ms>，每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 video 让过程画面看得清）' },
           trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },
           repeat: { type: 'integer', description: '可选：--repeat N（验收连跑，≥1）' },
         },

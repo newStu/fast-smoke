@@ -12,6 +12,7 @@
  * - batch（默认）/ dry-run（只找不点 + 0 matches 三分判据）/ live（控制通道 + stall 暂停）。
  * - trace（flow.trace 或 --trace）产 `smoke-out/<name>/trace.zip`。
  * - video（--video）→ 适配器录制过程，收尾归位 `smoke-out/<name>/video.webm`（Electron 适配器不支持，报告 video 为 null）。
+ * - stepInterval / --step-interval：每步结束后停留 N ms 再走下一步（录屏保证细节可见；默认 0）。
  * - 报告落 `smoke-out/<name>.json`；事件流落 `smoke-out/<name>.live.jsonl`。
  */
 
@@ -513,6 +514,7 @@ async function executeRun(flow, shared) {
     totalRuns,
     traceRequested,
     video,
+    stepIntervalMs,
     storageState,
     saveState,
     controlPort,
@@ -526,6 +528,9 @@ async function executeRun(flow, shared) {
 
   const stallAfter = flow.stallAfter !== undefined ? flow.stallAfter : C.DEFAULT_STALL_AFTER_MS
   const settledQuiet = flow.settledQuiet !== undefined ? flow.settledQuiet : C.DEFAULT_SETTLED_QUIET_MS
+  const stepInterval = stepIntervalMs !== undefined
+    ? Number(stepIntervalMs)
+    : (flow.stepInterval !== undefined ? flow.stepInterval : 0)
   const traceEnabled = flow.trace === true || traceRequested === true
 
   let live = null
@@ -766,6 +771,9 @@ async function executeRun(flow, shared) {
             aborted = true
           }
         }
+        if (stepInterval > 0 && mode !== 'dry-run' && !aborted) {
+          await delay(stepInterval)
+        }
       }
       // stop 指令在最后一步执行期间到达：步骤跑完后同样按用户中止记账
       if (live && live.aborted && !envFailed) stoppedByControl = true
@@ -878,6 +886,12 @@ async function runFlow(flow, options = {}) {
   if (mode === 'live' && repeatCount > 1) {
     throw new Error('runFlow: live 模式不支持 --repeat')
   }
+  if (options.stepIntervalMs !== undefined) {
+    const value = Number(options.stepIntervalMs)
+    if (!Number.isFinite(value) || value < 0) {
+      throw new Error('runFlow: stepIntervalMs 必须是 ≥0 的数')
+    }
+  }
 
   const cwd = options.cwd || process.cwd()
   const outDir = options.outDir || path.join(cwd, 'smoke-out')
@@ -911,6 +925,7 @@ async function runFlow(flow, options = {}) {
     executorFactory,
     traceRequested: options.trace === true,
     video: options.video === true,
+    stepIntervalMs: options.stepIntervalMs,
     storageState: options.storageState,
     saveState: options.saveState,
     controlPort: options.controlPort,

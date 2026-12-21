@@ -189,8 +189,11 @@ test('request / mock 的 urlPattern 正则校验，screenshot 文件名，setVie
   assert.deepEqual(errorsOf(baseFlow({ steps: [{ op: 'mock', urlPattern: '/x', action: 'fulfill', json: { a: 1 }, status: 201 }] })), [])
   assert.ok(hasError(errorsOf(baseFlow({ stallAfter: 0 })), 'stallAfter'))
   assert.ok(hasError(errorsOf(baseFlow({ settledQuiet: -1 })), 'settledQuiet'))
+  assert.ok(hasError(errorsOf(baseFlow({ stepInterval: -1 })), 'stepInterval'))
+  assert.ok(hasError(errorsOf(baseFlow({ stepInterval: 1.5 })), 'stepInterval'))
+  assert.ok(hasError(errorsOf(baseFlow({ stepInterval: '100' })), 'stepInterval'))
   assert.ok(hasError(errorsOf(baseFlow({ trace: 'yes' })), 'trace'))
-  assert.deepEqual(errorsOf(baseFlow({ stallAfter: 500, settledQuiet: 100, trace: true })), [])
+  assert.deepEqual(errorsOf(baseFlow({ stallAfter: 500, settledQuiet: 100, stepInterval: 0, trace: true })), [])
 })
 
 test('validateSingleOp：live 控制通道临时插 op 复用同一份 op 校验', () => {
