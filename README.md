@@ -409,6 +409,7 @@ printf '%s\n' \
 | `test/*.test.cjs` | node --test：schema / 选择器 / 网络 / 报告 / dryRun / 假 executor 协议层 / 真 Edge testbed / live / CLI（源码仓库内，不随 npm 包分发） |
 | `scripts/mcp-smoke.cjs` | MCP 全链出账脚本：对任一接入项目起 stdio server 做端到端验收（源码仓库内，不随 npm 包分发） |
 | `scripts/build.cjs` | 构建：bin/ + src/ 非 TS 文件逐字节拷到 dist/，.ts/.cts 交 tsc（tsconfig.build.json）编译；npm 包发 dist/（Q1=B） |
+| `scripts/postinstall.cjs` | postinstall 包装：源码 checkout 未构建 dist/ 时静默跳过（CI 首次 npm ci 不阻断）；发布包 / 已构建仓库照常跑 `dist/bin/install-skill.cjs --postinstall` |
 | `.github/workflows/ci.yml` | GitHub Actions CI：windows-latest + Node 22 跑 build → typecheck → `npm test`（真 Edge testbed；Linux/macOS 矩阵待跨平台验证后加） |
 
 第三方依赖仅 `playwright-core` 一个，`package.json` 钉精确版本；升级先跑 `npm test` 全套。

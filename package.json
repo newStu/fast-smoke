@@ -35,6 +35,7 @@
     "dist/",
     "skills/",
     "types/",
+    "scripts/postinstall.cjs",
     "LICENSE"
   ],
   "scripts": {
@@ -43,7 +44,7 @@
     "test": "node --test",
     "typecheck": "tsc -p tsconfig.json",
     "prepublishOnly": "npm run build && npm test",
-    "postinstall": "node dist/bin/install-skill.cjs --postinstall"
+    "postinstall": "node scripts/postinstall.cjs"
   },
   "engines": {
     "node": ">=18"
