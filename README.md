@@ -41,6 +41,30 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 
 一句话：**AI 的 token 花在「写 flow、看最终截图」，不花在「逐步等页面、反复重试、读整棵 DOM」上**；单次冒烟从「每步等模型」变成「一条命令秒级」。表中标「实测」的来自 2026-12-21 本机跑 kb 上传 10 步流程与 testbed 回归的报告（`durationMs` / 文件字节）；标「粗估/量级经验值」的未用真实 tokenizer 或对照 Agent 实测，随页面复杂度与模型而异。
 
+## 我们的特色
+
+- **一份 flow JSON = 一条可执行用例**：`goto / click / input / assert / screenshot / mock / request` 全是声明式 op，不写代码、不依赖测试框架；可组合步骤库 `*.steps.json`（`use` + `requires` + `params`）复用业务节点。
+- **用例预期结果先写后判**：flow 顶层 `expected`（支持测试给的模糊原文）+ `expectedChecks`（`assert` / `evaluate` / `request` 只读检查）；步骤跑完自动执行，全部满足才 `pass:true`；只写预期文本时作为说明展示，不硬编精确文案。
+- **三态判定 + 可读 HTML 报告**：`--report` 产自包含 `smoke-out/<name>.report.html`，场景表格前有判定标记 —— **通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run 分诊、运行被停止）；另有「用例预期结果」区块（满足 / 未满足 + 逐条检查）、截图内嵌可放大、可选过程视频。
+- **交付面选项显式可控**：`--report` 报告、`--video --step-interval <ms>` 过程录屏（每步最小停留，保证录屏细节）、`--trace` 排查、`--repeat 3` 验收、`--dry-run` 只找不点；未带 `--report` 结束会提示，MCP 句柄带 `hint`。
+- **真实环境都能跑**：本地静态产物 / Electron / dev server 走适配器；没有源码与构建产物时 `--url <测试环境>` 远程线任意空目录直连，`--storage-state` / `--save-state` 复用登录态。
+- **AI 原生**：npm 包内置 `smoke-flow` skill（`postinstall` / `smoke-init` / `smoke-skill` 自动装到项目 `.claude/skills/smoke-flow/SKILL.md`）；内置 MCP 服务（`smoke_run_flow` / `smoke_read_events` / `smoke_read_report` 等）；`--dry-run` 选择器分诊 + 失败 DOM 摘要让 AI 能独立写、验、改。
+- **诊断现场不丢**：失败自动附 `fail-step<N>.png` + 可见 DOM 摘要 + 请求尾部 + console 错误；`stalled` 检测自动拍现场；`--live` 可现场暂停、插 op 试探；`--keep` 保留进程排查。
+
+## 协作方式（开发 · 测试 · AI）
+
+| 角色 | 做什么 | 怎么用 |
+| --- | --- | --- |
+| **开发** | 接适配器（`smoke-init` 铺样板）并把页面关键路径写成 flow / 步骤库；提交里带可复现 flow | 写 `scripts/flows/*.json` + `scripts/steps/*.steps.json`；跑 `npm run smoke -- scripts/flows/<name>.json --report --repeat 3`；把 `smoke-out/<name>.report.html` 附 PR / 提测说明 |
+| **测试** | 给用例预期结果（可模糊）+ 测试环境地址；直接跑 flow 看判定 | 预期结果写进 flow 的 `expected` / `expectedChecks`；`node node_modules/smoke-runner/bin/run.cjs --url <测试环境> <flow.json> --report` 自己跑；看 HTML 报告里的 `通过 / 失败 / 无法识别` 与「用例预期结果」满足情况；失败把报告 + `fail-step*.png` 转开发 |
+| **AI（Claude Code 等）** | 读随包 skill，按三阶段写 flow：盘点节点 → 写节点模板与说明 → 拼 flow；跑完判图出账 | `skill` 自动装到 `.claude/skills/smoke-flow/SKILL.md`；用 `--dry-run` 秒级验选择器、`--live` 卡死诊断、`--report` 交付、`--repeat 3` 验收；MCP 模式下由 `smoke_run_flow` / `smoke_read_report` 闭环执行 |
+| **多人 / 多环境** | 共享同一份 flow 与步骤库，换环境不换流程 | `scripts/flows/` 与 `scripts/steps/` 随项目入库；`smoke-out/` 入 `.gitignore` 不入库；同一条 flow 只换 `--url` 跑不同测试环境；报告文件可贴 PR / 工单 / 群，不需要对方装环境 |
+
+**协作约定**
+- flow 与步骤库入库评审；报告 / 截图 / 视频 / trace 都是派生产物不进库。
+- 测试给模糊预期时：保留原文进 `expected`，能从前端源码提取的落成内容级 `assert`，动态状态用 `evaluate` / `request`，落不了机器检查的和测试确认或记待确定点。
+- 交付前用 `--repeat 3` 过一遍非 flaky；交付报告看三件事：判定标记、预期结果满足情况、关键节点截图/视频。
+
 ## 快速上手
 
 ### 环境（一次性）
