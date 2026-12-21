@@ -51,11 +51,135 @@ test('parseArgs：帮助 / --adapter / --keep / --dry-run / --live / --trace / -
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--live', '--repeat', '2']).error, /--live 不支持 --repeat/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--control-port', '39999']).error, /只能与 --live/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--live', '--control-port', 'abc']).error, /0–65535/)
-  assert.match(parseArgs(['flow.json']).error, /缺少 --adapter/)
+  // 远程线（V2）：缺 --adapter 不再是语法错误（main 里按 flow.baseUrl 回退），--url 校验与互斥。
+  assert.equal(parseArgs(['flow.json']).error, undefined)
+  const remote = parseArgs(['--url', 'https://test-env.example.com', 'f.json'])
+  assert.equal(remote.error, undefined)
+  assert.equal(remote.url, 'https://test-env.example.com')
+  assert.equal(parseArgs(['--url=https://test-env.example.com', 'f.json']).url, 'https://test-env.example.com')
+  assert.match(parseArgs(['--url', 'test-env.example.com', 'f.json']).error, /绝对 URL/)
+  assert.match(parseArgs(['--url', '', 'f.json']).error, /需要一个带协议的绝对 URL/)
+  assert.match(parseArgs(['--adapter', 'a.cjs', '--url', 'https://x.example.com', 'f.json']).error, /不能同时使用/)
   assert.match(parseArgs(['--adapter', 'a.cjs']).error, /缺少 <flow.json>/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--repeat', '0']).error, /--repeat/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--nope']).error, /未知参数/)
 })
+
+/** 远程线 e2e 用本地 http 服务假扮测试环境（托管 testbed fixture，与真远程 URL 同一条代码路径）。 */
+function startRemoteEnv(t) {
+  const http = require('node:http')
+  const fixturePath = path.join(__dirname, '..', 'src', 'testbed', 'fixture.html')
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(fs.readFileSync(fixturePath, 'utf8'))
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const base = 'http://127.0.0.1:' + server.address().port
+      t.after(() => new Promise((done) => server.close(done)))
+      resolve(base)
+    })
+  })
+}
+
+/**
+ * 远程线 e2e 专用：异步 spawn 跑 CLI。
+ * 不能用 runCli（spawnSync）——spawnSync 会阻塞本测试进程的事件循环，父进程里的假环境服务
+ * 无法响应子进程的 preflight fetch，必超时（remote.reachable 假失败）。
+ */
+function runCliAsync(args, cwd) {
+  const { spawn } = require('node:child_process')
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [RUNNER_BIN, ...args], { cwd })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => { stdout += d })
+    child.stderr.on('data', (d) => { stderr += d })
+    child.on('error', reject)
+    child.on('close', (status) => resolve({ status, stdout, stderr }))
+  })
+}
+
+test('CLI 远程线：--url 直连测试环境跑通（无 --adapter，退出 0）', async (t) => {
+  const base = await startRemoteEnv(t)
+  const tmp = tempDir(t)
+  fs.writeFileSync(path.join(tmp, 'flow.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'remote-pass',
+    steps: [
+      { op: 'goto', 'path': '/fixture.html' },
+      { op: 'assert', target: '#title', text: 'Testbed Fixture' },
+    ],
+  }))
+  const result = await runCliAsync(['--url', base, 'flow.json'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /remote-pass PASS exit=0/)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-pass.json'), 'utf8'))
+  assert.equal(report.pass, true)
+  assert.equal(report.env, false)
+})
+
+test('CLI 远程线：flow.baseUrl 回退（无 --adapter 无 --url）与 --url 覆盖提示', async (t) => {
+  const base = await startRemoteEnv(t)
+  const tmp = tempDir(t)
+  fs.writeFileSync(path.join(tmp, 'flow.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'remote-fallback',
+    baseUrl: base,
+    steps: [{ op: 'goto', 'path': '/fixture.html' }],
+  }))
+  const result = await runCliAsync(['flow.json'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /remote-fallback PASS exit=0/)
+
+  // --url 与 flow.baseUrl 同时存在：--url 胜出，stderr 提示覆盖发生
+  const other = await startRemoteEnv(t)
+  const tmp2 = tempDir(t)
+  fs.writeFileSync(path.join(tmp2, 'flow.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'remote-override',
+    baseUrl: base,
+    steps: [{ op: 'goto', 'path': '/fixture.html' }],
+  }))
+  const result2 = await runCliAsync(['--url', other, 'flow.json'], tmp2)
+  assert.equal(result2.status, 0, result2.stderr)
+  assert.match(result2.stderr, new RegExp('--url 覆盖 flow\\.baseUrl'))
+})
+
+test('CLI 远程线：环境不可达退出 2（remote.reachable envChecks）', async (t) => {
+  // 不起服务：连接被拒 = 环境不可达，应走 env 管道而不是功能失败
+  const tmp = tempDir(t)
+  fs.writeFileSync(path.join(tmp, 'flow.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'remote-env-fail',
+    steps: [{ op: 'goto', 'path': '/' }],
+  }))
+  const deadPort = await findClosedPort()
+  const result = runCli(['--url', 'http://127.0.0.1:' + deadPort, 'flow.json'], tmp)
+  assert.equal(result.status, 2, result.stderr)
+  assert.match(result.stderr, /remote-env-fail ENV-ERROR exit=2/)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-env-fail.json'), 'utf8'))
+  assert.equal(report.env, true)
+  assert.equal(report.pass, false)
+  assert.equal(report.envChecks[0].check, 'remote.reachable')
+  assert.equal(report.envChecks[0].ok, false)
+})
+
+/** 找一个当前没人监听的端口（起完即关），用于构造「连接被拒」。 */
+async function findClosedPort() {
+  const http = require('node:http')
+  return new Promise((resolve) => {
+    const probe = http.createServer(() => {})
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port
+      probe.close(() => resolve(port))
+    })
+  })
+}
 
 test('CLI：smoke-pass 跑通退出 0，stdout 为 JSONL 事件流，报告与截图落 smoke-out', (t) => {
   const tmp = tempDir(t)

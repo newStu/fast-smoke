@@ -6,6 +6,7 @@
  */
 
 const executor = require('./executor.cjs')
+const { createRemoteAdapter } = require('./remoteAdapter.cjs')
 const { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION } = require('./flowSchema.cjs')
 const { runFlow } = require('./engine.cjs')
 const { resolvePlaywrightFfmpeg } = require('./lib/ffmpeg.cjs')
@@ -17,6 +18,7 @@ module.exports = {
   isAdapterShape: executor.isAdapterShape,
   EXECUTOR_METHODS: executor.EXECUTOR_METHODS,
   assertExecutorShape: executor.assertExecutorShape,
+  createRemoteAdapter,
   validateFlow,
   formatValidationErrors,
   OP_DEFS,

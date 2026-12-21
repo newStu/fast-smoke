@@ -1,6 +1,6 @@
 {
   "name": "smoke-runner",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "通用冒烟流程 Runner 公共核：flow JSON 驱动的 UI 冒烟协议层 + Playwright 执行器（JSON flow 驱动 UI 冒烟，headless Edge，自包含 HTML 报告）",
   "license": "MIT",
   "keywords": [

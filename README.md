@@ -31,6 +31,22 @@ npm run smoke -- scripts/flows/demo.json        # 没探测到时（演示页）
 
 跑绿后，工具链就通了。接下来只剩一件事：照生成的 `scripts/flows/smoke-app.json`（或 `demo.json`）把你的选择器和断言写进去。不支持静态目录的应用（Electron / dev server / 登录态）按下面「适配器契约」改写 `scripts/smoke-adapter.cjs` 的 `launch`。
 
+### 没有源码 / 没有产物？远程线直连测试环境（V2）
+
+手里只有一个部署好的测试环境 URL（测试同学、AI 派活场景），连适配器文件都不用写——任意空目录放 flow JSON 即可：
+
+```bash
+npm install -D smoke-runner
+# flow.json 里不写 baseUrl，地址从命令行注入（换环境只换 --url）
+node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/登录.json --report
+```
+
+也可以把地址写死在 flow 的 `baseUrl` 字段里，然后**不带 `--adapter` 也不带 `--url`** 直接跑（自动走远程线）；两者同时存在时 `--url` 胜出（stderr 会提示覆盖发生），所以换环境跑同一个 flow 只换 `--url` 就行。
+
+- 远程线用内置适配器（`src/remoteAdapter.cjs`）：headless Edge 直连测试环境，不起本地服务；登录态在 flow 里用 setup / `input` + `click` 步骤走真登录流程。
+- 跑前先探可达性：网络不通 / 网关 5xx → 退出码 `2`（`envChecks` 里 `remote.reachable` 带 hint），**不算功能失败**；任何 <500 的响应都算环境在线。
+- V1 全部能力在远程线原样可用：`--dry-run`（对远程页面只找不点）、`mock`（浏览器层拦截接口测错误态）、`--trace`、`--repeat`、`--report`、HTML 报告。
+
 ### 写 flow：ops 速查
 
 flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执行。常用 op：
@@ -73,7 +89,7 @@ npm run smoke -- scripts/flows/<name>.json --live     # 交互模式（卡死排
 
 退出码：`0` pass / `1` 功能失败或 flow 写错 / `2` 环境起不来。
 
-- **退 2**：报告 `envChecks[]` 每项带 `hint`，照着修环境（缺 Edge、入口页不存在等），**不要改 flow**。
+- **退 2**：报告 `envChecks[]` 每项带 `hint`，照着修环境（缺 Edge、入口页不存在、远程线 `remote.reachable` 测试环境不可达 / 网关 5xx 等），**不要改 flow**。
 - **退 1**：看 `step-fail` 事件与 `fail-step<N>.png`：`target-not-found`（先看 DOM 摘要实际渲染了什么）/ `assert-mismatch`（expected vs actual）/ `request-missing`（接口没发出）/ `page-error`（页面异常，报 bug 附 console）。选择器写错改 flow；页面行为不对才是功能 bug（报告自带证据，直接转发给开发）。
 - **卡死**：`--live` 交互模式，stalled 时自动暂停并截图，可临时插步骤试探后 resume。
 
@@ -120,6 +136,9 @@ smoke-runner 自带 MCP stdio 服务，接进 Claude / 任意 MCP 客户端后�
 ```bash
 # 在项目 cwd 跑 flow（事件流 JSONL 写 stdout，摘要写 stderr；报告/截图/事件流落 <cwd>/smoke-out/）
 node node_modules/smoke-runner/bin/run.cjs --adapter scripts/smoke-adapter.cjs scripts/flows/<name>.json
+
+# 远程线（V2）：零项目文件直连测试环境；--url 与 flow.baseUrl 同时存在时 --url 胜出
+node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 
 # 开关
 #   --keep              跑完保留浏览器 / Electron 进程供排查（不 close、不清临时目录）
@@ -199,7 +218,7 @@ printf '%s\n' \
 
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
 | `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本（幂等） |
 | `bin/feature.cjs` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
 | `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
@@ -225,6 +244,7 @@ printf '%s\n' \
 | `src/lib/network.cjs` | URL query 值打码、请求去重汇总、urlPattern（子串 / `/pattern/flags` 正则）匹配计数 |
 | `src/lib/vars.cjs` | `${var}` 插值、evaluate js 编译分类与表达式包装 |
 | `src/lib/navigation.cjs` | goto URL 解析（`flow.baseUrl` > launch `baseUrl` > adapter `baseUrl`） |
+| `src/remoteAdapter.cjs` | 内置远程环境适配器（V2）：`createRemoteAdapter({ baseUrl })`，headless Edge 直连测试环境；`probeReachable` 可达性 preflight（网络错误 / 5xx → env 失败） |
 | `src/testbed/` | 自测用适配器 + 埋坑 fixture 页（`?quiet=1` 静止模式）+ `flows/*.json` 回归面（18 份） |
 | `test/*.test.cjs` | node --test：schema / 选择器 / 网络 / 报告 / dryRun / 假 executor 协议层 / 真 Edge testbed / live / CLI（源码仓库内，不随 npm 包分发） |
 

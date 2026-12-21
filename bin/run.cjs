@@ -2,21 +2,26 @@
 'use strict'
 /**
  * smoke-runner CLI：
- *   node node_modules/smoke-runner/bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N]
+ *   node node_modules/smoke-runner/bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--keep] [--repeat N]
  * 事件流 JSONL 写 stdout；摘要写 stderr。退出码：pass 0 / 功能失败 1 / 环境起不来 2。
- * P1 仅实现 batch 模式；--dry-run / --live / --trace 留参数占位（报「未实现」，P2b）。
+ * 远程线（V2）：没写 --adapter 时 --url / flow.baseUrl 任一存在即用内置远程适配器直连测试环境（零项目文件）。
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
 const { isAdapterShape } = require('../src/executor.cjs')
 const { runFlow } = require('../src/engine.cjs')
+const { createRemoteAdapter } = require('../src/remoteAdapter.cjs')
 const { FlowValidationError } = require('../src/errors.cjs')
 const { formatValidationErrors } = require('../src/flowSchema.cjs')
 
+const URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i
+
 const USAGE = [
-  '用法: node bin/run.cjs --adapter <adapter.cjs> <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video]',
+  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--report]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
+  '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
+  '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
   '  --repeat <N>           连跑 N 遍（每遍完整重启环境，只比结论；live 不支持）',
   '  --dry-run              只找不点：选择器校验 + 0 matches 三分判据（pending / suspect）',
@@ -31,6 +36,7 @@ const USAGE = [
 function parseArgs(argv) {
   const parsed = {
     adapter: null,
+    url: null,
     flow: null,
     keep: false,
     repeat: 1,
@@ -67,6 +73,13 @@ function parseArgs(argv) {
       parsed.adapter = value
       continue
     }
+    if (arg === '--url' || arg.startsWith('--url=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--url 需要一个带协议的绝对 URL（如 https://test-env.example.com）' }
+      if (!URL_RE.test(value)) return { error: '--url 必须是带协议的绝对 URL: ' + value }
+      parsed.url = value
+      continue
+    }
     if (arg === '--repeat' || arg.startsWith('--repeat=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       const count = Number(value)
@@ -82,7 +95,8 @@ function parseArgs(argv) {
   if (parsed.dryRun && parsed.live) return { error: '--dry-run 与 --live 不能同时使用' }
   if (parsed.live && parsed.repeat > 1) return { error: '--live 不支持 --repeat（live 为交互会话）' }
   if (parsed.controlPort !== undefined && !parsed.live) return { error: '--control-port 只能与 --live 一起用' }
-  if (!parsed.adapter) return { error: '缺少 --adapter <adapter.cjs>' }
+  if (parsed.adapter && parsed.url) return { error: '--adapter 与 --url 不能同时使用（项目适配器与远程线二选一）' }
+  // 缺 --adapter / --url 不在语法层报错：远程线可从 flow.baseUrl 回退，决策在 main 里读到 flow 之后做。
   if (!parsed.flow) return { error: '缺少 <flow.json>' }
   return parsed
 }
@@ -112,20 +126,33 @@ async function main(argv) {
     return 0
   }
   const cwd = process.cwd()
-  const adapterPath = path.resolve(cwd, parsed.adapter)
   const flowPath = path.resolve(cwd, parsed.flow)
-  let adapter
   let flow
-  try {
-    adapter = loadAdapter(adapterPath)
-  } catch (err) {
-    process.stderr.write('[smoke-run] ' + (err && err.message ? err.message : String(err)) + '\n')
-    return 1
-  }
   try {
     flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'))
   } catch (err) {
     process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+    return 1
+  }
+  // 适配器选择：--adapter 项目线优先；否则远程线（--url > flow.baseUrl 回退），两者皆无才报用法错。
+  let adapter
+  try {
+    if (parsed.adapter) {
+      adapter = loadAdapter(path.resolve(cwd, parsed.adapter))
+    } else {
+      const remoteBase = parsed.url || flow.baseUrl
+      if (!remoteBase) {
+        process.stderr.write('[smoke-run] 远程线需要 --url <baseUrl> 或在 flow 里写 baseUrl（项目适配器线用 --adapter）\n')
+        return 1
+      }
+      if (parsed.url && flow.baseUrl && flow.baseUrl !== parsed.url) {
+        process.stderr.write('[smoke-run] --url 覆盖 flow.baseUrl: ' + flow.baseUrl + ' → ' + parsed.url + '\n')
+      }
+      if (parsed.url) flow.baseUrl = parsed.url
+      adapter = createRemoteAdapter({ baseUrl: remoteBase })
+    }
+  } catch (err) {
+    process.stderr.write('[smoke-run] ' + (err && err.message ? err.message : String(err)) + '\n')
     return 1
   }
   let result
