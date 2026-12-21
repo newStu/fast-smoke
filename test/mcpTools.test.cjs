@@ -375,6 +375,7 @@ test('mcp tools：read_report 等后台 run 落完报告——事件流已有 do
   }, 120)
   const res = await readReport({ flow: 'demo' }, { cwd }, state)
   assert.deepEqual(res.report, { kind: 'smoke-report', pass: true })
+  assert.match(res.reportHtmlHint, /未找到同名 \.report\.html/)
 })
 
 test('mcp tools：smoke_run_flow 起跑前清掉同名旧产物（防轮询误读旧 done）；坏 flow 无 done 退出带 logTail', async (t) => {
@@ -391,6 +392,7 @@ test('mcp tools：smoke_run_flow 起跑前清掉同名旧产物（防轮询误�
   const state = makeRunState()
   const handle = await startRun({ flow: 'bad-flow' }, { cwd }, state)
   assert.equal(handle.flow, 'bad-flow')
+  assert.match(handle.hint, /未启用 report.*report: true/)
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.live.jsonl')), false, '旧事件流应在起跑前清掉')
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.json')), false, '旧报告应在起跑前清掉')
   assert.equal(fs.existsSync(path.join(cwd, 'smoke-out', 'bad-flow.report.html')), false)
@@ -436,6 +438,7 @@ test('mcp tools：产物地址对象——fileUrl 恒有；reportState 起本机
   assert.equal(res.address.url, reportState.baseUrl() + 'demo.json')
   assert.equal(res.reportHtml.path, 'smoke-out/demo.report.html')
   assert.equal(res.reportHtml.url, reportState.baseUrl() + 'demo.report.html')
+  assert.equal(res.reportHtmlHint, null)
   // 地址真能打开：报告 JSON / HTML 报告 / 首页索引
   const jsonResp = await fetch(res.address.url)
   assert.equal(jsonResp.status, 200)
@@ -470,5 +473,6 @@ test('mcp tools：产物地址对象——fileUrl 恒有；reportState 起本机
   assert.deepEqual(outside.report, { hello: 1 })
   assert.equal(outside.address.url, null)
   assert.equal(outside.reportHtml, null)
+  assert.match(outside.reportHtmlHint, /未找到同名 \.report\.html/)
   assert.match(outside.address.fileUrl, /^file:\/\/\//)
 })

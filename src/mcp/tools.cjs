@@ -353,6 +353,9 @@ async function readReport(args, ctx, runState, reportState) {
     report,
     address,
     reportHtml,
+    reportHtmlHint: reportHtml
+      ? null
+      : '未找到同名 .report.html：交付需要 HTML 报告时重跑并带 report:true（smoke_run_flow）或 --report（CLI）',
     pageBaseUrl: pageBaseUrlOf(reportState),
   }
 }
@@ -584,6 +587,10 @@ async function startRun(args, ctx, runState, reportState) {
     addresses,
     pageBaseUrl: pageBaseUrlOf(reportState),
     command: [process.execPath, ...cliArgs].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' '),
+    hint: report
+      ? null
+      : '未启用 report：本次不会生成 HTML 报告；交付 / 验收需要 HTML 报告时必须传 report: true（产 smoke-out/'
+        + flowName + '.report.html）',
     next: '后台运行中；用 smoke_read_events({ flow, offset }) 轮询到 hasDone，再 smoke_read_report({ flow }) 取报告与可打开地址',
   }
 }
@@ -672,7 +679,7 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_read_report',
-      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。返回 address（path/absPath/fileUrl/url）、reportHtml（同名 .report.html 存在时给可打开地址）、pageBaseUrl。',
+      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。返回 address（path/absPath/fileUrl/url）、reportHtml（同名 .report.html 存在时给可打开地址；仅当以 report:true / --report 跑过才有）、reportHtmlHint（reportHtml 为 null 时给补产方式）、pageBaseUrl。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -700,13 +707,13 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_run_flow',
-      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
       inputSchema: {
         type: 'object',
         properties: {
           flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
-          report: { type: 'boolean', description: '可选：--report，跑完产 smoke-out/<flow>.report.html' },
+          report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
           video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
           trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },
           repeat: { type: 'integer', description: '可选：--repeat N（验收连跑，≥1）' },

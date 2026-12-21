@@ -168,6 +168,7 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     assert.equal(handle.eventsPath, 'smoke-out/mcp-run-probe.live.jsonl')
     assert.equal(handle.logPath, 'smoke-out/mcp-run-probe.run.log')
     assert.equal(handle.reportHtmlPath, 'smoke-out/mcp-run-probe.report.html')
+    assert.equal(handle.hint, null)
     assert.match(handle.command, /bin[\\/]run\.cjs --adapter scripts\/smoke-adapter\.cjs scripts\/flows\/mcp-run-probe\.json/)
     // 可打开地址：本机报告页服务（127.0.0.1 回环）+ file:// 兜底
     assert.match(handle.pageBaseUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/)
@@ -221,6 +222,7 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     assert.equal(read.pageBaseUrl, handle.pageBaseUrl)
     assert.equal(read.reportHtml.path, 'smoke-out/mcp-run-probe.report.html')
     assert.equal(read.reportHtml.url, handle.reportHtmlUrl)
+    assert.equal(read.reportHtmlHint, null)
     const reportResp = await fetch(read.address.url)
     assert.equal(reportResp.status, 200)
     assert.equal((await reportResp.json()).flow, 'mcp-run-probe')
