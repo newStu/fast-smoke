@@ -63,6 +63,8 @@ function stepFailOf(entry: any, run: any): any {
 }
 
 const SLOW_TOP = 8
+/** 运行明细每页行数（2026-12-21：表格固定高度 + 分页，不再随报告数无限拉长）。 */
+const RUNS_PAGE_SIZE = 8
 
 /** op 分布：给定报告条目列表的 steps[] 计数，降序（同数按名稳定）。 */
 function computeOps(entries: any[]): Array<[string, number]> {
@@ -289,6 +291,19 @@ section { margin: 0 0 28px; }
 h2 { font-size: 15px; margin: 0 0 12px; }
 h2 .note { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 8px; }
 .tablebox { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+/* 运行明细表：固定高度（页高不再随报告数无限拉长）+ 表头 sticky + 页签分页 */
+.runs-tablebox { height: 480px; overflow: auto; }
+.runs-tablebox thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--line); }
+.runs-pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.pager-nums { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pager-num {
+  font: inherit; font-size: 12px; min-width: 26px; height: 26px; padding: 0 6px;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer;
+}
+.pager-num:hover { border-color: var(--accent); color: var(--accent); }
+.pager-num.active { border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.pager-btn:disabled { opacity: .45; cursor: default; }
+.pager-info { margin-left: auto; font-size: 12px; color: var(--muted); }
 table { border-collapse: collapse; width: 100%; min-width: 720px; }
 th, td { text-align: left; padding: 9px 14px; font-size: 13px; border-bottom: 1px solid var(--line); }
 th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); white-space: nowrap; }
@@ -306,8 +321,10 @@ tbody tr.step-detail-row:hover td { background: var(--surface); }
 .step-panel .steps-table { min-width: 680px; }
 .step-panel .detail { color: var(--muted); font-size: 12.5px; word-break: break-all; }
 td.num, th.num { text-align: right; }
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 0 20px; align-items: start; }
-.chart { display: flex; flex-direction: column; gap: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+/* 三张图并排等高三栏（窄屏两栏 / 单栏），图卡内超长列表自己滚，不再一条长列把页面拉歪 */
+.charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+.charts > section { display: flex; flex-direction: column; min-width: 0; }
+.chart { flex: 1 1 auto; min-height: 0; max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
 .barrow { display: grid; grid-template-columns: minmax(110px, 190px) 1fr 78px; align-items: center; gap: 10px; }
 .barrow .lbl { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .track { height: 16px; background: var(--accent-soft); border-radius: 3px; position: relative; min-width: 0; }
@@ -356,8 +373,11 @@ a.more:hover { text-decoration: underline; }
 .ai-md a { color: var(--accent); }
 .col-actions { display: none; }
 body.can-manage .col-actions { display: table-cell; }
-.failgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; align-items: start; }
+/* 未通过 / 挡板记录：固定宽度的自适应卡片列；带环境检查明细的卡缩两列（不再挤成窄高条） */
+.failgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-items: start; }
 .failgrid > * { min-width: 0; }
+.failcard.rich { grid-column: span 2; }
+@media (max-width: 860px) { .failgrid { grid-template-columns: 1fr; } .failcard.rich { grid-column: span 1; } }
 .checkrow { display: flex; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line); align-items: baseline; min-width: 0; }
 .checkrow:last-child { border-bottom: none; }
 .checkrow .ic { font-weight: 700; flex: 0 0 16px; }
@@ -366,7 +386,12 @@ body.can-manage .col-actions { display: table-cell; }
 .checkrow .name { font-weight: 550; flex: 0 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .checkrow .hint { color: var(--muted); font-size: 12.5px; min-width: 0; flex: 1 1 120px; overflow-wrap: anywhere; }
 .failcard { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--bad); border-radius: 10px; padding: 16px 18px; min-width: 0; overflow-wrap: anywhere; }
+.fail-title { margin: 0 0 8px; }
+.fail-note { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
 .empty { color: var(--muted); }
+@media (max-width: 1180px) {
+  .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 760px) {
   body { padding: 14px 12px 40px; }
   h1 { font-size: 20px; }
@@ -375,6 +400,7 @@ body.can-manage .col-actions { display: table-cell; }
   .barrow { grid-template-columns: 120px 1fr 64px; }
   .checkrow { flex-wrap: wrap; }
   .checkrow .name { flex: 1 1 100%; }
+  .runs-pager { flex-wrap: wrap; }
 }
 `
 
@@ -416,6 +442,40 @@ __RENDER_MARKDOWN__
       });
     });
   }
+  // 运行明细分页：每页一个 tbody，切换只切 hidden（不改 DOM；步骤明细行随所在 tbody 隐藏）
+  function setRunsPage(pager, page) {
+    var scope = pager.closest('section') || document;
+    var bodies = scope.querySelectorAll('tbody[data-runs-page]');
+    if (!bodies.length) return;
+    var max = bodies.length;
+    page = Math.max(1, Math.min(max, Number(page) || 1));
+    bodies.forEach(function (tb) {
+      tb.hidden = Number(tb.getAttribute('data-runs-page')) !== page;
+    });
+    pager.querySelectorAll('[data-page-btn]').forEach(function (b) {
+      var on = Number(b.getAttribute('data-page-btn')) === page;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    var prev = pager.querySelector('[data-page-prev]');
+    var next = pager.querySelector('[data-page-next]');
+    if (prev) prev.disabled = page <= 1;
+    if (next) next.disabled = page >= max;
+    pager.setAttribute('data-current-page', String(page));
+    var info = pager.querySelector('[data-page-info]');
+    if (info) info.textContent = page + ' / ' + max;
+  }
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var pager = t.closest('.runs-pager');
+    if (!pager) return;
+    var cur = Number(pager.getAttribute('data-current-page') || '1');
+    var num = t.closest('[data-page-btn]');
+    if (num) setRunsPage(pager, Number(num.getAttribute('data-page-btn')));
+    else if (t.closest('[data-page-prev]')) setRunsPage(pager, cur - 1);
+    else if (t.closest('[data-page-next]')) setRunsPage(pager, cur + 1);
+  });
   // 运行行点选 → 下方「步骤明细」替换成该单个任务的步骤（数据随看板内嵌，file:// 也可用）
   function escHtml(v) {
     return String(v == null ? '' : v)
@@ -618,29 +678,55 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
     ['总步骤', totalSteps, ''], ['累计耗时', Math.round(totalMs / 1000) + ' s', ''],
   ].map(([k, v, c]) => `<div class="tile ${c}"><div class="k">${escapeHtml(k)}</div><div class="v mono">${escapeHtml(String(v))}</div></div>`).join('')}</div>`
 
-  const rows: string[] = []
+  // 运行明细分页：每页最多 RUNS_PAGE_SIZE 行（页内按项目变化补组头），
+  // 每个页面一个 tbody；表格容器固定高度，页签切换只切 hidden（2026-12-21）。
+  let runPages: string[]
   if (!runs.length) {
-    rows.push(`<tr><td colspan="7" class="empty">${escapeHtml(emptyHint || '暂无报告——先在任一项目跑 npm run smoke 再聚合。')}</td></tr>`)
+    runPages = [`<tr><td colspan="7" class="empty">${escapeHtml(emptyHint || '暂无报告——先在任一项目跑 npm run smoke 再聚合。')}</td></tr>`]
   } else {
-    for (const p of view.projects) {
-      const rs = runs.filter((r: any) => r.p === p)
-      if (!rs.length) continue
-      rows.push(`<tr class="group"><td colspan="7">${escapeHtml(p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, r: any) => s + r.steps, 0)}</td></tr>`)
-      for (const r of rs) {
-        const link = r.href ? ` <a class="more" href="${escapeHtml(r.href)}">报告↗</a>` : ''
-        rows.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" title="点击查看步骤明细">
+    runPages = []
+    let cur: string[] = []
+    let count = 0
+    let lastP: string | null = null
+    for (const r of runs) {
+      if (count >= RUNS_PAGE_SIZE) {
+        runPages.push(cur.join(''))
+        cur = []
+        count = 0
+        lastP = null
+      }
+      if (r.p !== lastP) {
+        const rs = runs.filter((x: any) => x.p === r.p)
+        cur.push(`<tr class="group"><td colspan="7">${escapeHtml(r.p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, x: any) => s + x.steps, 0)}</td></tr>`)
+        lastP = r.p
+      }
+      const link = r.href ? ` <a class="more" href="${escapeHtml(r.href)}">报告↗</a>` : ''
+      cur.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" title="点击查看步骤明细">
     <td class="mono">${escapeHtml(r.flow)}${link}</td><td>${escapeHtml(r.mode)}</td>
     <td>${badgeFor(r)}</td>
     <td class="num mono">${r.steps}</td><td class="num mono">${escapeHtml(fmtMs(r.ms))}</td><td class="mono">${escapeHtml(fmtTime(r.t))}</td>
     <td class="col-actions"><button type="button" class="act-btn del-btn" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}">删除</button></td></tr>`)
-      }
+      count += 1
     }
+    if (cur.length) runPages.push(cur.join(''))
   }
+  const tbodies = runPages
+    .map((rowsHtml, i) => `<tbody data-runs-page="${i + 1}"${i ? ' hidden' : ''}>${rowsHtml}</tbody>`)
+    .join('')
+  const pagerHtml = runPages.length > 1
+    ? `<div class="runs-pager" data-current-page="1">
+      <button type="button" class="act-btn pager-btn" data-page-prev disabled>‹ 上一页</button>
+      <span class="pager-nums">${runPages.map((_, i) => `<button type="button" class="pager-num${i === 0 ? ' active' : ''}" data-page-btn="${i + 1}" aria-pressed="${i === 0 ? 'true' : 'false'}">${i + 1}</button>`).join('')}</span>
+      <button type="button" class="act-btn pager-btn" data-page-next${runPages.length <= 1 ? ' disabled' : ''}>下一页 ›</button>
+      <span class="pager-info mono" data-page-info>1 / ${runPages.length}</span>
+    </div>`
+    : ''
   const table = `<section><h2>运行明细 <span class="note">按项目分组，时间为北京时间 · 点击运行行查看该任务的步骤明细</span></h2>
-    <div class="tablebox"><table${id('tbl')}>
+    <div class="tablebox runs-tablebox"><table${id('tbl')}>
       <thead><tr><th>Flow</th><th>模式</th><th>结果</th><th class="num">步骤数</th><th class="num">耗时</th><th>运行时间</th><th class="col-actions">操作</th></tr></thead>
-      <tbody>${rows.join('')}</tbody>
+      ${tbodies}
     </table></div>
+    ${pagerHtml}
   </section>`
 
   // 耗时图：秒；环境挡板 0 步退出无意义（ms 极小）→ 仅保留 ms>1000 的 env 行（同模板口径）
@@ -671,9 +757,9 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
   const fails: any[] = view.fails || []
   const failHtml = fails.length
     ? '<div class="failgrid">' + fails.map((f: any) => `
-  <div class="failcard" data-project="${escapeHtml(f.project)}">
-    <p style="margin:0 0 8px"><span class="mono">${escapeHtml(f.project)} / ${escapeHtml(f.flow)}</span> · ${escapeHtml(fmtTime(f.t))}</p>
-    <p style="margin:0 0 6px;color:var(--muted);font-size:13px">${escapeHtml(f.note)}</p>
+  <div class="failcard${(f.checks || []).length ? ' rich' : ''}" data-project="${escapeHtml(f.project)}">
+    <p class="fail-title"><span class="mono">${escapeHtml(f.project)} / ${escapeHtml(f.flow)}</span> · ${escapeHtml(fmtTime(f.t))}</p>
+    <p class="fail-note">${escapeHtml(f.note)}</p>
     ${(f.checks || []).map(([n, ok, h]: [string, boolean, string]) => `<div class="checkrow ${ok ? 'ok' : 'ng'}"><span class="ic">${ok ? '✓' : '✕'}</span><span class="name">${escapeHtml(n)}</span><span class="hint">${escapeHtml(h)}</span></div>`).join('')}
   </div>`).join('') + '</div>'
     : '<p class="empty">当前无未通过记录。</p>'

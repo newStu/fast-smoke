@@ -180,6 +180,57 @@ test('renderDashboardHtml：项目筛选（按钮 + 各项目预渲染视图）�
   assert.match(html, /\.wrap \{ width: 100%; max-width: none;/)
 })
 
+test('renderDashboardHtml：运行明细固定高度 + 分页（每页 8 行、跨组补组头、页签切 hidden）', () => {
+  const entries = []
+  for (let i = 0; i < 20; i += 1) {
+    entries.push({
+      project: i < 11 ? 'p1' : 'p2',
+      report: report({ flow: 'f' + String(i).padStart(2, '0') }),
+      mtimeMs: Date.UTC(2026, 11, 18, 17, i),
+    })
+  }
+  const html = renderDashboardHtml(aggregateDashboardData(entries, { now: '2026-12-19T00:00:00.000Z' }))
+  // 固定高度表格容器 + sticky 表头
+  assert.match(html, /\.runs-tablebox \{ height: 480px; overflow: auto; \}/)
+  assert.match(html, /\.runs-tablebox thead th \{ position: sticky; top: 0;/)
+  // 3 个视图（全部 20 行 → 3 页 / p1 11 行 → 2 页 / p2 9 行 → 2 页）= 7 个 tbody
+  const bodies = html.match(/<tbody data-runs-page="\d+"[^>]*>[\s\S]*?<\/tbody>/g) || []
+  assert.equal(bodies.length, 7)
+  // 每页最多 8 行 run-row（全部视图 8/8/4，p1 视图 8/3，p2 视图 8/1）
+  const rowCounts = bodies.map((b) => (b.match(/class="run-row"/g) || []).length)
+  assert.deepEqual(rowCounts, [8, 8, 4, 8, 3, 8, 1])
+  // 仅「全部」视图有第 3 页；各视图非首页 tbody 默认 hidden
+  assert.match(html, /<tbody data-runs-page="1">/)
+  assert.equal((html.match(/<tbody data-runs-page="2" hidden>/g) || []).length, 3)
+  assert.equal((html.match(/<tbody data-runs-page="3" hidden>/g) || []).length, 1)
+  assert.match(html, /<tbody data-runs-page="3" hidden>/)
+  // 跨页时续接的组头会在新页补出（组头总数 > 每视图项目数之和）
+  const groups = html.match(/class="group"/g) || []
+  assert.ok(groups.length >= 8)
+  assert.match(html, /class="runs-pager" data-current-page="1"/)
+  assert.equal((html.match(/data-page-btn="3"/g) || []).length, 1)
+  assert.match(html, /data-page-prev disabled>/)
+  assert.match(html, /data-page-info>1 \/ 3</)
+  assert.match(html, /function setRunsPage\(pager, page\)/)
+  assert.match(html, /tb\.hidden = Number\(tb\.getAttribute\('data-runs-page'\)\) !== page/)
+})
+
+test('renderDashboardHtml：三图等高三栏 + 带检查明细的失败卡占两列', () => {
+  const data = aggregateDashboardData([
+    { project: 'console', report: report({ flow: 'env-block', pass: false, env: true, steps: [], envChecks: [{ check: '在线', ok: false, hint: 'down' }] }) },
+    { project: 'hub', report: report({ flow: 'broken', pass: false, failedStep: 1, steps: [{ index: 1, op: 'assert', ok: false, ms: 5, detail: '', phase: 'steps', reason: 'assert-mismatch' }] }) },
+  ], { now: '2026-12-19T00:00:00.000Z' })
+  const html = renderDashboardHtml(data)
+  assert.match(html, /\.charts \{ display: grid; grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); gap: 16px; align-items: stretch; \}/)
+  assert.match(html, /\.chart \{[^}]*max-height: 420px; overflow-y: auto;/)
+  assert.match(html, /\.failcard\.rich \{ grid-column: span 2; \}/)
+  // env 挡板卡（带 checks）带 rich，纯失败步卡不带
+  assert.match(html, /class="failcard rich" data-project="console"/)
+  assert.match(html, /class="failcard" data-project="hub"/)
+  assert.match(html, /class="fail-title"/)
+  assert.match(html, /class="fail-note"/)
+})
+
 test('renderMarkdown：标题 / 列表 / 粗体 / 行内代码 / 代码块 / 转义 / 链接白名单', () => {
   const md = [
     '# 迭代建议',
