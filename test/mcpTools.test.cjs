@@ -74,6 +74,16 @@ test('mcp tools：smoke_list_flows 扫 scripts/flows/*.json，flow 与 feature �
   writeFile(cwd, 'scripts/flows/other.json', { kind: 'smoke-thing' })
   writeFile(cwd, 'scripts/flows/README.md', 'not a flow')
   writeFile(cwd, 'smoke-out/b-flow.json', { kind: 'smoke-report', version: 1, pass: false, env: false, mode: 'batch', failedStep: 1, durationMs: 1234 })
+  writeFile(cwd, 'scripts/steps/demo.steps.json', {
+    kind: 'smoke-steps', version: 1, name: 'demo',
+    steps: {
+      'open-modal': {
+        description: '打开弹窗',
+        params: { row: '第一行' },
+        steps: [{ op: 'click', target: '#open' }],
+      },
+    },
+  })
 
   const res = await listFlows({}, { cwd })
   assert.equal(res.cwd, cwd)
@@ -92,11 +102,20 @@ test('mcp tools：smoke_list_flows 扫 scripts/flows/*.json，flow 与 feature �
   assert.equal(byFile['a.feature.json'].latestReport, null)
   assert.equal(byFile['broken.json'].error, 'parse-failed')
   assert.equal(byFile['other.json'].error, 'unknown-kind')
+  // 步骤库可见性：smoke_list_flows 返回 scripts/steps/*.steps.json 摘要（可用步骤名/参数/requires）
+  assert.equal(res.stepLibraries.length, 1)
+  assert.equal(res.stepLibraries[0].file, 'scripts/steps/demo.steps.json')
+  assert.equal(res.stepLibraries[0].name, 'demo')
+  assert.equal(res.stepLibraries[0].ok, true)
+  assert.deepEqual(res.stepLibraries[0].steps, [{
+    name: 'open-modal', description: '打开弹窗', requires: [], params: { row: '第一行' },
+  }])
   // 无 scripts/flows 目录不炸
   const empty = tempDir(t)
   const res2 = await listFlows({}, { cwd: empty })
   assert.equal(res2.count, 0)
   assert.deepEqual(res2.flows, [])
+  assert.deepEqual(res2.stepLibraries, [])
   assert.match(res2.note, /scripts\/flows/)
 })
 

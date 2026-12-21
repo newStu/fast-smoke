@@ -415,6 +415,48 @@ test('CLI：--report 产自包含 HTML 报告（截图内嵌 data URI）', (t) =
   assert.match(html, /待确定点/)
 })
 
+test('CLI：步骤库自动发现 scripts/steps/*.steps.json（use flow 免 --steps；--list-steps 自动扫描）', (t) => {
+  const tmp = tempDir(t)
+  fs.mkdirSync(path.join(tmp, 'scripts', 'steps'), { recursive: true })
+  fs.mkdirSync(path.join(tmp, 'scripts', 'flows'), { recursive: true })
+  fs.writeFileSync(path.join(tmp, 'scripts', 'steps', 'demo.steps.json'), JSON.stringify({
+    kind: 'smoke-steps',
+    version: 1,
+    name: 'demo',
+    steps: {
+      'log-hello': {
+        description: '演示步骤：写一条日志',
+        steps: [{ op: 'log', message: 'hello from step library' }],
+      },
+    },
+  }))
+  fs.writeFileSync(path.join(tmp, 'scripts', 'flows', 'auto-steps.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'auto-steps',
+    target: 'testbed',
+    steps: [{ use: 'log-hello' }],
+  }))
+
+  const listed = runCli(['--list-steps'], tmp)
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.match(listed.stdout, /log-hello/)
+  assert.match(listed.stdout, /演示步骤/)
+
+  const result = runCli(['--adapter', TESTBED_ADAPTER, 'scripts/flows/auto-steps.json'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'auto-steps.json'), 'utf8'))
+  assert.equal(report.pass, true)
+  assert.equal(report.steps.length, 1)
+  assert.equal(report.steps[0].op, 'log')
+
+  // 没有任何步骤库时 --list-steps 给明确提示（不是空输出）
+  const empty = tempDir(t)
+  const none = runCli(['--list-steps'], empty)
+  assert.equal(none.status, 1)
+  assert.match(none.stderr, /未找到步骤库/)
+})
+
 test('CLI：flow 校验失败退出 1 并指出第几个 op，不落报告', (t) => {
   const tmp = tempDir(t)
   fs.writeFileSync(path.join(tmp, 'bad-flow.json'), JSON.stringify({

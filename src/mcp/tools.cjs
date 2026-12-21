@@ -25,6 +25,8 @@ const {
 
 const RUN_BIN = path.join(__dirname, '..', '..', 'bin', 'run.cjs')
 const FEATURE_BIN = path.join(__dirname, '..', '..', 'bin', 'feature.cjs')
+/** 步骤库目录（与 bin/run.cjs 的自动发现口径一致） */
+const STEPS_DIR = 'scripts/steps'
 /** 项目适配器的缺省位置（三个项目同款布局；可用参数覆盖，仍限 cwd 内） */
 const DEFAULT_ADAPTER_REL = 'scripts/smoke-adapter.cjs'
 /** 单次轮询最多读多少字节的事件流（超出留到下次 poll） */
@@ -196,17 +198,52 @@ function runStatusOf(run, hasDone) {
 // ---------- P1 只读面工具 ----------
 
 /** 列 scripts/flows/*.json：flow（带最近报告摘要）与 feature 清单分开标注；坏文件不炸清单。 */
+/** 读项目 scripts/steps/*.steps.json 摘要（供 AI 发现可用步骤库与步骤名；坏文件标 error 不炸清单）。 */
+function readStepLibraries(cwd) {
+  const dirAbs = path.join(cwd, STEPS_DIR)
+  let names = []
+  try {
+    names = fs.readdirSync(dirAbs).filter((name) => name.endsWith('.steps.json')).sort()
+  } catch (_err) {
+    return []
+  }
+  return names.map((file) => {
+    const rel = STEPS_DIR + '/' + file
+    try {
+      const lib = JSON.parse(fs.readFileSync(path.join(dirAbs, file), 'utf8'))
+      const defs = lib && typeof lib.steps === 'object' && !Array.isArray(lib.steps) ? lib.steps : null
+      return {
+        file: rel,
+        name: lib && typeof lib.name === 'string' ? lib.name : '',
+        ok: !!lib && lib.kind === 'smoke-steps' && lib.version === 1 && !!defs,
+        steps: defs ? Object.keys(defs).map((stepName) => {
+          const def = defs[stepName] || {}
+          return {
+            name: stepName,
+            description: typeof def.description === 'string' ? def.description : '',
+            requires: Array.isArray(def.requires) ? def.requires : [],
+            params: def.params && typeof def.params === 'object' ? def.params : {},
+          }
+        }) : [],
+      }
+    } catch (err) {
+      return { file: rel, ok: false, steps: [], error: err && err.message ? err.message : String(err) }
+    }
+  })
+}
+
 async function listFlows(args, ctx, reportState) {
   const cwd = ctx.cwd
   if (reportState) await reportState.ensure()
   const pageBaseUrl = pageBaseUrlOf(reportState)
   const flowsDirAbs = path.join(cwd, FLOWS_DIR)
   const flows = []
+  const stepLibraries = readStepLibraries(cwd)
   let entries = []
   try {
     entries = fs.readdirSync(flowsDirAbs, { withFileTypes: true })
   } catch (_err) {
-    return { cwd, pageBaseUrl, note: '项目还没有 ' + FLOWS_DIR + '/ 目录', count: 0, flows: [] }
+    return { cwd, pageBaseUrl, note: '项目还没有 ' + FLOWS_DIR + '/ 目录', count: 0, flows: [], stepLibraries }
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue
@@ -247,7 +284,7 @@ async function listFlows(args, ctx, reportState) {
     }
     flows.push({ file: entry.name, error: 'unknown-kind' })
   }
-  return { cwd, pageBaseUrl, count: flows.length, flows }
+  return { cwd, pageBaseUrl, count: flows.length, flows, stepLibraries }
 }
 
 /**
@@ -682,7 +719,7 @@ function defineMcpTools(ctx) {
   const tools = [
     {
       name: 'smoke_list_flows',
-      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时）。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
+      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时）；同时返回 stepLibraries（scripts/steps/*.steps.json 的步骤库与可用步骤名/参数/requires，写 flow 前先看有哪些可复用节点）。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       handler: (args, c) => listFlows(args, c, reportState),
     },
@@ -731,7 +768,7 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_run_flow',
-      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。flow 用到 {"use":"步骤名"} 时自动加载项目 scripts/steps/*.steps.json（无需传参数）。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
       inputSchema: {
         type: 'object',
         properties: {

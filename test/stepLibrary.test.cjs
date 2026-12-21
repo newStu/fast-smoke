@@ -255,7 +255,7 @@ test('CLI 步骤库：requires 未满足 / 缺必填参数 → 校验失败退�
   assert.match(missing.stderr, /缺少参数 "file"/)
 })
 
-test('CLI 步骤库：--list-steps 列出可选项退出 0；flow 用 use 但没给 --steps 报提示', (t) => {
+test('CLI 步骤库：--list-steps 列出可选项退出 0；flow 用 use 但没找到步骤库报提示', (t) => {
   const tmp = tempDir(t)
   writeCliFixtures(tmp)
   const listed = runCli(['--steps', 'steps.json', '--list-steps'], tmp)
@@ -266,5 +266,5 @@ test('CLI 步骤库：--list-steps 列出可选项退出 0；flow 用 use 但没
 
   const noSteps = runCli(['--adapter', TESTBED_ADAPTER, 'flow.json'], tmp)
   assert.equal(noSteps.status, 1)
-  assert.match(noSteps.stderr, /需要 --steps/)
+  assert.match(noSteps.stderr, /没找到步骤库：.*--steps <file>.*scripts\/steps/)
 })

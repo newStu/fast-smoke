@@ -54,7 +54,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 | `--live` | 交互控制通道（`state` / 插 `op` / `pause`），与 `--repeat` / `--dry-run` 互斥 | 排查卡死与现场试探；交付跑用 batch |
 | `--keep` | 跑完保留浏览器 / Electron 进程与临时目录 | 排查环境 / 进程问题；交付跑别开，用完记得收掉进程 |
 | `--storage-state` / `--save-state` | 注入 / 保存登录态（Playwright storageState；远程线 / 浏览器线） | 远程线免登录：先跑登录 flow `--save-state`，业务 flow `--storage-state` 复用 |
-| `--steps` / `--param` | 复用 `*.steps.json` 步骤库 / 运行时参数（优先 use 条目字段 > `--param` > 步骤库默认） | 同一场景多处复用；不要为换测试数据改编排 |
+| `--steps` / `--param` | 复用 `*.steps.json` 步骤库 / 运行时参数（优先 use 条目字段 > `--param` > 步骤库默认）；`--steps` 缺省自动发现 `scripts/steps/*.steps.json` | 同一场景多处复用；不要为换测试数据改编排 |
 
 - **交付默认组合**：`npm run smoke -- scripts/flows/<name>.json --report --repeat 3`（关键节点截图写进 flow 的 `screenshot` 步骤；用户没要视频就不加 `--video`；要录屏就加 `--video --step-interval 800`）；MCP 对应 `smoke_run_flow({ flow, report: true, repeat: 3 })` / `smoke_run_flow({ flow, report: true, video: true, stepInterval: 800 })`。
 - **flow 顶层也有影响面**：`viewport`（改断点 / 可见元素，失败先核对）、`locale`（启动期定死语言，适配器校验 `navigator.language`）、`trace:true`（等价 `--trace`）、`stepInterval`（每步最小停留 ms，CLI `--step-interval` 优先）、`stopOnFailure`、`waitTimeout`（默认 10s）、`stallAfter`（默认 20s）。
@@ -72,7 +72,8 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 
 开发给一份 `*.steps.json`（`{ kind:'smoke-steps', version:1, steps:{ 名字:{ description?, requires?, params?, steps:[op...] } } }`），flow 只写 `{ "use": "步骤名" }` 组合；`upload` op 走 Playwright 原生 filechooser（点 target → 选文件）。
 
-- 看可选步骤：`run.cjs --steps <steps.json> --list-steps`（名称 / 参数默认 / requires）。
+- 看可选步骤：`run.cjs --list-steps`（自动发现 `scripts/steps/*.steps.json`；别的路径用 `--steps <steps.json> --list-steps`），列出名称 / 参数默认 / requires / 说明。
+- **自动发现**：flow 用到 `{"use":"步骤名"}` 时 run.cjs 自动加载 `scripts/steps/*.steps.json`（按文件名排序合并；显式 `--steps` 优先；找不到才报错）；MCP `smoke_run_flow` 同款；`smoke_list_flows` 返回 `stepLibraries`（各库可用步骤名 / 说明 / 参数 / requires）。
 - 参数默认全自动：use 条目字段 > `--param k=v` > `SMOKE_PARAM_<NAME>` > 步骤库默认值 > 自动变量；表单值在 use 条目上写（`{ "use":"pick-file", "file":"test.md" }`）。
 - 自动变量（不用传）：`${pageUrl}`（goto/click 后当前 URL）、`${lastFile}`（upload 后最后一个文件的 basename）。
 - `requires`：本步骤前必须先执行的步骤（乱序报错）；步骤库内不允许嵌套 use。
@@ -95,7 +96,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 
 ### 阶段 1：盘点功能节点
 
-先读需求 / 用例 / 源码，列出要覆盖的**节点清单**（节点名 / 类型 / 入口或前置条件 / 选择器依据 / 预期），类型至少覆盖：
+先读需求 / 用例 / 源码，列出要覆盖的**节点清单**（节点名 / 类型 / 入口或前置条件 / 选择器依据 / 预期）。**先查已有步骤库**：看项目 `scripts/steps/*.steps.json`（有就 `run.cjs --list-steps` 自动发现，列可选步骤名 / 参数 / requires / 说明），能复用的节点直接用 `use`，不重复造；没有再进入阶段 2 新建模板。类型至少覆盖：
 
 | 类型 | 例子 | 处理要点 |
 | --- | --- | --- |
@@ -241,6 +242,8 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
 ## MCP 服务（smoke-runner MCP，`bin/mcp.cjs`）
 
 工具面：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_feature_report`。
+
+- **步骤库可见性**：`smoke_list_flows` 返回 `stepLibraries`（`scripts/steps/*.steps.json` 的步骤名 / 描述 / 参数 / requires）；写 flow 前先调它看有哪些可复用节点；`smoke_run_flow` 自动发现并展开 `use` 步骤，无需传步骤库参数。
 
 - **交付 / 验收必带 `report: true`**：`smoke_run_flow({ flow, report: true })` 才会产 `smoke-out/<flow>.report.html`；漏传不产 HTML，句柄里 `hint` 会提醒（`reportHtmlPath` / `reportHtmlUrl` 为 null）。
 - `smoke_run_flow` 同样支持 `video: true`、`stepInterval: 800`（配 `video` 保证录屏细节）、`trace: true`、`repeat: 3`。

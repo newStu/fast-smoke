@@ -17,15 +17,45 @@ const { FlowValidationError } = require('../src/errors.cjs')
 const { formatValidationErrors } = require('../src/flowSchema.cjs')
 
 const URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i
+const STEPS_DIR = 'scripts/steps'
+
+/** 自动发现项目 scripts/steps/*.steps.json（按文件名排序，相对 cwd 的 POSIX 路径）。 */
+function discoverStepLibraries(cwd) {
+  try {
+    return fs.readdirSync(path.join(cwd, STEPS_DIR))
+      .filter((name) => name.endsWith('.steps.json'))
+      .sort()
+      .map((name) => STEPS_DIR + '/' + name)
+  } catch (_err) {
+    return []
+  }
+}
+
+/** 读取并合并步骤库文件；返回 { ok, library, message }。 */
+function loadStepLibraryFiles(cwd, files) {
+  const inputs = []
+  for (const file of files) {
+    try {
+      inputs.push({ path: file, lib: JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8')) })
+    } catch (err) {
+      return { ok: false, message: '读取步骤库失败 (' + file + '): ' + (err && err.message ? err.message : String(err)) }
+    }
+  }
+  if (!inputs.length) return { ok: true, library: null }
+  const merged = mergeStepLibraries(inputs)
+  if (!merged.ok) return { ok: false, message: '步骤库校验失败:\n' + formatValidationErrors(merged.errors) }
+  return { ok: true, library: merged.library }
+}
 
 const USAGE = [
   '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
-  '  --steps <file>         步骤库文件（*.steps.json，开发提供；可多次，合并）；flow 里用 {"use":"步骤名"} 组合',
+  '  --steps <file>         步骤库文件（*.steps.json，开发提供；可多次，合并）；缺省自动发现项目 scripts/steps/*.steps.json',
+  '                         （flow 用到 {"use":"步骤名"} 或 --list-steps 时自动加载；显式 --steps 优先）',
   '  --param k=v            运行时参数（可多次；覆盖步骤库默认值，表单值等也可在 flow 的 use 条目里直接写）',
-  '  --list-steps           列出 --steps 步骤库里的步骤（名称 / 参数 / 依赖 / 说明）后退出',
+  '  --list-steps           列出步骤库里的步骤（名称 / 参数 / 依赖 / 说明）后退出；缺省自动发现 scripts/steps/*.steps.json',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
   '  --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线）',
   '  --save-state <file>    跑完把当前登录态存成 storageState JSON（人工登录 / 登录 flow 后复用）',
@@ -148,7 +178,6 @@ function parseArgs(argv) {
   if (parsed.adapter && parsed.url) return { error: '--adapter 与 --url 不能同时使用（项目适配器与远程线二选一）' }
   // --list-steps 只看步骤库，不需要 flow；其余情况必须有 flow。
   if (!parsed.flow && !parsed.listSteps) return { error: '缺少 <flow.json>' }
-  if (parsed.listSteps && parsed.steps.length === 0) return { error: '--list-steps 需要同时给 --steps <file>' }
   // 缺 --adapter / --url 不在语法层报错：远程线可从 flow.baseUrl 回退，决策在 main 里读到 flow 之后做。
   return parsed
 }
@@ -178,27 +207,18 @@ async function main(argv) {
     return 0
   }
   const cwd = process.cwd()
-  // 步骤库（--steps）：开发提供的独立文件，可多次合并；--list-steps 只打清单后退出。
-  const stepInputs = []
-  for (const file of parsed.steps) {
-    try {
-      stepInputs.push({ path: file, lib: JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8')) })
-    } catch (err) {
-      process.stderr.write('[smoke-run] 读取步骤库失败 (' + file + '): ' + (err && err.message ? err.message : String(err)) + '\n')
-      return 1
-    }
-  }
-  let stepLibrary = null
-  if (stepInputs.length) {
-    const merged = mergeStepLibraries(stepInputs)
-    if (!merged.ok) {
-      process.stderr.write('[smoke-run] 步骤库校验失败:\n' + formatValidationErrors(merged.errors) + '\n')
-      return 1
-    }
-    stepLibrary = merged.library
-  }
   if (parsed.listSteps) {
-    process.stdout.write(describeStepLibrary(stepLibrary) + '\n')
+    const files = parsed.steps.length ? parsed.steps : discoverStepLibraries(cwd)
+    if (!files.length) {
+      process.stderr.write('[smoke-run] 未找到步骤库：--steps <file>，或放 scripts/steps/*.steps.json\n')
+      return 1
+    }
+    const loaded = loadStepLibraryFiles(cwd, files)
+    if (!loaded.ok) {
+      process.stderr.write('[smoke-run] ' + loaded.message + '\n')
+      return 1
+    }
+    process.stdout.write(describeStepLibrary(loaded.library) + '\n')
     return 0
   }
   const flowPath = path.resolve(cwd, parsed.flow)
@@ -209,11 +229,21 @@ async function main(argv) {
     process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
     return 1
   }
-  // flow 步骤组合 { use: 步骤名 } 展开成 op 数组（只用普通 op 的 flow 不需要 --steps）。
+  // flow 步骤组合 { use: 步骤名 } 展开成 op 数组；步骤库缺省自动发现 scripts/steps/*.steps.json。
   const flowEntries = [].concat(Array.isArray(flow.steps) ? flow.steps : [], Array.isArray(flow.setup) ? flow.setup : [])
   const hasUse = flowEntries.some((entry) => entry && typeof entry === 'object' && typeof entry.use === 'string')
+  let stepLibrary = null
+  const stepFiles = parsed.steps.length ? parsed.steps : (hasUse ? discoverStepLibraries(cwd) : [])
+  if (stepFiles.length) {
+    const loaded = loadStepLibraryFiles(cwd, stepFiles)
+    if (!loaded.ok) {
+      process.stderr.write('[smoke-run] ' + loaded.message + '\n')
+      return 1
+    }
+    stepLibrary = loaded.library
+  }
   if (hasUse && !stepLibrary) {
-    process.stderr.write('[smoke-run] flow 里用了 {"use": "步骤名"} 步骤组合，需要 --steps <步骤库.steps.json>（步骤库由开发提供）\n')
+    process.stderr.write('[smoke-run] flow 里用了 {"use": "步骤名"} 步骤组合，但没找到步骤库：用 --steps <file>，或放 scripts/steps/*.steps.json（步骤库由开发提供）\n')
     return 1
   }
   if (hasUse) {
