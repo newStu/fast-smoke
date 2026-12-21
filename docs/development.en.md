@@ -1,0 +1,65 @@
+# Development
+
+[简体中文](development.md) · English
+
+For maintainers: source layout, build pipeline, tests and release.
+
+## Distribution (TS → dist)
+
+The source is 100% TypeScript (`.cts`, 43 modules) and is the single source of truth; the npm package ships **compiled `dist/`**:
+
+```
+src/ bin/ ──(scripts/build.cjs: copy assets + tsc -p tsconfig.build.json)──▶ dist/ (.cjs + .d.ts)
+```
+
+- `package.json`: `main: dist/src/export.cjs`, `types: types/export.d.ts`, `bin: smoke-run/init/skill → dist/bin/*`, `files: dist/ + skills/ + types/ + scripts/postinstall.cjs + docs/ + LICENSE`.
+- `scripts/build.cjs`: clears `dist/`, copies non-TS assets from `bin/` and `src/` (`.json` / `.html`: testbed fixture + flows), compiles `.ts/.cts` with `tsc -p tsconfig.build.json` (`module/moduleResolution: node16`, `declaration`, `strict`, `lib: ES2022+DOM`).
+- `scripts/postinstall.cjs`: silently skips when `dist/bin/install-skill.cjs` is absent (fresh source checkout / first `npm ci` in CI); otherwise installs `skills/smoke-flow/SKILL.md` into the consumer project as usual.
+- `types/export.d.ts` is the hand-written public type surface; compiled `dist/**/*.d.ts` are still `any`-heavy and not yet used as the public `types`.
+- Dual-location package-root resolution: `install-skill` / `mcp` / `dashboard` work from both `bin/` (source repo) and `dist/bin/` (installed package).
+- The `bin/init` generated adapter template requires `fast-smoke/dist/src/…`.
+
+## Commands
+
+```bash
+npm run build        # build dist/ (pretest runs it automatically)
+npm test             # node --test (201+ tests: real Edge testbed + protocol + live + CLI)
+npm run typecheck    # tsc -p tsconfig.json (types-test/consumer.ts type smoke)
+npm pack --dry-run   # inspect the published tarball
+```
+
+CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run build → npm run typecheck → npm test` (`SMOKE_RUNNER_CHANNEL=msedge`).
+
+## Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `bin/run.cts` | CLI entry: `--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
+| `bin/init.cts` | `smoke-init` scaffolder (adapter template / demo / package script / .gitignore / skill) |
+| `bin/install-skill.cts` | `smoke-skill` installer (called by postinstall) |
+| `bin/feature.cts` / `bin/dashboard.cts` | Feature report / dashboard aggregator CLIs |
+| `bin/mcp.cts` | MCP stdio server entry |
+| `src/export.cts` | Public programmatic API |
+| `src/flowSchema.cts` | Flow / op definitions and validation (`OP_DEFS` / `validateFlow` / `validateSingleOp`) |
+| `src/engine.cts` + `src/engine/*` | Interpreter barrel + 9 modules: util / eventWriter / dispatch / diagnostics / stallMonitor / dryRunDispatch / executeStep / envReport / runFlow |
+| `src/executor.cts` | Executor abstraction + `defineAdapter` contract |
+| `src/executors/playwright.cts` | Playwright kernel (op → page API, text selector engines, network / console capture, mock, tracing, diagnostics) |
+| `src/live.cts` | Live control server (127.0.0.1 + Host check + `x-smoke-token`) |
+| `src/report.cts` | `smoke-report` v1 assembly, exit codes, repeat summary, persistence |
+| `src/errors.cts` / `src/constants.cts` | Error types & classification / single-source thresholds |
+| `src/remoteAdapter.cts` | Built-in remote adapter (`--url` line) |
+| `src/mcp/{protocol,paths,tools,reportServer}.cts` | MCP protocol / path-safety helpers / tool layer / local report server |
+| `src/lib/*` | Pure helpers: textSelector / targetSelector / network / vars / stepLibrary / dryRun / navigation / ffmpeg / processTree / reportHtml / reportFile / featureHtml / dashboardHtml |
+| `src/testbed/` | Self-test adapter + `fixture.html` + 18 regression flows |
+| `test/*.test.cjs` | node --test suite (not published) |
+| `scripts/build.cjs` / `scripts/postinstall.cjs` / `scripts/mcp-smoke.cjs` | Build / postinstall wrapper / MCP end-to-end check script |
+| `docs/` | This documentation set (bilingual) |
+
+Only dependency: `playwright-core@1.65.1` (pinned); `typescript` / `@types/node` are devDependencies.
+
+## Extending & maintaining
+
+- **Adding an op**: `src/flowSchema.cts` (`OP_DEFS` + `validateOp`) → `src/executors/playwright.cts` (implementation) → `src/engine/dispatch.cts` (dispatch) → update the op table in [Contracts](contracts.en.md) and tests.
+- **After changing source**: `npm test` (pretest builds) → sync the standalone release repo → `npm version patch && npm publish`.
+- **Adding docs**: keep both languages in sync (`docs/xxx.md` + `docs/xxx.en.md`) and add the link to the README docs table.
+- **Windows**: process-tree cleanup uses `src/lib/processTree.cts` (`taskkill /T /F`); tests use real Edge (`msedge`).

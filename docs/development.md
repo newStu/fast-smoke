@@ -1,0 +1,65 @@
+# 开发与维护（Development）
+
+[简体中文](development.md) · [English](development.en.md)
+
+面向维护者：源码结构、构建链、测试与发布。
+
+## 发布形态（TS → dist）
+
+源码全 TypeScript（`.cts`，43 个模块）是唯一真源，npm 包发**编译产物 `dist/`**：
+
+```
+src/ bin/ ──(scripts/build.cjs: 拷资产 + tsc -p tsconfig.build.json)──▶ dist/（.cjs + .d.ts）
+```
+
+- `package.json`：`main: dist/src/export.cjs`、`types: types/export.d.ts`、`bin: smoke-run/init/skill → dist/bin/*`、`files: dist/ + skills/ + types/ + scripts/postinstall.cjs + docs/ + LICENSE`。
+- `scripts/build.cjs`：清空 `dist/`，把 `bin/`、`src/` 里的非 TS 资产（`.json` / `.html`，即 testbed fixture + flows）逐字节拷贝，`.ts/.cts` 交 `tsc -p tsconfig.build.json`（`module/moduleResolution: node16`、`declaration`、`strict`、`lib: ES2022+DOM`）。
+- `scripts/postinstall.cjs`：`dist/bin/install-skill.cjs` 不存在（源码 checkout / CI 首次 `npm ci` 未构建）时静默跳过；发布包 / 已构建仓库照常把 `skills/smoke-flow/SKILL.md` 装到消费项目。
+- `types/export.d.ts` 是手写对外类型（随包分发）；编译生成的 `dist/**/*.d.ts` 因内部大量 `any` 尚不精确，暂不作为对外 `types`。
+- 包根双位置寻址：`install-skill` / `mcp` / `dashboard` 兼容 `bin/`（源码仓）与 `dist/bin/`（安装后）两种运行位置。
+- `bin/init` 生成模板的 require 指向 `fast-smoke/dist/src/…`。
+
+## 命令
+
+```bash
+npm run build        # 构建 dist/（pretest 会自动跑）
+npm test             # node --test（201+ 项：真 Edge testbed + 协议层 + live + CLI）
+npm run typecheck    # tsc -p tsconfig.json（types-test/consumer.ts 类型冒烟）
+npm pack --dry-run   # 查看发布包内容
+```
+
+CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm run build → npm run typecheck → npm test`（`SMOKE_RUNNER_CHANNEL=msedge`）。
+
+## 源码结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `bin/run.cts` | CLI 入口：`--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
+| `bin/init.cts` | `smoke-init` 脚手架（适配器样板 / demo / package script / .gitignore / skill） |
+| `bin/install-skill.cts` | `smoke-skill` skill 安装器（postinstall 调用） |
+| `bin/feature.cts` / `bin/dashboard.cts` | 功能级报告聚合 / 数据看板聚合 CLI |
+| `bin/mcp.cts` | MCP stdio server 入口 |
+| `src/export.cts` | 程序化出口（公共 API） |
+| `src/flowSchema.cts` | flow / op 定义与校验（`OP_DEFS` / `validateFlow` / `validateSingleOp`） |
+| `src/engine.cts` + `src/engine/*` | 流程解释器 barrel + 九件：util / eventWriter / dispatch / diagnostics / stallMonitor / dryRunDispatch / executeStep / envReport / runFlow |
+| `src/executor.cts` | 执行器抽象面 + `defineAdapter` 契约 |
+| `src/executors/playwright.cts` | Playwright 执行内核（op → page API、text 选择器引擎、网络 / console 捕获、mock、tracing、diagnostics） |
+| `src/live.cts` | live 控制服务（127.0.0.1 + Host 校验 + `x-smoke-token`） |
+| `src/report.cts` | `smoke-report` v1 组装、退出码映射、repeat 汇总、落盘 |
+| `src/errors.cts` / `src/constants.cts` | 错误类型与分类 / 阈值单源 |
+| `src/remoteAdapter.cts` | 内置远程适配器（`--url` 远程线） |
+| `src/mcp/{protocol,paths,tools,reportServer}.cts` | MCP 协议层 / 路径安全纯函数 / 工具层 / 本机报告页服务 |
+| `src/lib/*` | 纯函数：textSelector / targetSelector / network / vars / stepLibrary / dryRun / navigation / ffmpeg / processTree / reportHtml / reportFile / featureHtml / dashboardHtml |
+| `src/testbed/` | 自测适配器 + `fixture.html` + 18 份回归 flow |
+| `test/*.test.cjs` | node --test 测试（不随 npm 包分发） |
+| `scripts/build.cjs` / `scripts/postinstall.cjs` / `scripts/mcp-smoke.cjs` | 构建 / postinstall 包装 / MCP 全链验收脚本 |
+| `docs/` | 本套文档（中英双语） |
+
+依赖仅 `playwright-core@1.65.1`（钉精确版本）；`typescript` / `@types/node` 为 devDependencies。
+
+## 扩展与维护注意
+
+- **新增 op**：`src/flowSchema.cts`（`OP_DEFS` + `validateOp`）→ `src/executors/playwright.cts`（执行实现）→ `src/engine/dispatch.cts`（分发）→ 更新 [契约参考](contracts.md) 的 op 表与测试。
+- **改源码后**：`npm test`（pretest 自动 build）→ 同步独立发布仓并 `npm version patch && npm publish`。
+- **新增文档**：中英两份同步（`docs/xxx.md` + `docs/xxx.en.md`），README 文档表加链接。
+- **Windows**：进程树收尾走 `src/lib/processTree.cts`（`taskkill /T /F`）；测试用真 Edge（`msedge`）。

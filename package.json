@@ -35,7 +35,9 @@
     "dist/",
     "skills/",
     "types/",
+    "docs/",
     "scripts/postinstall.cjs",
+    "README.en.md",
     "LICENSE"
   ],
   "scripts": {
