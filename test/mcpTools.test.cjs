@@ -291,6 +291,7 @@ test('mcp tools：smoke_run_flow 参数校验（flow / adapter / 布尔开关 / 
   await rejects({ flow: 'demo', repeat: 1.5 }, /repeat/)
   await rejects({ flow: 'demo', stepInterval: -1 }, /stepInterval/)
   await rejects({ flow: 'demo', stepInterval: 1.5 }, /stepInterval/)
+  await rejects({ flow: 'demo', requireSteps: 'yes' }, /requireSteps 需要布尔值/)
   // 校验失败不产生 run 记录 / 不 spawn
   assert.equal(state.latestByFlow.size, 0)
 })

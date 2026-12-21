@@ -457,6 +457,51 @@ test('CLI：步骤库自动发现 scripts/steps/*.steps.json（use flow 免 --st
   assert.match(none.stderr, /未找到步骤库/)
 })
 
+test('CLI：--require-steps 测试场景护栏（必须有步骤库，flow 只允许 use + screenshot/log，不允许裸 op）', (t) => {
+  const tmp = tempDir(t)
+  fs.mkdirSync(path.join(tmp, 'scripts', 'flows'), { recursive: true })
+  fs.writeFileSync(path.join(tmp, 'scripts', 'flows', 'raw.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'raw', target: 'testbed',
+    steps: [{ op: 'log', message: 'raw only' }],
+  }))
+  const noLib = runCli(['--adapter', TESTBED_ADAPTER, '--require-steps', 'scripts/flows/raw.json'], tmp)
+  assert.equal(noLib.status, 1)
+  assert.match(noLib.stderr, /--require-steps（测试场景）需要步骤库/)
+
+  fs.mkdirSync(path.join(tmp, 'scripts', 'steps'), { recursive: true })
+  fs.writeFileSync(path.join(tmp, 'scripts', 'steps', 'demo.steps.json'), JSON.stringify({
+    kind: 'smoke-steps', version: 1,
+    steps: { 'log-hello': { description: '写日志', steps: [{ op: 'log', message: 'hello' }] } },
+  }))
+  fs.writeFileSync(path.join(tmp, 'scripts', 'flows', 'mixed.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'mixed', target: 'testbed',
+    steps: [{ use: 'log-hello' }, { op: 'click', target: '#x' }],
+  }))
+  const mixed = runCli(['--adapter', TESTBED_ADAPTER, '--require-steps', 'scripts/flows/mixed.json'], tmp)
+  assert.equal(mixed.status, 1)
+  assert.match(mixed.stderr, /--require-steps 校验失败/)
+  assert.match(mixed.stderr, /steps\[1\]: 测试场景只允许步骤库节点/)
+  assert.match(mixed.stderr, /不允许裸 op "click"/)
+
+  fs.writeFileSync(path.join(tmp, 'scripts', 'flows', 'test-ok.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'test-ok', target: 'testbed',
+    steps: [{ use: 'log-hello' }, { op: 'screenshot', name: 'key-node' }, { op: 'log', message: 'done' }],
+  }))
+  const ok = runCli(['--adapter', TESTBED_ADAPTER, '--require-steps', 'scripts/flows/test-ok.json'], tmp)
+  assert.equal(ok.status, 0, ok.stderr)
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'test-ok.json'), 'utf8'))
+  assert.equal(report.pass, true)
+
+  // 只有裸 op、没 use：即便有步骤库也不允许
+  fs.writeFileSync(path.join(tmp, 'scripts', 'flows', 'no-use.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'no-use', target: 'testbed',
+    steps: [{ op: 'log', message: 'no use' }],
+  }))
+  const noUse = runCli(['--adapter', TESTBED_ADAPTER, '--require-steps', 'scripts/flows/no-use.json'], tmp)
+  assert.equal(noUse.status, 1)
+  assert.match(noUse.stderr, /没有任何步骤库节点/)
+})
+
 test('CLI：flow 校验失败退出 1 并指出第几个 op，不落报告', (t) => {
   const tmp = tempDir(t)
   fs.writeFileSync(path.join(tmp, 'bad-flow.json'), JSON.stringify({

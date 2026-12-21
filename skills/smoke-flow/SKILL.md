@@ -55,6 +55,7 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 | `--keep` | 跑完保留浏览器 / Electron 进程与临时目录 | 排查环境 / 进程问题；交付跑别开，用完记得收掉进程 |
 | `--storage-state` / `--save-state` | 注入 / 保存登录态（Playwright storageState；远程线 / 浏览器线） | 远程线免登录：先跑登录 flow `--save-state`，业务 flow `--storage-state` 复用 |
 | `--steps` / `--param` | 复用 `*.steps.json` 步骤库 / 运行时参数（优先 use 条目字段 > `--param` > 步骤库默认）；`--steps` 缺省自动发现 `scripts/steps/*.steps.json` | 同一场景多处复用；不要为换测试数据改编排 |
+| `--require-steps` | 测试场景护栏：必须有步骤库（自动发现或 `--steps`），且 setup/steps 只允许 `use` 节点 + `screenshot`/`log`，裸 op 直接校验失败 | **测试使用必带**（MCP：`requireSteps: true`）；开发自用别带（内联 op 允许） |
 
 - **交付默认组合**：`npm run smoke -- scripts/flows/<name>.json --report --repeat 3`（关键节点截图写进 flow 的 `screenshot` 步骤；用户没要视频就不加 `--video`；要录屏就加 `--video --step-interval 800`）；MCP 对应 `smoke_run_flow({ flow, report: true, repeat: 3 })` / `smoke_run_flow({ flow, report: true, video: true, stepInterval: 800 })`。
 - **flow 顶层也有影响面**：`viewport`（改断点 / 可见元素，失败先核对）、`locale`（启动期定死语言，适配器校验 `navigator.language`）、`trace:true`（等价 `--trace`）、`stepInterval`（每步最小停留 ms，CLI `--step-interval` 优先）、`stopOnFailure`、`waitTimeout`（默认 10s）、`stallAfter`（默认 20s）。
@@ -90,6 +91,13 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 
 **环境问题先看退 2**：退出码 0 pass / 1 功能失败或 flow 校验失败 / 2 环境起不来（报告 `env:true`，`envChecks[]` 每项 `{check, ok, hint}` 就是待修清单，按 hint 修环境，不要改 flow）。
 
+## 两种使用场景（先判断调用方）
+
+| 场景 | 步骤库 | flow 写法 | 跑法 |
+| --- | --- | --- | --- |
+| **开发自用**（写 flow / 接页面 / 调选择器 / 一次性回归） | **可有可无**：直接 inline `click` / `input` / `assert` / `wait` 等 op 完全允许；复用多了再抽模板 | 任意合法 op | `npm run smoke -- scripts/flows/<name>.json --report` |
+| **测试使用**（测试同学跑用例 / 给测试写用例 flow / 把测试用例落成冒烟） | **必须有步骤库**：项目 `scripts/steps/*.steps.json` 非空或显式 `--steps`；没有就停下找开发要，或按阶段 2 先建节点模板并请开发确认——**不能凭感觉写裸选择器** | setup / steps **只允许步骤库节点 `{"use":"步骤名"}`**（另允许 `screenshot` / `log`）+ 顶层 `expected` / `expectedChecks`；不写裸 `click/input/assert/...` | 加 `--require-steps`（MCP：`requireSteps: true`）把关：缺步骤库或出现裸 op 直接校验失败；先 `--list-steps` 看可用节点 |
+
 ## 三阶段写 flow：节点盘点 → 节点模板 → 拼 flow
 
 页面冒烟不要直接开写 steps；先节点化，再模板化，再拼装。**节点 = 一个可复用的业务 / 交互动作**（带前置条件与预期），不是一条 op 的别名。
@@ -117,14 +125,14 @@ description: 用 smoke-runner 给 UI 功能写/跑冒烟流程（flow JSON）时
 - `requires` 只保顺序、不保状态：依赖节点（如弹窗内节点）模板自己显式 `wait` 入口容器可见，选择器限定在容器作用域内（如 `.modal` 内），避免匹配到背景同名元素；
 - 可变项（行文本、关键词、期望值）走 `params`，不把用例数据写死；共用节点只留一个模板，flow 不复制选择器；步骤库内不允许嵌套 `use`；
 - 瞬态节点模板内先断言 / 截图再收尾，不依赖后续步骤补拍；
-- **简单页例外**：≤5 步、无复用节点的页面可跳过阶段 2，直接 inline op + `expectedChecks`。
+- **简单页例外**：≤5 步、无复用节点且为**开发自用**的页面可跳过阶段 2，直接 inline op + `expectedChecks`；**测试使用不可跳过**（必须步骤库；没有就先建模板并请开发确认）。
 
 ### 阶段 3：用节点编写页面冒烟 JSON
 
 - flow 顶层写 `expected` / `expectedChecks`（用例预期结果，见验收纪律 7）；
 - 步骤按节点依赖顺序拼：入口节点 → 依赖节点（弹窗内节点紧跟入口后、用完关闭）→ 关键节点 `screenshot`（弹窗打开 / 空态 / 错误 / 终态各一张，不要每步都截）；可复用节点用 `use`，页面特有节点 inline；
 - 依赖弹窗 / 展开态的节点，入口节点必须在同一 flow 里先执行；`--dry-run` 对「依赖点击后才出现」的只读节点会挂起，属预期语义——整条验收跑 batch；
-- 写完先 `--dry-run` 验选择器，再 batch 全链 + `--report`，验收 `--repeat 3`。
+- 写完先 `--dry-run` 验选择器，再 batch 全链 + `--report`，验收 `--repeat 3`；**测试场景跑法固定加 `--require-steps`**（MCP：`requireSteps: true`），缺步骤库 / 出现裸 op 会直接拦下。
 
 ## 工作流：从源码生成一份 flow
 
@@ -246,7 +254,7 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
 - **步骤库可见性**：`smoke_list_flows` 返回 `stepLibraries`（`scripts/steps/*.steps.json` 的步骤名 / 描述 / 参数 / requires）；写 flow 前先调它看有哪些可复用节点；`smoke_run_flow` 自动发现并展开 `use` 步骤，无需传步骤库参数。
 
 - **交付 / 验收必带 `report: true`**：`smoke_run_flow({ flow, report: true })` 才会产 `smoke-out/<flow>.report.html`；漏传不产 HTML，句柄里 `hint` 会提醒（`reportHtmlPath` / `reportHtmlUrl` 为 null）。
-- `smoke_run_flow` 同样支持 `video: true`、`stepInterval: 800`（配 `video` 保证录屏细节）、`trace: true`、`repeat: 3`。
+- `smoke_run_flow` 同样支持 `video: true`、`stepInterval: 800`（配 `video` 保证录屏细节）、`trace: true`、`repeat: 3`、`requireSteps: true`（测试场景护栏）。
 - **用例预期结果（`expected` / `expectedChecks`）**：flow 顶层可写 `expected`（预期结果文本，允许模糊描述）与 `expectedChecks`（只读检查 op：`assert` / `evaluate` / `request`）；steps 后自动执行并计入 pass，详见验收纪律 7。
 - `smoke_read_report` 返回 `reportHtml`（同名 `.report.html` 存在时给可打开地址）；为 null 时看 `reportHtmlHint`，需要 HTML 报告就重跑并带 `report: true`（CLI 对应 `--report`）。
 - 标准流程：`smoke_run_flow` → `smoke_read_events({ flow, offset })` 轮询到 `hasDone` → `smoke_read_report` 取最终报告与 HTML 地址；功能级用 `smoke_feature_report` 聚合 `.feature.html`。

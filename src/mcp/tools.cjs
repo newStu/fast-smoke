@@ -316,7 +316,10 @@ async function dryRunFlow(args, ctx, reportState) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000) {
     throw new McpToolError('timeoutMs 需要 ≥1000 的整数毫秒')
   }
-  const result = spawnSync(process.execPath, [RUN_BIN, '--adapter', adapter.rel, flow.rel, '--dry-run'], {
+  const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
+  const cliArgs = ['--adapter', adapter.rel, flow.rel, '--dry-run']
+  if (requireSteps) cliArgs.push('--require-steps')
+  const result = spawnSync(process.execPath, [RUN_BIN, ...cliArgs], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -541,6 +544,7 @@ async function startRun(args, ctx, runState, reportState) {
   const report = readBoolArg(args.report, 'report')
   const trace = readBoolArg(args.trace, 'trace')
   const video = readBoolArg(args.video, 'video')
+  const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
   let stepInterval = null
   if (args.stepInterval !== undefined) {
     stepInterval = Number(args.stepInterval)
@@ -580,6 +584,7 @@ async function startRun(args, ctx, runState, reportState) {
   if (report) cliArgs.push('--report')
   if (trace) cliArgs.push('--trace')
   if (video) cliArgs.push('--video')
+  if (requireSteps) cliArgs.push('--require-steps')
   if (stepInterval !== null) cliArgs.push('--step-interval', String(stepInterval))
   if (repeat > 1) cliArgs.push('--repeat', String(repeat))
 
@@ -732,6 +737,7 @@ function defineMcpTools(ctx) {
           flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs' },
           timeoutMs: { type: 'integer', description: '可选：子进程超时毫秒，缺省 120000' },
+          requireSteps: { type: 'boolean', description: '可选：--require-steps 测试场景护栏（必须有步骤库，flow 只允许步骤库节点 use + screenshot/log，不允许裸 op）' },
         },
         required: ['flow'],
         additionalProperties: false,
@@ -768,7 +774,7 @@ function defineMcpTools(ctx) {
     },
     {
       name: 'smoke_run_flow',
-      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。flow 用到 {"use":"步骤名"} 时自动加载项目 scripts/steps/*.steps.json（无需传参数）。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
+      description: '后台跑一条 flow（batch 模式，复刻 bin/run.cjs）：立即返回 run 句柄（runId / pid / 报告与事件流路径 + addresses 可打开地址），不阻塞等待。之后用 smoke_read_events({ flow, offset }) 轮询进度直到 hasDone，再用 smoke_read_report({ flow }) 取最终报告；产物（截图/视频/HTML 报告）路径在报告里。flow 用到 {"use":"步骤名"} 时自动加载项目 scripts/steps/*.steps.json（无需传参数）；测试场景传 requireSteps:true 强制必须有步骤库且只允许步骤库节点（use）+ screenshot/log。**交付 / 验收需要 HTML 报告时必须传 report:true**（漏传不产 .report.html，句柄 hint 会提醒）；带 report:true 时句柄的 reportHtmlUrl 即跑完可打开的 HTML 报告地址。同一 flow 已有存活 run 时拒绝并发。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -777,6 +783,7 @@ function defineMcpTools(ctx) {
           report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
           video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
           stepInterval: { type: 'integer', description: '可选：--step-interval <ms>，每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 video 让过程画面看得清）' },
+          requireSteps: { type: 'boolean', description: '可选：--require-steps 测试场景护栏：必须有步骤库（scripts/steps/*.steps.json 或 --steps）且 flow 只允许步骤库节点 use + screenshot/log，不允许裸 op' },
           trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },
           repeat: { type: 'integer', description: '可选：--repeat N（验收连跑，≥1）' },
         },

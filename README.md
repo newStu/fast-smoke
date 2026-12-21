@@ -56,7 +56,7 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 | 角色 | 做什么 | 怎么用 |
 | --- | --- | --- |
 | **开发** | 接适配器（`smoke-init` 铺样板）并把页面关键路径写成 flow / 步骤库；提交里带可复现 flow | 写 `scripts/flows/*.json` + `scripts/steps/*.steps.json`；跑 `npm run smoke -- scripts/flows/<name>.json --report --repeat 3`；把 `smoke-out/<name>.report.html` 附 PR / 提测说明 |
-| **测试** | 给用例预期结果（可模糊）+ 测试环境地址；直接跑 flow 看判定 | 预期结果写进 flow 的 `expected` / `expectedChecks`；`node node_modules/smoke-runner/bin/run.cjs --url <测试环境> <flow.json> --report` 自己跑；看 HTML 报告里的 `通过 / 失败 / 无法识别` 与「用例预期结果」满足情况；失败把报告 + `fail-step*.png` 转开发 |
+| **测试** | 给用例预期结果（可模糊）+ 测试环境地址；用步骤库节点拼 flow / 直接跑 flow 看判定 | 必须基于步骤库（没有就找开发要）；预期结果写进 `expected` / `expectedChecks`；跑法固定加 `--require-steps`（MCP：`requireSteps: true`），flow 只用 `use` 节点 + `screenshot`/`log`；看 HTML 报告里的 `通过 / 失败 / 无法识别` 与「用例预期结果」满足情况；失败把报告 + `fail-step*.png` 转开发 |
 | **AI（Claude Code 等）** | 读随包 skill，按三阶段写 flow：盘点节点 → 写节点模板与说明 → 拼 flow；跑完判图出账 | `skill` 自动装到 `.claude/skills/smoke-flow/SKILL.md`；用 `--dry-run` 秒级验选择器、`--live` 卡死诊断、`--report` 交付、`--repeat 3` 验收；MCP 模式下由 `smoke_run_flow` / `smoke_read_report` 闭环执行 |
 | **多人 / 多环境** | 共享同一份 flow 与步骤库，换环境不换流程 | `scripts/flows/` 与 `scripts/steps/` 随项目入库；`smoke-out/` 入 `.gitignore` 不入库；同一条 flow 只换 `--url` 跑不同测试环境；报告文件可贴 PR / 工单 / 群，不需要对方装环境 |
 
@@ -64,6 +64,13 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 - flow 与步骤库入库评审；报告 / 截图 / 视频 / trace 都是派生产物不进库。
 - 测试给模糊预期时：保留原文进 `expected`，能从前端源码提取的落成内容级 `assert`，动态状态用 `evaluate` / `request`，落不了机器检查的和测试确认或记待确定点。
 - 交付前用 `--repeat 3` 过一遍非 flaky；交付报告看三件事：判定标记、预期结果满足情况、关键节点截图/视频。
+
+## 两种使用场景（开发自用 vs 测试使用）
+
+| 场景 | 步骤库 | flow 写法 | 跑法 |
+| --- | --- | --- | --- |
+| **开发自用**（写 flow / 接页面 / 调选择器 / 一次性回归） | **可有可无**：直接 inline `click` / `input` / `assert` / `wait` 等 op 完全允许；复用多了再抽模板 | 任意合法 op | `npm run smoke -- scripts/flows/<name>.json --report` |
+| **测试使用**（测试同学跑用例 / 给测试写用例 flow / 把测试用例落成冒烟） | **必须有步骤库**：`scripts/steps/*.steps.json` 非空或显式 `--steps`；没有就找开发要，或先建节点模板请开发确认，不凭感觉写裸选择器 | setup / steps **只允许步骤库节点 `{"use":"步骤名"}`**（另允许 `screenshot` / `log`）+ 顶层 `expected` / `expectedChecks`；不写裸 `click/input/assert/...` | 加 `--require-steps`（MCP：`requireSteps: true`）：缺步骤库或出现裸 op 直接校验失败；先 `--list-steps` 看可用节点 |
 
 ## 快速上手
 
@@ -276,6 +283,8 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #   --save-state <file>    跑完存出当前登录态（context 关闭前 storageState；远程线，V2）
 #   --steps <file>         步骤库文件（*.steps.json，可多次合并）；缺省自动发现 scripts/steps/*.steps.json
 #                          （flow 用到 {"use":"步骤名"} 或 --list-steps 时自动加载；显式 --steps 优先）
+#   --require-steps        测试场景护栏：必须有步骤库，且 setup/steps 只允许步骤库节点 {"use":"步骤名"} + screenshot/log；
+#                          不允许裸 click/input/assert 等 op（开发自用别带，内联 op 允许）
 #   --param k=v            运行时参数（可多次；覆盖步骤库默认值）
 #   --list-steps           列出步骤库里的步骤（缺省自动发现 scripts/steps/*.steps.json，不需要 flow）
 #   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
@@ -335,10 +344,10 @@ printf '%s\n' \
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
 | `smoke_list_flows` | 无 | `{ cwd, pageBaseUrl, count, flows[], stepLibraries[] }`：`scripts/flows/*.json` 里的 flow（name / target / steps / setup / `latestReport` 摘要）与 `smoke-feature` 清单（points 数）；`stepLibraries` 为 `scripts/steps/*.steps.json` 摘要（步骤名 / 描述 / 参数 / requires，坏文件标 `error`）；坏文件不炸清单 |
-| `smoke_dry_run` | `flow`（必填）/ `adapter?`（缺省 `scripts/smoke-adapter.cjs`）/ `timeoutMs?` | `{ exitCode, report, address, pageBaseUrl }`：复用 `bin/run.cjs --dry-run` 子进程，秒级，报告带 `pending[]` |
+| `smoke_dry_run` | `flow`（必填）/ `adapter?`（缺省 `scripts/smoke-adapter.cjs`）/ `timeoutMs?` / `requireSteps?` | `{ exitCode, report, address, pageBaseUrl }`：复用 `bin/run.cjs --dry-run` 子进程，秒级，报告带 `pending[]`；`requireSteps` 透传测试场景护栏 |
 | `smoke_read_report` | `flow` 或 `path`（二选一） | `{ path, bytes, report, address, reportHtml, reportHtmlHint, pageBaseUrl }`：读 `smoke-out/<flow>.json` 或 cwd 内相对 path（≤5MB）；该 flow 是本 server 起的后台 run 且事件流已有 `done` 时先等子进程落完报告再读；`reportHtml` 为同场景 `.report.html` 存在时的地址对象（仅当以 `report:true` / `--report` 跑过才有；为 null 时看 `reportHtmlHint`） |
 | `smoke_read_events` | `flow` 或 `path` + `offset?`（字节游标）/ `limit?` | `{ path, fileSizeBytes, events[], nextOffset, truncated, hasDone, run? }`：增量批读 JSONL；半行留到下次；`hasDone` 见 `done` 即终态；`run` 为对应后台 run 状态（runId / pid / alive / exitCode / logPath；未落 done 就非零退出时附 `logTail`） |
-| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `stepInterval?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；`stepInterval` = `--step-interval <ms>`（每步最小停留，配合 video 用）；flow 的 `use` 步骤自动从 `scripts/steps/*.steps.json` 发现展开；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
+| `smoke_run_flow` | `flow`（必填）/ `adapter?` / `report?` / `video?` / `stepInterval?` / `requireSteps?` / `trace?` / `repeat?` | **后台进程模型**：spawn `bin/run.cjs`（detached，stderr 落 `smoke-out/<flow>.run.log`）后立即返回句柄 `{ runId, flow, pid, startedAt, reportPath, eventsPath, logPath, reportHtmlPath, reportHtmlUrl, addresses, pageBaseUrl, command, hint, next }`；`addresses = { report, events, log, reportHtml }`，每项 `{ path, absPath, fileUrl, url }`（`reportHtml` 无 `report` 参数时为 null，句柄 `hint` 提醒交付需传 `report:true`）；`stepInterval` = `--step-interval <ms>`（每步最小停留，配合 video 用）；`requireSteps: true` 透传 `--require-steps` 测试场景护栏；flow 的 `use` 步骤自动从 `scripts/steps/*.steps.json` 发现展开；客户端用 `smoke_read_events` 轮询到 `hasDone`，再 `smoke_read_report` 取报告 |
 | `smoke_feature_report` | `feature`（必填，`scripts/flows/<feature>.feature.json`）/ `out?` | `{ exitCode, feature, htmlPath, htmlAddress, pageBaseUrl, stderr }`：同步 spawn `bin/feature.cjs` 聚合五板块功能报告；`htmlAddress` 同地址对象；缺功能点报告时 `exitCode:1` 且 stderr 列出缺失 flow |
 
 - **产物地址对象**：`{ path, absPath, fileUrl, url }`——`path` 为 cwd 内相对 POSIX 路径；`absPath` 本机绝对路径；`fileUrl` 是 `file:///…`（恒可用）；`url` 是报告页服务的 `http://127.0.0.1:<port>/…`（仅产物在 `smoke-out/` 下且服务可用时非空；`pageBaseUrl` 为首页（看板式报告列表）`http://127.0.0.1:<port>/`）。中文文件名自动 percent-encoding。
@@ -352,7 +361,7 @@ printf '%s\n' \
 
 | 文件 | 职责 |
 | --- | --- |
-| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps`（缺省自动发现 `scripts/steps/*.steps.json`）/ `--param k=v` / `--list-steps` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--step-interval N` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
+| `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps`（缺省自动发现 `scripts/steps/*.steps.json`）/ `--require-steps`（测试场景护栏）/ `--param k=v` / `--list-steps` / `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--step-interval N` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
 | `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本 / `.claude/skills/smoke-flow/SKILL.md`（幂等，已存在跳过；`--force-skill` 覆盖 skill） |
 | `bin/install-skill.cjs` | `smoke-skill` skill 安装器（`--root <dir>` / `--force`）；npm `postinstall` 自动调用（`SMOKE_RUNNER_NO_SKILL=1` 可关闭），把包内 `skills/smoke-flow/SKILL.md` 装到项目 `.claude/skills/smoke-flow/SKILL.md` |
 | `bin/feature.cjs` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |

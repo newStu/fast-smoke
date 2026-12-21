@@ -48,12 +48,14 @@ function loadStepLibraryFiles(cwd, files) {
 }
 
 const USAGE = [
-  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report]',
+  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--require-steps] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
   '  --steps <file>         步骤库文件（*.steps.json，开发提供；可多次，合并）；缺省自动发现项目 scripts/steps/*.steps.json',
   '                         （flow 用到 {"use":"步骤名"} 或 --list-steps 时自动加载；显式 --steps 优先）',
+  '  --require-steps        测试场景护栏：必须有步骤库且 flow setup/steps 只能由 {"use":"步骤名"} 组成（另允许 screenshot/log）；',
+  '                         不允许裸 click/input/assert 等 op；没有步骤库时报错提示先要开发提供步骤库',
   '  --param k=v            运行时参数（可多次；覆盖步骤库默认值，表单值等也可在 flow 的 use 条目里直接写）',
   '  --list-steps           列出步骤库里的步骤（名称 / 参数 / 依赖 / 说明）后退出；缺省自动发现 scripts/steps/*.steps.json',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
@@ -87,6 +89,7 @@ function parseArgs(argv) {
     trace: false,
     video: false,
     stepInterval: undefined,
+    requireSteps: false,
     report: false,
     controlPort: undefined,
     help: false,
@@ -109,6 +112,7 @@ function parseArgs(argv) {
       parsed.stepInterval = ms
       continue
     }
+    if (arg === '--require-steps') { parsed.requireSteps = true; continue }
     if (arg === '--report') { parsed.report = true; continue }
     if (arg === '--list-steps') { parsed.listSteps = true; continue }
     if (arg === '--steps' || arg.startsWith('--steps=')) {
@@ -233,7 +237,7 @@ async function main(argv) {
   const flowEntries = [].concat(Array.isArray(flow.steps) ? flow.steps : [], Array.isArray(flow.setup) ? flow.setup : [])
   const hasUse = flowEntries.some((entry) => entry && typeof entry === 'object' && typeof entry.use === 'string')
   let stepLibrary = null
-  const stepFiles = parsed.steps.length ? parsed.steps : (hasUse ? discoverStepLibraries(cwd) : [])
+  const stepFiles = parsed.steps.length ? parsed.steps : ((hasUse || parsed.requireSteps) ? discoverStepLibraries(cwd) : [])
   if (stepFiles.length) {
     const loaded = loadStepLibraryFiles(cwd, stepFiles)
     if (!loaded.ok) {
@@ -243,8 +247,39 @@ async function main(argv) {
     stepLibrary = loaded.library
   }
   if (hasUse && !stepLibrary) {
-    process.stderr.write('[smoke-run] flow 里用了 {"use": "步骤名"} 步骤组合，但没找到步骤库：用 --steps <file>，或放 scripts/steps/*.steps.json（步骤库由开发提供）\n')
+    if (parsed.requireSteps) {
+      process.stderr.write('[smoke-run] --require-steps（测试场景）需要步骤库：请让开发提供 scripts/steps/*.steps.json 或显式 --steps <file>；没有步骤库不能写测试 flow\n')
+    } else {
+      process.stderr.write('[smoke-run] flow 里用了 {"use": "步骤名"} 步骤组合，但没找到步骤库：用 --steps <file>，或放 scripts/steps/*.steps.json（步骤库由开发提供）\n')
+    }
     return 1
+  }
+  if (parsed.requireSteps) {
+    // 测试场景护栏：开发自用可 inline op；测试 flow 必须有步骤库且只由节点（use）+ screenshot/log 组成
+    if (!stepLibrary) {
+      process.stderr.write('[smoke-run] --require-steps（测试场景）需要步骤库：请让开发提供 scripts/steps/*.steps.json 或显式 --steps <file>；没有步骤库不能写测试 flow\n')
+      return 1
+    }
+    const allowedBare = new Set(['screenshot', 'log'])
+    const checkEntry = (entry, label) => {
+      if (entry && typeof entry === 'object' && typeof entry.use === 'string') return null
+      if (entry && typeof entry === 'object' && allowedBare.has(entry.op)) return null
+      return label + ': 测试场景只允许步骤库节点 {"use":"步骤名"}（另允许 screenshot / log），不允许裸 op ' + JSON.stringify(entry && entry.op !== undefined ? entry.op : entry)
+    }
+    const violations = []
+    ;(Array.isArray(flow.setup) ? flow.setup : []).forEach((entry, i) => {
+      const err = checkEntry(entry, 'setup[' + i + ']')
+      if (err) violations.push(err)
+    })
+    ;(Array.isArray(flow.steps) ? flow.steps : []).forEach((entry, i) => {
+      const err = checkEntry(entry, 'steps[' + i + ']')
+      if (err) violations.push(err)
+    })
+    if (!hasUse) violations.push('flow 没有任何步骤库节点（{"use":"步骤名"}）')
+    if (violations.length) {
+      process.stderr.write('[smoke-run] --require-steps 校验失败 (' + parsed.flow + '):\n' + violations.map((v) => '  - ' + v).join('\n') + '\n')
+      return 1
+    }
   }
   if (hasUse) {
     const expanded = expandFlowSteps(flow, stepLibrary, { paramOverrides: parsed.params, env: process.env })
