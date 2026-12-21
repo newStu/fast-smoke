@@ -14,15 +14,18 @@
   "main": "src/export.cjs",
   "bin": {
     "smoke-run": "bin/run.cjs",
-    "smoke-init": "bin/init.cjs"
+    "smoke-init": "bin/init.cjs",
+    "smoke-skill": "bin/install-skill.cjs"
   },
   "files": [
     "bin/",
     "src/",
+    "skills/",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "postinstall": "node bin/install-skill.cjs --postinstall"
   },
   "engines": {
     "node": ">=18"

@@ -52,11 +52,14 @@ flow JSON 驱动的 UI 冒烟测试工具：把「打开页面 → 点哪里 →
 ### 60 秒接入
 
 ```bash
-# 1. 在你的项目根安装
+# 1. 在你的项目根安装（postinstall 自动把 smoke-flow skill 装到 .claude/skills/smoke-flow/SKILL.md；
+#    SMOKE_RUNNER_NO_SKILL=1 可关闭；已存在不覆盖，npx smoke-skill --force 可重装/更新）
 npm install -D smoke-runner
 
 # 2. 一键铺接入样板（自动探测 dist/build/out/public/www/项目根 的 index.html 并配好适配器；
 #    探测不到则铺演示页兜底。也可显式指定：npx smoke-init --root dist --entry index.html）
+#    同时把 AI 操作规范 smoke-flow skill 装到 .claude/skills/smoke-flow/SKILL.md
+#    （npm install 的 postinstall 已自动装一次；已存在跳过，--force-skill 覆盖）
 npx smoke-init
 
 # 3. 跑第一条 flow —— 应看到 PASS exit=0
@@ -318,7 +321,8 @@ printf '%s\n' \
 | 文件 | 职责 |
 | --- | --- |
 | `bin/run.cjs` | CLI：`--adapter` / `--url`（远程线，V2）/ `--steps` / `--param k=v` / `--list-steps`（步骤库）/ `--keep` / `--repeat N` / `--dry-run` / `--live` / `--control-port N` / `--trace` / `--video` / `--report`；live 就绪时 stderr 打控制入口（含 token） |
-| `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本（幂等） |
+| `bin/init.cjs` | `smoke-init` 脚手架：在项目里铺适配器样板 / 演示页 / 演示 flow / npm 脚本 / `.claude/skills/smoke-flow/SKILL.md`（幂等，已存在跳过；`--force-skill` 覆盖 skill） |
+| `bin/install-skill.cjs` | `smoke-skill` skill 安装器（`--root <dir>` / `--force`）；npm `postinstall` 自动调用（`SMOKE_RUNNER_NO_SKILL=1` 可关闭），把包内 `skills/smoke-flow/SKILL.md` 装到项目 `.claude/skills/smoke-flow/SKILL.md` |
 | `bin/feature.cjs` | 功能级聚合器：读 `<feature>.feature.json` 清单 → 补产各点详情 → 产五板块功能报告 `<name>.feature.html` |
 | `bin/mcp.cjs` | MCP stdio server 入口（newline-delimited JSON-RPC 2.0，起在项目根 cwd 或 `--cwd <项目根>`；stdout 纯协议，日志走 stderr） |
 | `src/mcp/protocol.cjs` | MCP 协议层（手写 JSON-RPC 2.0，零新依赖）：initialize / notifications/initialized / ping / tools/list / tools/call；`McpToolError` 映射为 `isError` 结果 |
