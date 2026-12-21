@@ -73,6 +73,8 @@ function defineAdapter(spec) {
   }
   if (spec.baseUrl !== undefined) adapter.baseUrl = spec.baseUrl
   if (spec.castLocale !== undefined) adapter.castLocale = spec.castLocale
+  // anyTarget（V2 远程线）：适配器与具体项目无关（如内置远程适配器），flow.target 不参与一致性校验。
+  if (spec.anyTarget === true) adapter.anyTarget = true
   return Object.freeze(adapter)
 }
 

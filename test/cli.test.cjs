@@ -63,6 +63,12 @@ test('parseArgs：帮助 / --adapter / --keep / --dry-run / --live / --trace / -
   assert.match(parseArgs(['--adapter', 'a.cjs']).error, /缺少 <flow.json>/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--repeat', '0']).error, /--repeat/)
   assert.match(parseArgs(['--adapter', 'a.cjs', 'f.json', '--nope']).error, /未知参数/)
+  const state = parseArgs(['--url', 'https://x.example.com', '--storage-state', 'a.json', '--save-state', 'b.json', 'f.json'])
+  assert.equal(state.storageState, 'a.json')
+  assert.equal(state.saveState, 'b.json')
+  assert.equal(parseArgs(['--url', 'https://x.example.com', '--storage-state=a.json', 'f.json']).storageState, 'a.json')
+  assert.match(parseArgs(['--url', 'https://x.example.com', 'f.json', '--storage-state']).error, /--storage-state/)
+  assert.match(parseArgs(['--url', 'https://x.example.com', 'f.json', '--save-state']).error, /--save-state/)
 })
 
 /** 远程线 e2e 用本地 http 服务假扮测试环境（托管 testbed fixture，与真远程 URL 同一条代码路径）。 */
@@ -107,6 +113,8 @@ test('CLI 远程线：--url 直连测试环境跑通（无 --adapter，退出 0�
     kind: 'smoke-flow',
     version: 1,
     name: 'remote-pass',
+    // 任意项目的 flow 都能用远程线跑：target 不参与适配器一致性校验（anyTarget）
+    target: 'some-app',
     steps: [
       { op: 'goto', 'path': '/fixture.html' },
       { op: 'assert', target: '#title', text: 'Testbed Fixture' },
@@ -167,6 +175,63 @@ test('CLI 远程线：环境不可达退出 2（remote.reachable envChecks）', 
   assert.equal(report.pass, false)
   assert.equal(report.envChecks[0].check, 'remote.reachable')
   assert.equal(report.envChecks[0].ok, false)
+})
+
+test('CLI 远程线：--storage-state 注入登录态 / --save-state 存出登录态（V2）', async (t) => {
+  // 假测试环境：带 auth=1 cookie 才显示登录后页面（模拟登录阻拦）
+  const http = require('node:http')
+  const server = http.createServer((req, res) => {
+    const logged = /(?:^|;\s*)auth=1(?:;|$)/.test(req.headers.cookie || '')
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(logged
+      ? '<html><body><h1 id="who">欢迎回来</h1></body></html>'
+      : '<html><body><h1 id="who">请登录</h1></body></html>')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((done) => server.close(done)))
+  const base = 'http://127.0.0.1:' + server.address().port
+
+  const tmp = tempDir(t)
+  // 1) 已有登录态文件注入 → 直接看到登录后页面
+  fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({
+    cookies: [{ name: 'auth', value: '1', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' }],
+    origins: [],
+  }))
+  fs.writeFileSync(path.join(tmp, 'flow-auth.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'remote-auth',
+    steps: [{ op: 'goto', path: '/' }, { op: 'assert', target: '#who', text: '欢迎回来' }],
+  }))
+  const withState = await runCliAsync(['--url', base, '--storage-state', 'state.json', 'flow-auth.json'], tmp)
+  assert.equal(withState.status, 0, withState.stderr)
+
+  // 2) 对照组：不注入登录态 → 登录拦截页
+  fs.writeFileSync(path.join(tmp, 'flow-anon.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'remote-anon',
+    steps: [{ op: 'goto', path: '/' }, { op: 'assert', target: '#who', text: '请登录' }],
+  }))
+  const anon = await runCliAsync(['--url', base, 'flow-anon.json'], tmp)
+  assert.equal(anon.status, 0, anon.stderr)
+
+  // 3) --save-state：登录 flow 用 setup 设 cookie 后存盘，再注入复用
+  fs.writeFileSync(path.join(tmp, 'flow-login.json'), JSON.stringify({
+    kind: 'smoke-flow', version: 1, name: 'remote-login',
+    setup: [
+      { op: 'goto', path: '/' },
+      { op: 'evaluate', js: "document.cookie = 'auth=1; path/'" },
+    ],
+    steps: [{ op: 'goto', path: '/' }, { op: 'assert', target: '#who', text: '欢迎回来' }],
+  }))
+  const saved = await runCliAsync(['--url', base, '--save-state', 'out/saved.json', 'flow-login.json'], tmp)
+  assert.equal(saved.status, 0, saved.stderr)
+  const savedRaw = fs.readFileSync(path.join(tmp, 'out', 'saved.json'), 'utf8')
+  assert.match(savedRaw, /"name":\s*"auth"/)
+  const reuse = await runCliAsync(['--url', base, '--storage-state', 'out/saved.json', 'flow-auth.json'], tmp)
+  assert.equal(reuse.status, 0, reuse.stderr)
+
+  // 4) --storage-state 文件不存在 → 启动失败走 env 管道（exit 2）
+  const missing = await runCliAsync(['--url', base, '--storage-state', 'nope.json', 'flow-auth.json'], tmp)
+  assert.equal(missing.status, 2, missing.stderr)
+  assert.match(missing.stderr, /ENV-ERROR exit=2/)
 })
 
 /** 找一个当前没人监听的端口（起完即关），用于构造「连接被拒」。 */

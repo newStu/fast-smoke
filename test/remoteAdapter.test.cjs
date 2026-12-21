@@ -29,6 +29,7 @@ test('createRemoteAdapter：形状与 baseUrl 校验', () => {
   const adapter = createRemoteAdapter({ baseUrl: 'https://test-env.example.com' })
   assert.equal(adapter.name, 'remote')
   assert.equal(adapter.baseUrl, 'https://test-env.example.com')
+  assert.equal(adapter.anyTarget, true)
   assert.equal(typeof adapter.launch, 'function')
   assert.equal(typeof adapter.preflight, 'function')
   assert.throws(() => createRemoteAdapter({ baseUrl: 'not-a-url' }), /绝对 URL/)

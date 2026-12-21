@@ -23,6 +23,8 @@ const USAGE = [
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
+  '  --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线）',
+  '  --save-state <file>    跑完把当前登录态存成 storageState JSON（人工登录 / 登录 flow 后复用）',
   '  --repeat <N>           连跑 N 遍（每遍完整重启环境，只比结论；live 不支持）',
   '  --dry-run              只找不点：选择器校验 + 0 matches 三分判据（pending / suspect）',
   '  --live                 交互模式：起本机回环控制通道（127.0.0.1 + x-smoke-token 头）',
@@ -37,6 +39,8 @@ function parseArgs(argv) {
   const parsed = {
     adapter: null,
     url: null,
+    storageState: null,
+    saveState: null,
     flow: null,
     keep: false,
     repeat: 1,
@@ -78,6 +82,18 @@ function parseArgs(argv) {
       if (!value) return { error: '--url 需要一个带协议的绝对 URL（如 https://test-env.example.com）' }
       if (!URL_RE.test(value)) return { error: '--url 必须是带协议的绝对 URL: ' + value }
       parsed.url = value
+      continue
+    }
+    if (arg === '--storage-state' || arg.startsWith('--storage-state=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--storage-state 需要一个 JSON 文件路径' }
+      parsed.storageState = value
+      continue
+    }
+    if (arg === '--save-state' || arg.startsWith('--save-state=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--save-state 需要一个 JSON 文件路径' }
+      parsed.saveState = value
       continue
     }
     if (arg === '--repeat' || arg.startsWith('--repeat=')) {
@@ -166,6 +182,8 @@ async function main(argv) {
       mode,
       trace: parsed.trace,
       video: parsed.video,
+      storageState: parsed.storageState ? path.resolve(cwd, parsed.storageState) : undefined,
+      saveState: parsed.saveState ? path.resolve(cwd, parsed.saveState) : undefined,
       reportHtml: parsed.report,
       controlPort: parsed.controlPort,
       onControlReady: (info) => {

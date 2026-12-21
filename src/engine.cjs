@@ -494,6 +494,8 @@ async function executeRun(flow, shared) {
     totalRuns,
     traceRequested,
     video,
+    storageState,
+    saveState,
     controlPort,
     onControlReady,
   } = shared
@@ -562,7 +564,7 @@ async function executeRun(flow, shared) {
 
     let handle
     try {
-      handle = await adapter.launch({ flow, keep, mode, video: video === true, outDir: flowOutDir })
+      handle = await adapter.launch({ flow, keep, mode, video: video === true, outDir: flowOutDir, storageState, saveState })
       if (!handle || !handle.page) throw new Error('adapter.launch 未返回 { page, close }')
       if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
     } catch (err) {
@@ -829,7 +831,8 @@ async function executeRun(flow, shared) {
 /**
  * 运行一份已校验的 flow（支持 --repeat N：每遍完整重启环境，只比结论）。
  * options: { adapter, cwd?, outDir?, mode?='batch', keep?, repeat?, heartbeatMs?, retryDelayMs?,
- *            trace?, controlPort?, onControlReady?, stream?=process.stdout, executorFactory?（测试注入）}
+ *            trace?, storageState?（登录态文件注入，V2）, saveState?（跑完存登录态，V2）,
+ *            controlPort?, onControlReady?, stream?=process.stdout, executorFactory?（测试注入）}
  * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs, control? }。
  */
 async function runFlow(flow, options = {}) {
@@ -838,7 +841,8 @@ async function runFlow(flow, options = {}) {
     throw new Error('runFlow: 缺少 adapter（需传入 defineAdapter 的返回值）')
   }
   const validation = validateFlow(flow, {
-    adapterName: adapter.name,
+    // anyTarget 适配器（远程线）不绑定具体项目，flow.target 不做一致性校验（保留作报告标签）
+    adapterName: adapter.anyTarget ? undefined : adapter.name,
     adapterHasCastLocale: typeof adapter.castLocale === 'function',
   })
   if (!validation.ok) throw new FlowValidationError(validation.errors)
@@ -888,6 +892,8 @@ async function runFlow(flow, options = {}) {
     executorFactory,
     traceRequested: options.trace === true,
     video: options.video === true,
+    storageState: options.storageState,
+    saveState: options.saveState,
     controlPort: options.controlPort,
     onControlReady: options.onControlReady,
   }

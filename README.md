@@ -43,7 +43,15 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 
 也可以把地址写死在 flow 的 `baseUrl` 字段里，然后**不带 `--adapter` 也不带 `--url`** 直接跑（自动走远程线）；两者同时存在时 `--url` 胜出（stderr 会提示覆盖发生），所以换环境跑同一个 flow 只换 `--url` 就行。
 
-- 远程线用内置适配器（`src/remoteAdapter.cjs`）：headless Edge 直连测试环境，不起本地服务；登录态在 flow 里用 setup / `input` + `click` 步骤走真登录流程。
+- 远程线用内置适配器（`src/remoteAdapter.cjs`）：headless Edge 直连测试环境，不起本地服务；`flow.target` 任意（不校验适配器名，V2 `anyTarget`）。
+- **登录阻拦**：普通账号密码表单在 flow 里写 `setup` 步骤（goto 登录页 → `input` → `click` → wait 登录后元素）；验证码 / 扫码 / SSO 这类无法自动填的，用登录态复用——人工或用登录 flow 先登录一次存盘，之后每次注入：
+  ```bash
+  # 跑登录 flow（或人工登录后存盘）→ 产 state.json
+  node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com <登录flow.json> --save-state auth-state.json
+  # 后续业务 flow 注入登录态
+  node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com scripts/flows/业务.json --storage-state auth-state.json
+  ```
+  （`--storage-state` 文件不存在 → 启动失败走 env 管道 exit 2；`--save-state` 在 context 关闭前存出 Playwright storageState JSON）
 - 跑前先探可达性：网络不通 / 网关 5xx → 退出码 `2`（`envChecks` 里 `remote.reachable` 带 hint），**不算功能失败**；任何 <500 的响应都算环境在线。
 - V1 全部能力在远程线原样可用：`--dry-run`（对远程页面只找不点）、`mock`（浏览器层拦截接口测错误态）、`--trace`、`--repeat`、`--report`、HTML 报告。
 
@@ -147,6 +155,8 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #   --live              交互模式：本机回环控制通道（127.0.0.1 + x-smoke-token 头）
 #   --control-port N    live 控制端口（缺省 39800 起后扫；0 = 随机）
 #   --trace             Playwright tracing → smoke-out/<name>/trace.zip
+#   --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线适配器，V2）
+#   --save-state <file>    跑完存出当前登录态（context 关闭前 storageState；远程线，V2）
 #   --video             Playwright recordVideo → smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略，报告 video 为 null）
 #                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；按 playwright-core/browsers.json 的 ffmpeg revision 精确检测，
 #                       缺 ffmpeg 时适配器降级为不录制（video:null）并在 stderr 打原因 + 安装命令
@@ -256,7 +266,8 @@ printf '%s\n' \
 // scripts/smoke-adapter.cjs
 const { defineAdapter } = require('../../smoke-runner/src/executor.cjs')
 module.exports = defineAdapter({
-  name: 'my-project',                       // flow.target 若写必须等于它
+  name: 'my-project',                       // flow.target 若写必须等于它（anyTarget:true 时免校验）
+  anyTarget: true,                          // 可选：适配器与具体项目无关（远程线用），flow.target 任意
   baseUrl: 'http://127.0.0.1:2815',         // 可选默认入口（launch 返回的 baseUrl 可覆盖）
   async preflight() { return [{ check, ok, hint }] }, // 启动前逐项查前置；失败 → env:true + envChecks 清单 + exit 2
   async launch({ flow, keep, mode, video, outDir }) { // 起浏览器 / Electron，返回已连且就绪的 Playwright page

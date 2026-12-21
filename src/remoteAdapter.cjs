@@ -37,6 +37,8 @@ function createRemoteAdapter({ baseUrl } = {}) {
   }
   return defineAdapter({
     name: 'remote',
+    // 远程线通用适配器：flow 可以来自任何项目 / 环境，flow.target 不参与校验
+    anyTarget: true,
     baseUrl,
     async preflight() {
       return [await probeReachable(baseUrl)]
@@ -71,6 +73,13 @@ function createRemoteAdapter({ baseUrl } = {}) {
         } catch (_err) { /* 归位失败按无视频处理 */ }
         try { fs.rmSync(videoDir, { recursive: true, force: true }) } catch (_err) { /* ignore */ }
       }
+      // 登录态（V2）：--storage-state 注入已有登录态（Playwright storageState JSON）；
+      // --save-state 在 close 前存出当前登录态（配合登录 flow / 无验证码的真登录步骤）。
+      const storageState = typeof opts.storageState === 'string' && opts.storageState ? opts.storageState : null
+      const saveState = typeof opts.saveState === 'string' && opts.saveState ? opts.saveState : null
+      if (storageState && !fs.existsSync(storageState)) {
+        throw new Error('--storage-state 文件不存在: ' + storageState + '（先跑一遍登录 flow 配合 --save-state 生成）')
+      }
       let browser = null
       let context = null
       try {
@@ -80,18 +89,27 @@ function createRemoteAdapter({ baseUrl } = {}) {
         })
         try {
           const contextOptions = { viewport }
+          if (storageState) contextOptions.storageState = storageState
           if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
           context = await browser.newContext(contextOptions)
         } catch (err) {
           if (!videoDir) throw err
           console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
-          context = await browser.newContext({ viewport })
+          context = await browser.newContext(storageState ? { viewport, storageState } : { viewport })
         }
         const page = await context.newPage()
         let closed = false
         const close = async () => {
           if (closed) return
           closed = true
+          if (saveState) {
+            try {
+              fs.mkdirSync(path.dirname(saveState), { recursive: true })
+              await context.storageState({ path: saveState })
+            } catch (err) {
+              console.error('[smoke] --save-state 保存失败: ' + (err && err.message ? err.message : String(err)))
+            }
+          }
           try { await context.close() } catch (_err) { /* ignore */ }
           try { await browser.close() } catch (_err) { /* ignore */ }
           finalizeVideo()
