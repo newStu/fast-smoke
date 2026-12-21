@@ -274,6 +274,12 @@ async function main(argv) {
     + ' report=' + path.relative(cwd, reportPath).split(path.sep).join('/')
     + '\n',
   )
+  if (!parsed.report) {
+    process.stderr.write(
+      '[smoke-run] 未生成 HTML 报告：需要交付 HTML 报告时加 --report（产 smoke-out/'
+      + report.flow + '.report.html）\n',
+    )
+  }
   if (parsed.keep) {
     process.stderr.write('[smoke-run] --keep：环境进程保留中，按 Ctrl+C 结束本进程\n')
   }

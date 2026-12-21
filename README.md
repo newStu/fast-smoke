@@ -249,6 +249,7 @@ node node_modules/smoke-runner/bin/run.cjs --url https://test-env.example.com sc
 #                       前置（本机一次性）：node node_modules/playwright-core/cli.js install ffmpeg；按 playwright-core/browsers.json 的 ffmpeg revision 精确检测，
 #                       缺 ffmpeg 时适配器降级为不录制（video:null）并在 stderr 打原因 + 安装命令
 #   --report            跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌 base64、点图放大；派生件，重渲染覆盖人工改动）
+#                       未带 --report 时结束时 stderr 会提示「未生成 HTML 报告」及补加方式（不阻断运行）
 
 # 功能级冒烟报告：先逐 flow 跑冒烟（可带 --report --video），再聚合
 node node_modules/smoke-runner/bin/feature.cjs scripts/flows/<feature>.feature.json
