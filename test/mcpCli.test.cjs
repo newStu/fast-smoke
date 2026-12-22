@@ -238,8 +238,15 @@ test('bin/mcp.cjs：smoke_run_flow 后台 run → 轮询 smoke_read_events 到 d
     assert.match(indexText, /href="mcp-run-probe\.report\.html">报告↗/)
     assert.match(indexText, /mcp-run-probe/)
 
-    // 游标读到头：空批、无 done
-    const tail = await client.call('smoke_read_events', { flow: 'mcp-run-probe', offset })
+    // 游标读到头：空批、无 done；run 状态是即时快照，轮询到进程退出再断言终态
+    // （done 事件先于报告落盘与进程退出，done 后立即读 exitCode 会撞到 null 竞态，样板见 mcpTools 轮询 break）
+    let tail = null
+    const exitDeadline = Date.now() + 10000
+    while (Date.now() < exitDeadline) {
+      tail = await client.call('smoke_read_events', { flow: 'mcp-run-probe', offset })
+      if (!tail.run.alive) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
     assert.deepEqual(tail.events, [])
     assert.equal(tail.hasDone, false)
     assert.equal(tail.run.exitCode, 0)
