@@ -21,8 +21,9 @@ import { dispatchOp } from './dispatch.cjs'
 import { normalizeStepError } from './diagnostics.cjs'
 import { executeStep } from './executeStep.cjs'
 import { normalizeEnvChecks, createEnvFailureReport } from './envReport.cjs'
-import { flowUsesTrafficCapture, flowUsesNetworkAssertions } from '../netassert/flowScan.cjs'
+import { flowUsesTrafficCapture, flowUsesNetworkAssertions, flowUsesApiContract } from '../netassert/flowScan.cjs'
 import { buildRequestSequence } from '../netassert/reportSection.cjs'
+import { buildApiContractDoc, writeApiContractFiles } from '../netassert/apiDoc.cjs'
 import { clearTrafficDir } from '../netassert/traffic.cjs'
 import { SAFE_FILE_NAME_RE } from '../lib/patterns.cjs'
 import { redactUrl } from '../lib/network.cjs'
@@ -463,6 +464,11 @@ async function executeRun(flow: any, shared: any): Promise<any> {
           }
         } catch (_seqErr) { /* 报告字段失败不影响运行结论 */ }
       }
+      // 接口契约文档素材（契约方案 P2）：requestSequence 分支已等 capture 落定，这里取回内存 exchanges
+      let trafficExchanges: any[] | undefined
+      try {
+        if (typeof executor.getTrafficExchanges === 'function') trafficExchanges = executor.getTrafficExchanges()
+      } catch (_trafficErr) { /* 取不到按无契约文档处理 */ }
       const report = buildReport({
         flow,
         target: flow.target || adapter.name,
@@ -504,7 +510,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         ...(stoppedByControl ? { stopped: true } : {}),
       })
       writer.close()
-      return { report, exitCode, control: controlInfo }
+      return { report, exitCode, control: controlInfo, ...(Array.isArray(trafficExchanges) && trafficExchanges.length ? { trafficExchanges } : {}) }
     } catch (err) {
       // 兜底：非预期异常时也尽量落 trace 并收掉执行器与页面，避免残留进程
       await finishTrace()
@@ -584,8 +590,13 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   const executorFactory = customFactory || ((args: any) => require('../executors/playwright.cjs').createPlaywrightExecutor(args))
 
   fs.mkdirSync(flowOutDir, { recursive: true })
-  // 网络断言流量落盘（契约方案）：run 开始前清空旧 traffic/，避免混入上次流量；--repeat 每遍独立 run-<n> 子目录
+  // 网络断言流量落盘（契约方案）：run 开始前清空旧 traffic/ 与旧契约文档，避免混入上次流量；--repeat 每遍独立 run-<n> 子目录
   if (flowUsesTrafficCapture(flow)) clearTrafficDir(path.join(flowOutDir, 'traffic'))
+  if (flowUsesApiContract(flow)) {
+    for (const suffix of ['.api.json', '.api.html']) {
+      try { fs.rmSync(path.join(outDir, reportBase + suffix), { force: true }) } catch (_err) { /* ignore */ }
+    }
+  }
   // 自定义选择器引擎必须在页面创建前注册（先于 adapter.launch）
   if (!customFactory) {
     await require('../executors/playwright.cjs').ensureSelectorEngines()
@@ -681,6 +692,20 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
       require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, { cwd, outDir })
     } catch (_reportErr) { /* 渲染失败不影响运行结论 */ }
   }
+  // 接口契约文档（契约方案 P2）：flow 含 api op 就生成（失败 / 中止也产；--repeat 以第一遍为主体），
+  // 产物 smoke-out/<base>.api.json + <base>.api.html（报告服务静态可读）。渲染失败不影响运行结论。
+  let apiDocFiles: { jsonPath: string; htmlPath: string } | undefined
+  if (flowUsesApiContract(flow) && runs[0] && Array.isArray((runs[0] as any).trafficExchanges)) {
+    try {
+      const doc = buildApiContractDoc({
+        flow,
+        exchanges: (runs[0] as any).trafficExchanges,
+        steps: finalReport.steps,
+        meta: { runIndex: 1, runTotal: repeatCount },
+      })
+      apiDocFiles = writeApiContractFiles(doc, { outDir, baseName: reportBase })
+    } catch (_apiDocErr) { /* 契约文档失败不影响运行结论 */ }
+  }
   return {
     report: finalReport,
     exitCode,
@@ -689,6 +714,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
     flowOutDir,
     runs,
     control: runs[0] ? runs[0].control : undefined,
+    ...(apiDocFiles ? { apiDocFiles } : {}),
   }
 }
 

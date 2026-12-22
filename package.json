@@ -1,6 +1,6 @@
 {
   "name": "fast-smoke",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "fast, zero-token, JSON-driven UI smoke runner (Playwright core, AI-friendly)：flow JSON 驱动的 UI 冒烟协议层 + 三态退出码 + 自包含 HTML 报告 + MCP 服务",
   "license": "MIT",
   "author": "wzyp",

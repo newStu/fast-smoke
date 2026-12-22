@@ -20,6 +20,8 @@ export interface Mismatch {
   expected?: unknown
   actual?: unknown
   message?: string
+  /** 断言侧标注（契约文档着色用）：headers / requestHeaders / request / response；由 evaluateExchangeAgainstSpec 填 */
+  side?: string
 }
 
 export interface JsonAssertResult {

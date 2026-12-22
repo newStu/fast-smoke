@@ -166,6 +166,8 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 
 **apiAssert 两档 JSON 匹配**：`mode: 'subset'`（默认：对象子集 + 数组位置前缀；真实后端首选，id / 时间戳可变）/ `'exact'`（完全匹配，mock 或稳定 fixture 用）；头断言 `headers` / `requestHeaders` 头名大小写不敏感、值子串包含（不区分大小写）；`responseContains` / `requestContains` 原文子串。失败 `api-request-missing`（无候选）或 `api-assert-mismatch`（`actual.mismatches[]` 带 `$.path` 与期望 / 实际，`trafficFile` 指向原始流量文件）。
 
+**接口契约文档（P2，flow 含 apiCapture / apiAssert 自动产出，失败也产）**：收尾写 `smoke-out/<name>.api.json`（机器可读）+ `<name>.api.html`（自包含彩色页）——前端发了什么 / 后端返回什么，每字段按 🟢 已断言 / 🟠 未断言 / 🔴 不符 / ⚪ 非 JSON·二进制 着色（口径是「断言是否覆盖」，不是「前端是否用到」）；敏感头打码；小 body（≤1 MiB）内嵌 JSON 树、大 body 只给大小 / 类型并链到 `<name>/traffic/run-<n>/` 原始文件。AI 排查契约失败先读 `.api.json` 再按需读 traffic 原文；报告页服务静态托管可直接点开 HTML。
+
 **常见坑**
 
 - `mock` / `apiCapture` 放在触发请求的步骤之前；SPA 首屏请求要触达需整页 reload 时在 `goto` URL 加查询参数（同 mock 坑）。

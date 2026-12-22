@@ -187,55 +187,53 @@ function urlMatches(pattern: string, url: string): boolean {
   return String(url).includes(raw)
 }
 
-/** 评估单条候选流量对 apiAssert 全部断言条件的满足情况（返回 mismatch 列表，空 = 通过）。 */
+/** 评估单条候选流量对 apiAssert 全部断言条件的满足情况（返回 mismatch 列表，空 = 通过）。
+ * 每个 mismatch 带 side 标注（headers / requestHeaders / request / response），契约文档按侧着色用。 */
 function evaluateExchangeAgainstSpec(exchange: TrafficExchange, spec: ApiAssertSpec): { mismatches: Mismatch[]; captureError?: string } {
   const mismatches: Mismatch[] = []
+  const push = (side: string, list: Mismatch[]): void => {
+    for (const m of list) mismatches.push({ ...m, side } as Mismatch)
+  }
   const mode: JsonMatchMode = spec.mode === 'exact' ? 'exact' : 'subset'
   const bodyError = exchange.captureErrors.length ? exchange.captureErrors.join('; ') : ''
   if (spec.headers !== undefined) {
-    mismatches.push(...matchHeaders(exchange.responseHeaders, spec.headers as Record<string, unknown>, 'headers'))
+    push('headers', matchHeaders(exchange.responseHeaders, spec.headers as Record<string, unknown>, 'headers'))
   }
   if (spec.requestHeaders !== undefined) {
-    mismatches.push(...matchHeaders(exchange.requestHeaders, spec.requestHeaders as Record<string, unknown>, 'requestHeaders'))
+    push('requestHeaders', matchHeaders(exchange.requestHeaders, spec.requestHeaders as Record<string, unknown>, 'requestHeaders'))
   }
   if (spec.requestJson !== undefined) {
     if (exchange.requestBodyText == null) {
-      mismatches.push({ path: '$', kind: bodyError ? 'capture-unavailable' : 'not-json', expected: spec.requestJson, actual: bodyError || '请求体为空或未捕获' })
+      push('request', [{ path: '$', kind: bodyError ? 'capture-unavailable' : 'not-json', expected: spec.requestJson, actual: bodyError || '请求体为空或未捕获' }])
     } else {
       let parsed: unknown
       let parseOk = true
       try { parsed = JSON.parse(exchange.requestBodyText) } catch (_err) { parseOk = false }
-      if (!parseOk) mismatches.push({ path: '$', kind: 'not-json', expected: spec.requestJson, actual: exchange.requestBodyText.slice(0, 200) })
-      else {
-        const res = validateJsonExpected(parsed, spec.requestJson, mode)
-        mismatches.push(...res.mismatches)
-      }
+      if (!parseOk) push('request', [{ path: '$', kind: 'not-json', expected: spec.requestJson, actual: exchange.requestBodyText.slice(0, 200) }])
+      else push('request', validateJsonExpected(parsed, spec.requestJson, mode).mismatches)
     }
   }
   if (spec.requestContains !== undefined) {
-    if (exchange.requestBodyText == null) mismatches.push({ path: '$', kind: bodyError ? 'capture-unavailable' : 'not-text', expected: spec.requestContains, actual: bodyError || '请求体为空或未捕获' })
-    else mismatches.push(...matchTextContains(exchange.requestBodyText, spec.requestContains, 'requestBody'))
+    if (exchange.requestBodyText == null) push('request', [{ path: '$', kind: bodyError ? 'capture-unavailable' : 'not-text', expected: spec.requestContains, actual: bodyError || '请求体为空或未捕获' }])
+    else push('request', matchTextContains(exchange.requestBodyText, spec.requestContains, 'requestBody'))
   }
   if (spec.responseJson !== undefined) {
     if (exchange.responseBodyText == null) {
       const kind = exchange.responseBodyBinary ? 'binary' : (bodyError ? 'capture-unavailable' : 'not-json')
-      mismatches.push({ path: '$', kind, expected: spec.responseJson, actual: bodyError || '响应体为空或未捕获' })
+      push('response', [{ path: '$', kind, expected: spec.responseJson, actual: bodyError || '响应体为空或未捕获' }])
     } else {
       let parsed: unknown
       let parseOk = true
       try { parsed = JSON.parse(exchange.responseBodyText) } catch (_err) { parseOk = false }
-      if (!parseOk) mismatches.push({ path: '$', kind: 'not-json', expected: spec.responseJson, actual: exchange.responseBodyText.slice(0, 200) })
-      else {
-        const res = validateJsonExpected(parsed, spec.responseJson, mode)
-        mismatches.push(...res.mismatches)
-      }
+      if (!parseOk) push('response', [{ path: '$', kind: 'not-json', expected: spec.responseJson, actual: exchange.responseBodyText.slice(0, 200) }])
+      else push('response', validateJsonExpected(parsed, spec.responseJson, mode).mismatches)
     }
   }
   if (spec.responseContains !== undefined) {
     if (exchange.responseBodyText == null) {
       const kind = exchange.responseBodyBinary ? 'binary' : (bodyError ? 'capture-unavailable' : 'not-text')
-      mismatches.push({ path: '$', kind, expected: spec.responseContains, actual: bodyError || '响应体为空或未捕获' })
-    } else mismatches.push(...matchTextContains(exchange.responseBodyText, spec.responseContains, 'responseBody'))
+      push('response', [{ path: '$', kind, expected: spec.responseContains, actual: bodyError || '响应体为空或未捕获' }])
+    } else push('response', matchTextContains(exchange.responseBodyText, spec.responseContains, 'responseBody'))
   }
   return { mismatches, ...(bodyError && mismatches.some((m) => m.kind === 'capture-unavailable') ? { captureError: bodyError } : {}) }
 }

@@ -494,6 +494,13 @@ async function main(argv: string[]): Promise<number> {
     + ' report=' + path.relative(cwd, reportPath).split(path.sep).join('/')
     + '\n',
   )
+  // 接口契约文档（契约方案 P2）：flow 含 api op 时随报告产出，AI 可直接读 api.json 看字段着色
+  if (result.apiDocFiles) {
+    process.stderr.write(
+      '[smoke-run] 接口契约文档：' + path.relative(cwd, result.apiDocFiles.jsonPath).split(path.sep).join('/')
+      + ' + ' + path.relative(cwd, result.apiDocFiles.htmlPath).split(path.sep).join('/') + '\n',
+    )
+  }
   if (!parsed.report) {
     const reportDir = path.relative(cwd, parsed.outDir ? path.resolve(cwd, parsed.outDir) : path.join(cwd, 'smoke-out')).split(path.sep).join('/') || '.'
     process.stderr.write(

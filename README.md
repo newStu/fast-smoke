@@ -83,7 +83,9 @@ npm run smoke -- scripts/flows/smoke-app.json --report
 npx smoke-report
 ```
 
-产物落在 `smoke-out/`：报告 JSON、`<name>.report.html`、`final.png`、事件流 `.live.jsonl`。
+产物落在 `smoke-out/`：报告 JSON、`<name>.report.html`、`final.png`、事件流 `.live.jsonl`；flow 里用了 `apiCapture` / `apiAssert` 时另有接口契约文档 `<name>.api.json` + 彩色 `<name>.api.html`。
+
+**接口契约文档（apiCapture / apiAssert flow 自动产出，失败也产）**：把第一遍的真实流量汇总成「前端发了什么 / 后端返回什么」的自包含页面——每个字段按 🟢 已断言 / 🟠 未断言 / 🔴 不符 / ⚪ 非 JSON·二进制 着色（着色口径是「断言是否覆盖」，不代表前端是否消费），头部表敏感头打码，小 body（≤1 MiB）内嵌 JSON 树、大 body 只给大小 / 类型并链接到 `<name>/traffic/run-<n>/` 原始文件（≥100 MiB 另标 huge）。`<name>.api.json` 是同内容的机器可读版，AI 排查契约失败先读它再读 traffic 原文；报告列表服务 / MCP `pageBaseUrl` 静态托管 `smoke-out/`，HTML 直接点开。
 
 **看报告列表**：`npx smoke-report` 起本机只读报告列表服务（只绑 `127.0.0.1`，挂载 `smoke-out/`，看板式列表有「内容介绍」列——`description` → `expected` → 首条 `log` / 步骤摘要自动回退，并可点进单份报告 / 截图 / 视频）；不想起服务时用静态看板 `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` 后直接打开 `dashboard.html`，或单份 `smoke-out/<name>.report.html`；MCP 客户端里任一工具返回的 `pageBaseUrl` 就是同一个报告页服务。
 

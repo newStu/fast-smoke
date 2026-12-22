@@ -6,6 +6,7 @@
  *   assertJson.cts   Ajv 两档 JSON 匹配 + 头 / 文本断言 + mismatch 规范化（纯函数）
  *   traffic.cts      流量落盘（敏感头打码 / large·huge 标记 / run-<n> 目录）+ apiAssert 评估
  *   reportSection.cts 报告 requestSequence / 独立「网络断言」板块 / 场景行精简时序链（纯函数）
+ *   apiDoc.cts       接口契约文档（<name>.api.json / 彩色 <name>.api.html：已断言-未断言-不符着色）
  * 执行器胶水在 executors/playwright.cts；校验在 flowSchema.cts 的 validateNetAssertOp。
  */
 
@@ -14,3 +15,4 @@ export * from './mockPlan.cjs'
 export * from './assertJson.cjs'
 export * from './traffic.cjs'
 export * from './reportSection.cjs'
+export * from './apiDoc.cjs'

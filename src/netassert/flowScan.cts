@@ -57,4 +57,9 @@ function flowNeedsNetworkCapture(flow: any): boolean {
   return flowUsesTrafficCapture(flow) || opListsOf(flow).some((op) => op.op === 'order' || op.op === 'forbid')
 }
 
-export { collectImplicitCaptureRules, flowUsesTrafficCapture, flowUsesNetworkAssertions, flowNeedsNetworkCapture }
+/** flow 是否含接口契约 op（apiCapture / apiAssert）：契约文档 <name>.api.json/html 的生成门槛（P2）。 */
+function flowUsesApiContract(flow: any): boolean {
+  return opListsOf(flow).some((op) => op.op === 'apiCapture' || op.op === 'apiAssert')
+}
+
+export { collectImplicitCaptureRules, flowUsesTrafficCapture, flowUsesNetworkAssertions, flowNeedsNetworkCapture, flowUsesApiContract }

@@ -724,6 +724,22 @@ test('net-api-assert-pass：apiCapture + apiAssert（subset JSON + content-type 
   const resBody = fs.readFileSync(path.join(trafficDir, echoMeta.responseBodyFile), 'utf8')
   assert.equal(JSON.parse(resBody).ok, true)
   assert.equal(fs.readFileSync(path.join(trafficDir, metas[0]), 'utf8').includes('secret-token'), false, 'meta 不得含 query 原值 token')
+  // 契约文档（P2）：smoke-out 根产 <name>.api.json / .api.html，断言结论与字段着色齐备
+  const apiJsonPath = path.join(tmp, 'smoke-out', 'net-api-assert-pass.api.json')
+  const apiHtmlPath = path.join(tmp, 'smoke-out', 'net-api-assert-pass.api.html')
+  assert.ok(fs.existsSync(apiJsonPath), '契约 JSON 存在')
+  assert.ok(fs.existsSync(apiHtmlPath), '契约 HTML 存在')
+  const apiDoc = JSON.parse(fs.readFileSync(apiJsonPath, 'utf8'))
+  assert.equal(apiDoc.kind, 'api-contract')
+  assert.equal(apiDoc.summary.asserts.total, 1)
+  assert.equal(apiDoc.summary.asserts.passed, 1)
+  const echoEntry = apiDoc.exchanges.find((e) => e.url.includes('/api/echo'))
+  assert.ok(echoEntry, '契约文档含 /api/echo 流量')
+  assert.ok(echoEntry.responseAssertedPaths.includes('$.ok'))
+  assert.ok(!echoEntry.url.includes('secret-token'), '契约文档 URL 打码')
+  assert.ok(echoEntry.trafficFiles.meta && echoEntry.trafficFiles.meta.startsWith('net-api-assert-pass/traffic/run-1/'))
+  const apiHtml = fs.readFileSync(apiHtmlPath, 'utf8')
+  assert.ok(apiHtml.includes('🟢 已断言') && apiHtml.includes('🟠 未断言'), 'HTML 图例齐全')
 })
 
 test('net-api-assert-fail：apiAssert 不符 → api-assert-mismatch 带路径诊断，失败也落流量', async (t) => {
@@ -743,6 +759,15 @@ test('net-api-assert-fail：apiAssert 不符 → api-assert-mismatch 带路径�
   // 失败也落盘 traffic（meta 文件存在）
   const trafficDir = path.join(tmp, 'smoke-out', 'net-api-assert-fail', 'traffic', 'run-1')
   assert.ok(fs.existsSync(trafficDir) && fs.readdirSync(trafficDir).some((f) => f.endsWith('-meta.json')))
+  // 失败也产契约文档（P2）：断言结论 ok=false，不符字段进 doc，HTML 打红
+  const apiJsonPath = path.join(tmp, 'smoke-out', 'net-api-assert-fail.api.json')
+  assert.ok(fs.existsSync(apiJsonPath), '失败也产契约 JSON')
+  const apiDoc = JSON.parse(fs.readFileSync(apiJsonPath, 'utf8'))
+  assert.equal(apiDoc.summary.asserts.total, 1)
+  assert.equal(apiDoc.summary.asserts.passed, 0)
+  assert.equal(apiDoc.summary.mismatchExchanges, 1)
+  const apiHtml = fs.readFileSync(path.join(tmp, 'smoke-out', 'net-api-assert-fail.api.html'), 'utf8')
+  assert.ok(apiHtml.includes('🔴'), '不符字段红色标注')
 })
 
 test('net-api-request-missing：apiAssert 等不到匹配请求 → api-request-missing 带 requestsTail', async (t) => {
