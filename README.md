@@ -101,9 +101,9 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 - **功能详情**（`<功能>.feature.html`）：验收表格直出「冒烟问题 / 修复情况 / 待确定项」列（自动提取 + 清单注记，不用滚到底部板块）；表格上方带名称 / 介绍搜索和「列显示」筛选；点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进入单报告后返回按钮回到功能详情。
 - **单份报告详情**：固定「检查功能介绍」+ 带「是否通过」列的检查项表（`expected` / `expectedChecks`）；同 flow 多份报告（多环境 / 多次运行）同页展示、点场景行切换；网络断言 `order` 用独立的「请求顺序要求」表；步骤明细可展开 / 收起（默认展开）。
 
-![报告列表：功能分组与内容介绍](docs/images/report-list.png)
-![功能级报告：冒烟问题 / 修复情况 / 待确定项列 + 搜索与列显示](docs/images/feature-report.png)
-![单报告详情：检查功能介绍、是否通过列、可折叠步骤明细](docs/images/report-detail.png)
+| ![报告列表：功能分组与内容介绍](docs/images/report-list.png) | ![功能级报告：冒烟问题 / 修复情况 / 待确定项列 + 搜索与列显示](docs/images/feature-report.png) | ![单报告详情：检查功能介绍、是否通过列、可折叠步骤明细](docs/images/report-detail.png) |
+| --- | --- | --- |
+| 报告列表 | 功能详情 | 单报告详情 |
 
 ## 写 flow
 

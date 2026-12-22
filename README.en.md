@@ -101,9 +101,9 @@ Reports are self-contained HTML (dual theme, no external assets); `npx smoke-rep
 - **Feature detail** (`<feature>.feature.html`): the acceptance table shows problems / fix status / pending columns right up top (auto-extracted + manifest notes); a name/description search box and a column-visibility menu sit above the table; clicking a point row switches the steps / checks panel below it, and "View details" opens the single report whose back button returns to the feature detail.
 - **Single-run report detail**: a fixed "check feature intro" section plus a check table with a "pass?" column (`expected` / `expectedChecks`); multiple reports of the same flow (multi-env / repeated runs) share one page with row switching; network `order` checks use a dedicated "request order requirements" table; the step details section can be collapsed / expanded (expanded by default).
 
-![Report list: feature grouping and content intro](docs/images/report-list.png)
-![Feature report: problems / fix status / pending columns with search and column filter](docs/images/feature-report.png)
-![Single-run report detail: check intro, pass column, collapsible step details](docs/images/report-detail.png)
+| ![Report list: feature grouping and content intro](docs/images/report-list.png) | ![Feature report: problems / fix status / pending columns with search and column filter](docs/images/feature-report.png) | ![Single-run report detail: check intro, pass column, collapsible step details](docs/images/report-detail.png) |
+| --- | --- | --- |
+| Report list | Feature report | Run detail |
 
 ## Writing a flow
 
