@@ -16,6 +16,24 @@ AI writes flows and reads the result — the execution loop never runs inside th
 
 </div>
 
+## How much QA time does it save
+
+Estimated from real daily use in a multi-project repository (3 frontend projects, 71 flows); the basis is stated per row — these are not lab benchmarks:
+
+| Testing scenario | Manual only | With fast-smoke | Plus AI | Savings (fast-smoke + AI) |
+| --- | --- | --- | --- | --- |
+| Single-feature acceptance (first time) | 30–70 min of clicking + screenshot bookkeeping | 20–50 min writing the flow, one-time investment | AI drafts the flow and self-checks selectors with `--dry-run`; human sets expectations and judges | **More than half** |
+| Single-feature acceptance (from the second on) | 30–70 min, from scratch every time | 2–10 min batch run + reading the report | Update expectations and re-run; AI pre-judges the report | **85–95%** |
+| Regression (dozens of feature surfaces) | 1–2 days — so expensive it usually doesn't happen | `--repeat 3` unattended for tens of minutes | AI reads the report and concludes; human signs off | **90%+ — and it flips regression from "never done" to "run after every change"** |
+| Flaky / environment triage | Reproduce by hand, over and over | `envChecks` up front + failure diagnostics in one package | AI reads the diagnostics / `--trace` and proposes the fix | Two thirds or more |
+| Test reports / screenshot evidence | 5–15 min of manual assembly | Report generated automatically | AI pre-judges `final.png` and the report; human confirms | Near zero |
+
+Weighted by a typical QA workload mix (regression ~40% / acceptance ~30% / reporting ~15% / exploration & communication ~15%): **50–65% of execution hours saved**, shifting into test design and exploratory testing — one person does the execution work of two.
+
+AI only touches the writing and the reading (bundled `smoke-flow` skill or MCP): drafting flows, judging reports. The execution loop never enters the model — re-runs cost 0 tokens.
+
+It cannot replace testing judgment: what to test, where the edges are, what blocks a release. What it replaces is clicking the same page for the thirtieth time.
+
 ## Why fast-smoke
 
 - **If you can write JSON, you can write a test** — declarative ops like `goto / click / input / assert / mock / request`; no test framework, no code.
@@ -65,7 +83,7 @@ npm run smoke -- scripts/flows/smoke-app.json --report
 npx smoke-report
 ```
 
-Artifacts land in `smoke-out/` (gitignored): report JSON, `<name>.report.html`, `final.png`, event stream `.live.jsonl`.
+Artifacts land in `smoke-out/`: report JSON, `<name>.report.html`, `final.png`, event stream `.live.jsonl`.
 
 **View the report list**: `npx smoke-report` starts the local read-only report list server (loopback `127.0.0.1` only, serving `smoke-out/`; the dashboard-style list has a "content intro" column — `description` → `expected` → first `log` / step-summary fallback — with links into single reports / screenshots / videos). Without a server, generate a static dashboard via `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` and open `dashboard.html`, or open a single `smoke-out/<name>.report.html`; in an MCP client, `pageBaseUrl` returned by any tool is the same report server.
 

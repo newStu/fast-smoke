@@ -16,6 +16,24 @@ AI 只负责写 flow 和看结果，执行循环不进模型。
 
 </div>
 
+## 能替测试岗省多少时间
+
+以下按一个真实多项目仓库（3 个前端项目、71 条 flow 的日常使用）推算，口径写在每行里，不是实验室数字：
+
+| 测试场景 | 纯人工 | 走 fast-smoke | 再配 AI | 省多少（fast-smoke + AI） |
+| --- | --- | --- | --- | --- |
+| 单功能验收（首次） | 30–70 min 手点 + 截图存证 | 写 flow 20–50 min，一次投入 | AI 起草 flow + `--dry-run` 自验选择器，人只给预期与判图 | **省一半以上** |
+| 单功能验收（第二次起） | 30–70 min，每次重来 | batch 跑 2–10 min + 看报告 | 改预期重跑即可，AI 初判报告 | **省 85–95%** |
+| 回归（几十个功能面） | 1–2 天，贵到通常不做 | `--repeat 3` 挂机几十分钟 | AI 读报告给结论，人只收尾把关 | **省 90%+，且从「不做」变「每次改完都跑」** |
+| flaky / 环境排查 | 反复手点复现 | `envChecks` 前置 + 失败诊断包一次给全 | AI 读诊断包 / `--trace` 定位给修法 | 省三分之二以上 |
+| 测试报告 / 截图存证 | 5–15 min 手工整理 | 报告自动产出 | AI 初判 `final.png` 与报告，人签字确认 | 基本归零 |
+
+按传统测试岗工时构成加权（回归 ~40% / 验收 ~30% / 报告 ~15% / 探索与沟通 ~15%）：**执行类工时省 50–65%**，省下的时间转移到用例设计与探索性测试——一个人干原来两个人的执行活。
+
+AI 的角色只有写和看两端（读随包 `smoke-flow` skill 或 MCP）：起草 flow、判报告，执行循环永远不进模型——重跑 0 token。
+
+它取代不了测试判断：测什么、边界在哪、什么挡发版。它取代的是「点第三十遍同一个页面」。
+
 ## 为什么是 fast-smoke
 
 - **会写 JSON 就会写用例** —— `goto / click / input / assert / mock / request` 等声明式 op，不依赖测试框架，不写代码。
@@ -65,7 +83,7 @@ npm run smoke -- scripts/flows/smoke-app.json --report
 npx smoke-report
 ```
 
-产物落在 `smoke-out/`（已 gitignore）：报告 JSON、`<name>.report.html`、`final.png`、事件流 `.live.jsonl`。
+产物落在 `smoke-out/`：报告 JSON、`<name>.report.html`、`final.png`、事件流 `.live.jsonl`。
 
 **看报告列表**：`npx smoke-report` 起本机只读报告列表服务（只绑 `127.0.0.1`，挂载 `smoke-out/`，看板式列表有「内容介绍」列——`description` → `expected` → 首条 `log` / 步骤摘要自动回退，并可点进单份报告 / 截图 / 视频）；不想起服务时用静态看板 `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` 后直接打开 `dashboard.html`，或单份 `smoke-out/<name>.report.html`；MCP 客户端里任一工具返回的 `pageBaseUrl` 就是同一个报告页服务。
 

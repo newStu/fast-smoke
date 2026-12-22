@@ -110,7 +110,7 @@ smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # 响应体原始字节（同
 
 - flow 文件按代码对待（`evaluate` 可执行任意页面 JS）；跑外来 flow 前先读。
 - 报告与事件里 URL query 值一律打码为 `***`（保留 path / 参数名 / hash）；console 文本内嵌 URL 同规则。
-- 流量 meta / 契约产物里敏感头（`authorization` / `proxy-authorization` / `cookie` / `set-cookie` / `x-api-key`，大小写不敏感）值打码为 `***`；断言仍用打码前的真实捕获值比对。请求体 / 响应体原样完整落盘（`smoke-out/` 已 gitignore、仅本机）。
+- 流量 meta / 契约产物里敏感头（`authorization` / `proxy-authorization` / `cookie` / `set-cookie` / `x-api-key`，大小写不敏感）值打码为 `***`；断言仍用打码前的真实捕获值比对。请求体 / 响应体原样完整落盘（`smoke-out/` 仅本机，不入库）。
 - CLI 注入的请求头（`--header`）值视为敏感：报告 / 事件流 / stderr / 控制通道只出现头名，值一律 `***`；`--storage-state env:<名>` 的内容只在内存里传给 Playwright，不落盘、不进报告。
 - 控制通道三件套：只绑 127.0.0.1 + Host 校验 + 自定义头 token（不进 URL query）。
 - 浏览器实例 / 临时 profile / 临时资料根归适配器 `launch` / `close` 管理，用完即杀（`--keep` 除外）；适配器启动前清扫超过 24h 的同前缀残留。

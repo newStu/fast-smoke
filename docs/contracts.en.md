@@ -109,7 +109,7 @@ smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # raw response body bytes (sa
 
 - Flow files are code (`evaluate` runs arbitrary page JS); read third-party flows before running them.
 - URL query values are redacted to `***` in reports, events and embedded URLs in console text (path / param names / hash kept).
-- Traffic meta / contract artifacts mask sensitive headers (`authorization` / `proxy-authorization` / `cookie` / `set-cookie` / `x-api-key`, case-insensitive) to `***`; assertions still compare against the real unmasked values. Request / response bodies are stored in full (`smoke-out/` is gitignored, local only).
+- Traffic meta / contract artifacts mask sensitive headers (`authorization` / `proxy-authorization` / `cookie` / `set-cookie` / `x-api-key`, case-insensitive) to `***`; assertions still compare against the real unmasked values. Request / response bodies are stored in full (`smoke-out/` is local only, not committed).
 - CLI-injected headers (`--header`) count as sensitive: reports / events / stderr / the control channel only ever carry header names, values are always `***`; `--storage-state env:<NAME>` content is passed to Playwright in memory only — never written to disk or reports.
 - Control channel trio: loopback-only bind + Host check + custom-header token (never in query).
 - Browser instances / temp profiles / temp data roots are owned by the adapter `launch` / `close` and cleaned up (except `--keep`); adapters sweep stale same-prefix leftovers older than 24h before launch.
