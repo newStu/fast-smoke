@@ -39,12 +39,19 @@ interface McpTool {
   name: string
   description?: string
   inputSchema?: any
+  /** MCP tool annotations（readOnlyHint / destructiveHint / idempotentHint / openWorldHint），原样透传 tools/list */
+  annotations?: Record<string, boolean>
   handler: (args: any, ctx: any) => Promise<any> | any
 }
 
-/** 工具目录的对外形状：handler 不外泄。 */
+/** 工具目录的对外形状：handler 不外泄；annotations 可选透传。 */
 function publicToolShape(tool: McpTool): any {
-  return { name: tool.name, description: tool.description || '', inputSchema: tool.inputSchema || { type: 'object' } }
+  return {
+    name: tool.name,
+    description: tool.description || '',
+    inputSchema: tool.inputSchema || { type: 'object' },
+    ...(tool.annotations ? { annotations: tool.annotations } : {}),
+  }
 }
 
 interface CreateMcpServerArgs {

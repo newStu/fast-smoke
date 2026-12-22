@@ -193,3 +193,53 @@ test('buildReport：P2b 可选字段（dry-run pending / stalled / stopped）按
   const emptyPending = baseReport({ pending: [] })
   assert.deepEqual(emptyPending.pending, [])
 })
+
+// ---------- V3 单C R6/R14：环境标识与场景类型字段透传 ----------
+
+test('buildReport：reportName / envLabel / baseUrl / authSource / scenarioTypes 按需出现（旧形状不变）', () => {
+  const { buildReport } = require('../dist/src/report.cjs')
+  const legacy = buildReport({ flow: { name: 'a' } })
+  assert.equal(legacy.reportName, undefined)
+  assert.equal(legacy.envLabel, undefined)
+  assert.equal(legacy.baseUrl, undefined)
+  assert.equal(legacy.authSource, undefined)
+  assert.equal(legacy.scenarioTypes, undefined)
+  const full = buildReport({
+    flow: { name: 'a' },
+    reportName: 'a-prod',
+    envLabel: 'test',
+    baseUrl: 'https://test.example.com/app',
+    authSource: 'storage-state: auth.json',
+    scenarioTypes: ['content', 'custom-type'],
+  })
+  assert.equal(full.reportName, 'a-prod')
+  assert.equal(full.envLabel, 'test')
+  assert.equal(full.baseUrl, 'https://test.example.com/app')
+  assert.equal(full.authSource, 'storage-state: auth.json')
+  assert.deepEqual(full.scenarioTypes, ['content', 'custom-type'])
+  // 空值不出现
+  const empty = buildReport({ flow: { name: 'a' }, envLabel: '', baseUrl: '', scenarioTypes: [] })
+  assert.equal(empty.envLabel, undefined)
+  assert.equal(empty.scenarioTypes, undefined)
+})
+
+test('combineRepeatReports：环境标识与场景类型字段跨遍透传', () => {
+  const { combineRepeatReports } = require('../dist/src/report.cjs')
+  const mk = () => ({ ...baseReport(), reportName: 'a-prod', envLabel: 'test', scenarioTypes: ['content'] })
+  const combined = combineRepeatReports([{ report: mk(), exitCode: 0 }, { report: mk(), exitCode: 0 }], 2)
+  assert.equal(combined.report.reportName, 'a-prod')
+  assert.equal(combined.report.envLabel, 'test')
+  assert.deepEqual(combined.report.scenarioTypes, ['content'])
+})
+
+test('buildReport：description 从 flow 透传并 trim；空值不出现；combineRepeatReports 透传', () => {
+  const { buildReport, combineRepeatReports } = require('../dist/src/report.cjs')
+  assert.equal(buildReport({ flow: { name: 'a', description: '  测保存流程  ' } }).description, '测保存流程')
+  assert.equal(buildReport({ flow: { name: 'a' } }).description, undefined)
+  assert.equal(buildReport({ flow: { name: 'a', description: 'flow 文案' }, description: '覆盖文案' }).description, '覆盖文案')
+  const combined = combineRepeatReports([
+    { report: { ...baseReport(), description: '测保存流程' }, exitCode: 0 },
+    { report: { ...baseReport(), description: '测保存流程' }, exitCode: 0 },
+  ], 2)
+  assert.equal(combined.report.description, '测保存流程')
+})

@@ -36,7 +36,7 @@ CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run b
 | --- | --- |
 | `bin/run.cts` | CLI entry: `--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
 | `bin/init.cts` | `smoke-init` scaffolder (adapter template / demo / package script / .gitignore / skill) |
-| `bin/install-skill.cts` | `smoke-skill` installer (called by postinstall) |
+| `bin/install-skill.cts` | `smoke-skill` installer (called by postinstall; detects targets from project footprint: full skill in `.claude`, pointer blocks in AGENTS.md / Cursor / Copilot / Gemini, plus `--target` · `--skills-dir` · `--print`) |
 | `bin/feature.cts` / `bin/dashboard.cts` | Feature report / dashboard aggregator CLIs |
 | `bin/mcp.cts` | MCP stdio server entry |
 | `src/export.cts` | Public programmatic API |
@@ -48,7 +48,7 @@ CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run b
 | `src/report.cts` | `smoke-report` v1 assembly, exit codes, repeat summary, persistence |
 | `src/errors.cts` / `src/constants.cts` | Error types & classification / single-source thresholds |
 | `src/remoteAdapter.cts` | Built-in remote adapter (`--url` line) |
-| `src/mcp/{protocol,paths,tools,reportServer}.cts` | MCP protocol / path-safety helpers / tool layer / local report server |
+| `src/mcp/{protocol,paths,shared,args,readTools,execTools,tools,reportServer}.cts` | MCP protocol / path-safety helpers / shared constants & helpers / common arg validation & CLI assembly / read tools / exec & wait tools / tool catalog barrel / local report server (split by feature) |
 | `src/lib/*` | Pure helpers: textSelector / targetSelector / network / vars / stepLibrary / dryRun / navigation / ffmpeg / processTree / reportHtml / reportFile / featureHtml / dashboardHtml |
 | `src/testbed/` | Self-test adapter + `fixture.html` + 18 regression flows |
 | `test/*.test.cjs` | node --test suite (not published) |

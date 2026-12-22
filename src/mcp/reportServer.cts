@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { aggregateDashboardData, renderDashboardHtml } from '../lib/dashboardHtml.cjs'
+import { featureMapForProject } from '../lib/featureMeta.cjs'
 
 const REPORT_HOST = '127.0.0.1'
 const DEFAULT_OUT_DIR = 'smoke-out'
@@ -154,6 +155,13 @@ function collectDashboardEntries(rootAbs: string, projectName: string): any[] {
   const entries: any[] = []
   let names: string[] = []
   try { names = fs.readdirSync(rootAbs) } catch (_err) { return entries }
+  // 功能归属（scripts/flows/*.feature.json）：列表按功能分组并链到 <功能名>.feature.html
+  const projectRoot = path.dirname(rootAbs)
+  const featureMap = featureMapForProject(projectRoot, {
+    hrefFor: (_featureName, featureHtml) => (
+      fs.existsSync(path.join(rootAbs, featureHtml)) ? encodeURIComponent(featureHtml) : null
+    ),
+  })
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     const full = path.join(rootAbs, name)
@@ -166,7 +174,8 @@ function collectDashboardEntries(rootAbs: string, projectName: string): any[] {
     const flow = name.slice(0, -'.json'.length)
     const reportFile = flow + '.report.html'
     const reportHref = fs.existsSync(path.join(rootAbs, reportFile)) ? encodeURIComponent(reportFile) : null
-    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow, reportHref })
+    const feature = featureMap.get(flow) || null
+    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow, reportHref, ...(feature ? { feature } : {}) })
   }
   return entries
 }

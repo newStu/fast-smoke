@@ -1,6 +1,6 @@
 {
   "name": "fast-smoke",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "fast, zero-token, JSON-driven UI smoke runner (Playwright core, AI-friendly)：flow JSON 驱动的 UI 冒烟协议层 + 三态退出码 + 自包含 HTML 报告 + MCP 服务",
   "license": "MIT",
   "author": "wzyp",
@@ -29,7 +29,8 @@
   "bin": {
     "smoke-run": "dist/bin/run.cjs",
     "smoke-init": "dist/bin/init.cjs",
-    "smoke-skill": "dist/bin/install-skill.cjs"
+    "smoke-skill": "dist/bin/install-skill.cjs",
+    "smoke-report": "dist/bin/report.cjs"
   },
   "files": [
     "dist/",
@@ -52,7 +53,8 @@
     "node": ">=18"
   },
   "dependencies": {
-    "playwright-core": "1.65.1"
+    "playwright-core": "1.65.1",
+    "ajv": "8.20.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

@@ -1,0 +1,18 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-order-pass",
+  "target": "testbed",
+  "expected": "依赖序加载：/api/list 响应完成后 /api/detail 才发起，detail 携带 list 的 items[0].id，废弃接口未出现，mock 延迟生效",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/list", "action": "fulfill", "json": { "items": [{ "id": 7 }] }, "delayMs": 150 },
+    { "op": "click", "target": "#dep-btn" },
+    { "op": "wait", "target": "text=detail:detail-7", "timeout": 6000 },
+    { "op": "assert", "target": "#dep-result", "text": "detail:detail-7" }
+  ],
+  "expectedChecks": [
+    { "op": "order", "urls": ["/api/list", "/api/detail"] },
+    { "op": "paramDep", "request": "/api/detail", "from": "/api/list", "field": "items[0].id", "in": "query.id" },
+    { "op": "forbid", "urlPattern": "/api/deprecated" }
+  ]
+}

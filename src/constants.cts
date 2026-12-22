@@ -24,6 +24,10 @@ const DEFAULTS = Object.freeze({
   REQUEST_MISSING_TAIL_LIMIT: 20,
   /** 诊断包：可见元素摘要条数 */
   VISIBLE_SUMMARY_LIMIT: 20,
+  /** 诊断包：单个 frame 采集（frameElement / evaluate）的兜底超时（V3 R12，防 detach frame 拖死诊断） */
+  DIAGNOSTICS_FRAME_TIMEOUT_MS: 2000,
+  /** 诊断包 frames[]：每个 frame 的可见元素摘要条数（比主 frame 短，报告可展开即可） */
+  FRAME_SUMMARY_LIMIT: 8,
   /** evaluate 返回值在 detail 中的截断长度 */
   EVALUATE_DETAIL_LIMIT: 200,
   /** 卡死检测：某步进行中超过该时长无进展（无新网络请求 + DOM 无变化）→ stalled（默认 20s） */
@@ -38,6 +42,17 @@ const DEFAULTS = Object.freeze({
   CONTROL_PORT_RANGE: 100,
   /** 控制通道请求体上限（字节） */
   CONTROL_MAX_BODY_BYTES: 256 * 1024,
+  /** 网络断言（V3 R2/R4 + 接口契约断言）：apiAssert 默认等待超时 */
+  API_ASSERT_TIMEOUT_MS: 10000,
+  /** apiAssert 轮询间隔 */
+  API_ASSERT_POLL_MS: 50,
+  /** apiAssert mismatch 列表上限（超出附 totalMismatches） */
+  API_MISMATCH_LIMIT: 50,
+  /** 流量体大/巨大小标记阈值（字节；只标记不截断，V3/契约方案） */
+  LARGE_BODY_BYTES: 1024 * 1024,
+  HUGE_BODY_WARN_BYTES: 100 * 1024 * 1024,
+  /** 请求时间轴报告节流：requestSequence.entries 上限（防止长会话报告爆炸） */
+  REQUEST_SEQUENCE_LIMIT: 200,
 })
 
 export = DEFAULTS

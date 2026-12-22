@@ -13,6 +13,7 @@ import { chromium } from '../executors/playwright.cjs'
 import { resolvePlaywrightFfmpeg } from '../lib/ffmpeg.cjs'
 
 const FIXTURE_PATH = path.join(__dirname, 'fixture.html')
+const IFRAME_PAGE_PATH = path.join(__dirname, 'iframe-page.html')
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
 
 function sendJson(res: http.ServerResponse, status: number, body: any): void {
@@ -34,7 +35,27 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
     }
     return
   }
+  if (url.pathname === '/iframe-page.html') {
+    try {
+      const html = fs.readFileSync(IFRAME_PAGE_PATH, 'utf8')
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(html)
+    } catch (err: any) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('iframe page read failed: ' + (err && err.message ? err.message : String(err)))
+    }
+    return
+  }
   if (url.pathname === '/api/echo') {
+    sendJson(res, 200, { ok: true, q: url.searchParams.get('q') || '' })
+    return
+  }
+  if (url.pathname === '/api/headers') {
+    // V3 R8：回显请求头（--header 注入的 context 级头能在这里看到）
+    sendJson(res, 200, { ok: true, headers: req.headers })
+    return
+  }
+  if (url.pathname === '/api/iframe-echo') {
     sendJson(res, 200, { ok: true, q: url.searchParams.get('q') || '' })
     return
   }
@@ -44,6 +65,36 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
   }
   if (url.pathname === '/api/slow') {
     setTimeout(() => sendJson(res, 200, { ok: true }), 300)
+    return
+  }
+  // 网络断言线（V3 R2/R4）testbed 端点：依赖序 / 竞速 / 废弃接口 / 自动重试 / 慢面板
+  if (url.pathname === '/api/list') {
+    sendJson(res, 200, { items: [{ id: 7, title: 'first' }, { id: 8, title: 'second' }] })
+    return
+  }
+  if (url.pathname === '/api/list-slow') {
+    setTimeout(() => sendJson(res, 200, { items: [{ id: 7, title: 'slow-first' }] }), 250)
+    return
+  }
+  if (url.pathname === '/api/detail') {
+    const id = url.searchParams.get('id') || ''
+    sendJson(res, 200, { id, name: 'detail-' + id })
+    return
+  }
+  if (url.pathname === '/api/deprecated-check') {
+    sendJson(res, 200, { ok: true, deprecated: true })
+    return
+  }
+  if (url.pathname === '/api/save') {
+    sendJson(res, 200, { ok: true })
+    return
+  }
+  if (url.pathname === '/api/panel-a') {
+    sendJson(res, 200, { name: 'A' })
+    return
+  }
+  if (url.pathname === '/api/recommend') {
+    sendJson(res, 200, { items: ['q1'] })
     return
   }
   sendJson(res, 404, { ok: false, error: 'not found' })
@@ -113,15 +164,25 @@ module.exports = defineAdapter({
         timeout: launchTimeoutMs,
       })
       let context: any = null
+      const extraHeaders = opts.extraHTTPHeaders && typeof opts.extraHTTPHeaders === 'object'
+        ? (Array.isArray(opts.extraHTTPHeaders)
+          ? Object.fromEntries(opts.extraHTTPHeaders.map((h: any) => [h.name, h.value]))
+          : opts.extraHTTPHeaders)
+        : null
+      const hasHeaders = !!extraHeaders && Object.keys(extraHeaders).length > 0
       try {
         const contextOptions: any = { viewport }
+        if (hasHeaders) contextOptions.extraHTTPHeaders = extraHeaders
+        if (opts.storageState && typeof opts.storageState === 'object') contextOptions.storageState = opts.storageState
         if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
         context = await browser.newContext(contextOptions)
       } catch (err: any) {
         // 录制组件异常（例如 Playwright 找不到自己 revision 的 ffmpeg）→ 降级为不录制，但把原因打出来
         if (!videoDir) throw err
         console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
-        context = await browser.newContext({ viewport })
+        const fallbackOptions: any = { viewport }
+        if (hasHeaders) fallbackOptions.extraHTTPHeaders = extraHeaders
+        context = await browser.newContext(fallbackOptions)
       }
       const page = await context.newPage()
       const base = 'http://127.0.0.1:' + port

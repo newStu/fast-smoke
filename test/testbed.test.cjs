@@ -543,3 +543,282 @@ test('upload：文件不存在判 upload-file-missing（step-fail + 提示路径
   assert.equal(step.reason, 'upload-file-missing')
   assert.match(step.detail, /nope\.txt/)
 })
+
+test('iframe：frame 作用域内 wait / assert / input / click / evaluate / request 过滤 + 显式 main 回主 frame', async (t) => {
+  const { tmp, report, exitCode, events } = await runTestbed(t, 'iframe')
+  assert.equal(exitCode, 0, 'iframe flow 失败: ' + JSON.stringify(report.steps.map((s) => ({ op: s.op, ok: s.ok, reason: s.reason, detail: s.detail }))))
+  assert.equal(report.pass, true)
+  for (const step of report.steps) assert.equal(step.ok, true, 'step ' + step.op + ': ' + step.detail)
+  // evaluate 在 iframe 内执行：save 变量取到子 frame 文本，插值进 log
+  const logs = report.steps.filter((s) => s.op === 'log').map((s) => s.detail)
+  assert.ok(logs.includes('iframeTitle=内嵌页面'), 'iframe 内 evaluate.save 生效: ' + JSON.stringify(logs))
+  // request 按 frame 过滤：/api/iframe-echo 只在 iframe 内发出，request op 命中 1 条（detail 带 matched 数）
+  const requestStep = report.steps.find((s) => s.op === 'request')
+  assert.ok(requestStep && requestStep.ok, 'request(frame) 断言通过: ' + (requestStep && requestStep.detail))
+  assert.match(requestStep.detail, /matched 1$/)
+  const iframeEcho = report.network.requests.find((r) => r.url.includes('/api/iframe-echo'))
+  assert.ok(iframeEcho, '网络汇总也捕获到 iframe 内请求')
+  assert.equal(iframeEcho.status, 200)
+  assert.ok(events.some((e) => e.type === 'done' && e.pass === true))
+  assert.ok(fs.existsSync(path.join(tmp, 'smoke-out/iframe/final.png')))
+})
+
+test('iframe-default：flow 顶层 frame 设默认作用域，未写 frame 的 op 都落 iframe 内', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'iframe-default')
+  assert.equal(exitCode, 0, 'iframe-default 失败: ' + JSON.stringify(report.steps.map((s) => ({ op: s.op, ok: s.ok, reason: s.reason, detail: s.detail }))))
+  assert.equal(report.pass, true)
+  // 第二步 assert 的目标是 iframe 内元素（#iframe-title 主 frame 不存在），默认作用域生效才可能过
+  for (const step of report.steps) assert.equal(step.ok, true, 'step ' + step.op + ': ' + step.detail)
+})
+
+test('iframe-fail：iframe 内元素缺失 → target-not-found，诊断包 frames[] 带各 frame 现场', async (t) => {
+  const { tmp, report, exitCode, events } = await runTestbed(t, 'iframe-fail')
+  assert.equal(exitCode, 1)
+  assert.equal(report.pass, false)
+  assert.equal(report.failedStep, 1)
+  const failed = report.steps[1]
+  assert.equal(failed.reason, 'target-not-found')
+  const snap = failed.snapshot
+  assert.ok(snap)
+  assert.ok(Array.isArray(snap.frames), 'snapshot 带 frames[]')
+  assert.ok(snap.frames.length >= 2, '至少主 frame + iframe 两个条目')
+  const mainEntry = snap.frames.find((f) => f.main)
+  assert.ok(mainEntry, '有 main 标记的主 frame 条目')
+  assert.ok(mainEntry.url.endsWith('/fixture.html'))
+  assert.equal(mainEntry.visible, true)
+  assert.ok(mainEntry.visibleCount > 0)
+  assert.equal(mainEntry.targetMatched, false, '目标不在主 frame（命中信息按 target 判定）')
+  const iframeEntry = snap.frames.find((f) => !f.main)
+  assert.ok(iframeEntry, '有子 frame 条目')
+  assert.ok(iframeEntry.url.endsWith('/iframe-page.html'))
+  assert.equal(iframeEntry.visible, true)
+  assert.ok(iframeEntry.visibleCount > 0)
+  assert.ok(iframeEntry.visibleSummary.some((line) => line.includes('iframe')), '子 frame 元素摘要含 iframe 内容')
+  assert.equal(iframeEntry.targetMatched, false, '目标文本在子 frame 也不存在')
+  const failEvent = events.find((e) => e.type === 'step-fail')
+  assert.ok(failEvent.snapshot.frames.length >= 2)
+  assert.ok(fs.existsSync(path.join(tmp, 'smoke-out/iframe-fail/fail-step1.png')))
+})
+
+// ── 网络断言板块（V3 R2/R3/R4/R13 + 接口契约断言线）真机回归 ──────────────────
+
+test('net-order-pass：依赖序 order + paramDep + forbid 通过，报告带 requestSequence（请求时序 / mock 摘要 / checks）', async (t) => {
+  const { report, exitCode, reportPath } = await runTestbed(t, 'net-order-pass')
+  assert.equal(exitCode, 0, 'step 失败: ' + JSON.stringify(report.steps.filter((s) => !s.ok).map((s) => ({ op: s.op, reason: s.reason, detail: s.detail }))))
+  assert.equal(report.pass, true)
+  const orderStep = report.steps.find((s) => s.op === 'order')
+  const paramStep = report.steps.find((s) => s.op === 'paramDep')
+  const forbidStep = report.steps.find((s) => s.op === 'forbid')
+  assert.ok(orderStep && paramStep && forbidStep, '三个 expectedChecks 都有步骤记录')
+  for (const s of [orderStep, paramStep, forbidStep]) {
+    assert.equal(s.phase, 'expected')
+    assert.equal(s.ok, true, s.op + ' 失败: ' + s.detail)
+  }
+  const seq = report.requestSequence
+  assert.ok(seq, '报告带 requestSequence')
+  assert.ok(Array.isArray(seq.entries) && seq.entries.length >= 2)
+  const listEntry = seq.entries.find((e) => e.url.includes('/api/list') && !e.url.includes('slow'))
+  const detailEntry = seq.entries.find((e) => e.url.includes('/api/detail'))
+  assert.ok(listEntry && detailEntry, '捕获到 list 与 detail 请求')
+  assert.equal(listEntry.mockHit, true, 'list 命中 mock')
+  assert.equal(listEntry.mockPattern, '/api/list')
+  assert.equal(detailEntry.mockHit, undefined, 'detail 未命中 mock')
+  assert.ok(detailEntry.ts >= listEntry.finishedAt, 'detail 发起时间晚于 list 响应完成')
+  const mockRule = seq.mocks.find((m) => m.urlPattern === '/api/list')
+  assert.ok(mockRule, 'mock 摘要含 /api/list 规则')
+  assert.equal(mockRule.delayMs, 150)
+  assert.equal(mockRule.action, 'fulfill')
+  assert.ok(mockRule.hits >= 1, 'mock 命中次数记录')
+  assert.ok(seq.checks.length >= 3, 'checks 记录 order/forbid/paramDep')
+  assert.ok(seq.checks.every((c) => c.ok === true))
+  assert.ok(seq.environment && /^http:\/\/127\.0\.0\.1:\d+$/.test(seq.environment.targetUrl), 'R13 顶部记录目标 URL')
+  // 落盘 JSON 与内存报告一致
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, 'utf8')).requestSequence, seq)
+})
+
+test('net-order-fail：竞速场景 order 违规 → request-order-violation，输出实际请求序列与时间差', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'net-order-fail')
+  assert.equal(exitCode, 1)
+  assert.equal(report.pass, false)
+  const orderStep = report.steps.find((s) => s.op === 'order')
+  assert.ok(orderStep && orderStep.ok === false)
+  assert.equal(orderStep.phase, 'expected')
+  assert.equal(orderStep.reason, 'request-order-violation')
+  assert.match(orderStep.detail, /实际请求序列/)
+  const violation = orderStep.actual.violations[0]
+  assert.equal(violation.kind, 'order-violated')
+  assert.equal(violation.before, '/api/list-slow')
+  assert.equal(violation.after, '/api/detail')
+  assert.equal(typeof violation.deltaMs, 'number')
+  assert.ok(violation.deltaMs < 0, 'detail 早于 list-slow 完成发起: ' + violation.deltaMs)
+  assert.ok(orderStep.actual.actualSequence.some((line) => line.includes('/api/detail')))
+  assert.ok(report.requestSequence)
+  assert.ok(report.requestSequence.checks.some((c) => c.op === 'order' && c.ok === false))
+})
+
+test('net-forbid-fail：禁止请求出现 → request-forbidden，actual 带命中条目', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'net-forbid-fail')
+  assert.equal(exitCode, 1)
+  const forbidStep = report.steps.find((s) => s.op === 'forbid')
+  assert.ok(forbidStep && forbidStep.ok === false)
+  assert.equal(forbidStep.reason, 'request-forbidden')
+  assert.equal(forbidStep.actual.matchedCount, 1)
+  assert.ok(forbidStep.actual.matched[0].url.includes('/api/deprecated-check'))
+  assert.ok(forbidStep.actual.actualSequence.some((line) => line.includes('/api/deprecated-check')))
+})
+
+test('net-count-retry：mock sequence 前两次失败第三次成功 → 自动重试，count=3 / atMost=3 / not 全过', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'net-count-retry')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok).map((s) => ({ op: s.op, reason: s.reason, detail: s.detail }))))
+  assert.equal(report.pass, true)
+  const reqSteps = report.steps.filter((s) => s.op === 'request')
+  assert.equal(reqSteps.length, 3)
+  assert.match(reqSteps[0].detail, /matched 3$/)
+  assert.match(reqSteps[1].detail, /matched 3$/)
+  assert.match(reqSteps[2].detail, /\(not\)$/)
+  const seq = report.requestSequence
+  const saves = seq.entries.filter((e) => e.url.includes('/api/save'))
+  assert.equal(saves.length, 3, '恰好 3 次 /api/save')
+  assert.deepEqual(saves.map((e) => e.status), [0, 0, 200], '前两次 abort(status 0)、第三次 200')
+  assert.ok(saves.every((e) => e.mockHit === true))
+  const mockRule = seq.mocks.find((m) => m.urlPattern === '/api/save')
+  assert.equal(mockRule.action, 'sequence')
+  assert.equal(mockRule.sequence, 3)
+  assert.equal(mockRule.hits, 3)
+})
+
+test('net-mock-delay：mock delayMs 500 延迟响应，加载态先出现再渲染数据', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'net-mock-delay')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok).map((s) => ({ op: s.op, reason: s.reason, detail: s.detail }))))
+  const waitStep = report.steps.find((s) => s.op === 'wait')
+  assert.ok(waitStep.ms >= 400, 'wait 等数据渲染至少约 500ms 延迟，实际 ' + waitStep.ms)
+  const seq = report.requestSequence
+  const rule = seq.mocks.find((m) => m.urlPattern === '/api/panel-a')
+  assert.equal(rule.delayMs, 500)
+  assert.equal(rule.hits, 1)
+  const entry = seq.entries.find((e) => e.url.includes('/api/panel-a'))
+  assert.equal(entry.mockHit, true)
+  assert.equal(entry.status, 200)
+})
+
+test('net-api-assert-pass：apiCapture + apiAssert（subset JSON + content-type 头）通过，流量完整落盘且 URL 打码', async (t) => {
+  const { tmp, report, exitCode } = await runTestbed(t, 'net-api-assert-pass')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok).map((s) => ({ op: s.op, reason: s.reason, detail: s.detail }))))
+  const apiStep = report.steps.find((s) => s.op === 'apiAssert')
+  assert.ok(apiStep && apiStep.ok)
+  assert.match(apiStep.detail, /matched 1 passed 1 \(subset, 3 assertions\)/)
+  assert.ok(report.requestSequence)
+  assert.ok(report.requestSequence.checks.some((c) => c.op === 'apiAssert' && c.ok === true), 'apiAssert 结果进 requestSequence.checks')
+  // 流量落盘：traffic/run-1/ 下有 meta + 响应体；meta 的 url query 值打码，不含原 token
+  const trafficDir = path.join(tmp, 'smoke-out', 'net-api-assert-pass', 'traffic', 'run-1')
+  const files = fs.readdirSync(trafficDir)
+  const metas = files.filter((f) => f.endsWith('-meta.json'))
+  assert.ok(metas.length >= 1, '有 meta 文件: ' + files.join(','))
+  const echoMeta = metas.map((f) => JSON.parse(fs.readFileSync(path.join(trafficDir, f), 'utf8'))).find((m) => m.url.includes('/api/echo'))
+  assert.ok(echoMeta, '有 /api/echo 的流量 meta')
+  assert.match(echoMeta.url, /\/api\/echo\?token=\*\*\*&q=\*\*\*$/)
+  assert.equal(echoMeta.responseStatus, 200)
+  assert.equal(echoMeta.method, 'GET')
+  assert.equal(echoMeta.large, false)
+  assert.ok(echoMeta.responseBodyFile && fs.existsSync(path.join(trafficDir, echoMeta.responseBodyFile)))
+  const resBody = fs.readFileSync(path.join(trafficDir, echoMeta.responseBodyFile), 'utf8')
+  assert.equal(JSON.parse(resBody).ok, true)
+  assert.equal(fs.readFileSync(path.join(trafficDir, metas[0]), 'utf8').includes('secret-token'), false, 'meta 不得含 query 原值 token')
+})
+
+test('net-api-assert-fail：apiAssert 不符 → api-assert-mismatch 带路径诊断，失败也落流量', async (t) => {
+  const { tmp, report, exitCode } = await runTestbed(t, 'net-api-assert-fail')
+  assert.equal(exitCode, 1)
+  const apiStep = report.steps.find((s) => s.op === 'apiAssert')
+  assert.ok(apiStep && apiStep.ok === false)
+  assert.equal(apiStep.reason, 'api-assert-mismatch')
+  assert.equal(apiStep.actual.matched, 1)
+  assert.equal(apiStep.actual.passed, 0)
+  const mismatch = apiStep.actual.mismatches.find((m) => m.path === '$.q')
+  assert.ok(mismatch, 'mismatches 含 $.q: ' + JSON.stringify(apiStep.actual.mismatches))
+  assert.equal(mismatch.kind, 'value-mismatch')
+  assert.equal(mismatch.expected, 'wrong')
+  assert.equal(mismatch.actual, 'hello')
+  assert.match(apiStep.actual.trafficFile, /traffic\/run-1\//)
+  // 失败也落盘 traffic（meta 文件存在）
+  const trafficDir = path.join(tmp, 'smoke-out', 'net-api-assert-fail', 'traffic', 'run-1')
+  assert.ok(fs.existsSync(trafficDir) && fs.readdirSync(trafficDir).some((f) => f.endsWith('-meta.json')))
+})
+
+test('net-api-request-missing：apiAssert 等不到匹配请求 → api-request-missing 带 requestsTail', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'net-api-request-missing')
+  assert.equal(exitCode, 1)
+  assert.equal(report.failedStep, 0)
+  const step = report.steps[0]
+  assert.equal(step.reason, 'api-request-missing')
+  assert.equal(step.actual.matched, 0)
+  assert.ok(Array.isArray(step.actual.requestsTail))
+})
+
+test('旧 flow（basic-pass）报告不带 requestSequence（回归：旧报告形状不变）', async (t) => {
+  const { report } = await runTestbed(t, 'basic-pass')
+  assert.equal('requestSequence' in report, false)
+})
+
+// ---------- V3 单C：R6 环境标识 / R10 label / R14 场景类型（report-scenario 真机回归） ----------
+
+test('report-scenario：声明 scenarioTypes 进报告，expected 步带 label/message，HTML 报告渲染 chips 与可读结论', async (t) => {
+  const { tmp, report, exitCode } = await runTestbed(t, 'report-scenario', {
+    reportName: 'login-prod',
+    envLabel: 'test',
+    reportHtml: true,
+  })
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok).map((s) => ({ op: s.op, reason: s.reason, detail: s.detail }))))
+  // R14：声明类型进报告（visual + interaction；推断不合并）
+  assert.deepEqual(report.scenarioTypes, ['visual', 'interaction'])
+  // R10：expected 步带 flow 声明的 label / message
+  const expectedStep = report.steps.find((s) => s.phase === 'expected')
+  assert.equal(expectedStep.label, '面板内容渲染完成')
+  assert.equal(expectedStep.message, '点击加载面板后 #panel-result 出现 panel: 文案')
+  // R6：报告名 / 环境标签 / 实际 URL / 场景类型
+  assert.equal(report.reportName, 'login-prod')
+  assert.equal(report.envLabel, 'test')
+  assert.match(report.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
+  // HTML 报告（reportName 命名）渲染标题 / 环境标签 / chips / 可读结论 / 折叠原始值
+  const htmlPath = path.join(tmp, 'smoke-out', 'login-prod.report.html')
+  const html = fs.readFileSync(htmlPath, 'utf8')
+  assert.match(html, /<title>login-prod 冒烟报告<\/title>/)
+  assert.match(html, /环境标签：<span class="mono">test<\/span>/)
+  assert.match(html, /class="scenario-chips"/)
+  assert.match(html, /视觉截图/)
+  assert.match(html, /<td>面板内容渲染完成<\/td><td><span class="badge good">✓ 通过<\/span><\/td>/)
+  assert.match(html, /检查功能介绍/)
+  assert.match(html, /<summary>原始值<\/summary>/)
+  // R5：lightbox 导航标记在 HTML 里
+  assert.match(html, /class="nav prev" aria-label="上一张"/)
+  assert.match(html, /data-lb-group="scene"/)
+})
+
+test('未声明 scenarioType 的 flow：按 op 集合推断进报告（R14 推断口径真机回归）', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'basic-pass')
+  assert.equal(exitCode, 0)
+  // basic-pass 覆盖 request/goto/交互/内容级 assert/screenshot → 推断出五类（按内建清单顺序）
+  assert.deepEqual(report.scenarioTypes, ['api-assert', 'content', 'interaction', 'navigation', 'visual'])
+})
+
+test('V3 截图稳定化：截图前复位 overflow:hidden 容器程序性滚动 + 等待有限过渡结束', async (t) => {
+  const { tmp, report, exitCode } = await runTestbed(t, 'screenshot-settle')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps))
+  assert.equal(report.pass, true)
+  assert.ok(fs.existsSync(path.join(tmp, 'smoke-out', 'screenshot-settle', 'settle-shot.png')))
+  const shotStep = report.steps.find((s) => s.op === 'screenshot')
+  assert.equal(shotStep.ok, true)
+})
+
+test('input typeDelay：逐字输入（每字触发 input 事件）与 clear:false 末尾追加；不写保持整段 fill', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'input-type-delay')
+  assert.equal(exitCode, 0, JSON.stringify(report.steps.filter((s) => !s.ok)))
+  assert.equal(report.pass, true)
+  const inputSteps = report.steps.filter((s) => s.op === 'input')
+  assert.equal(inputSteps.length, 2)
+  assert.match(inputSteps[0].detail, /typeDelay=15/)
+  assert.match(inputSteps[1].detail, /typeDelay=10/)
+  const typeSteps = report.steps.filter((s) => s.op === 'type')
+  assert.equal(typeSteps.length, 1)
+  assert.match(typeSteps[0].detail, /type #name-input \(delay=10\)/)
+})

@@ -12,13 +12,15 @@
  */
 
 import { AUTO_VARS, isValidVarName, substituteStepParams } from './vars.cjs'
-import { validateSingleOp, type ValidationError } from '../flowSchema.cjs'
+import { SAFE_FILE_NAME_RE } from './patterns.cjs'
+import { validateSingleOp, validateExpectedCheckEntry, type ValidationError } from '../flowSchema.cjs'
 
 const STEP_LIB_KIND = 'smoke-steps'
 const STEP_LIB_VERSION = 1
-const STEP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const STEP_NAME_RE = SAFE_FILE_NAME_RE
 const STEP_LIB_TOP_FIELDS = ['kind', 'version', 'name', 'description', 'steps']
-const STEP_DEF_FIELDS = ['description', 'params', 'requires', 'steps']
+/** checks（V3 R11）：步骤定义内声明的只读校验 op，use 展开时追加进 flow 的 expectedChecks。 */
+const STEP_DEF_FIELDS = ['description', 'params', 'requires', 'checks', 'steps']
 
 function isPlainObject(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -107,8 +109,19 @@ function validateStepLibrary(lib: any, pathPrefix = 'stepsLib'): { ok: boolean; 
           pushError(errors, opPath, '步骤库内不支持嵌套 use（步骤定义里只写 op）')
           continue
         }
-        const result = validateSingleOp(op, opPath)
+        // V3 R11：步骤定义允许 ${参数名} 整项占位（status: "${statusCode}" 等），展开期代入后转型
+        const result = validateSingleOp(op, opPath, { allowPlaceholders: true })
         for (const err of result.errors) errors.push(err)
+      }
+    }
+    if (def.checks !== undefined) {
+      if (!Array.isArray(def.checks) || def.checks.length === 0) {
+        pushError(errors, defPath + '.checks', 'checks 必须是非空检查 op 数组（assert / evaluate / request / order / forbid / paramDep）')
+      } else {
+        for (let i = 0; i < def.checks.length; i += 1) {
+          const result = validateExpectedCheckEntry(def.checks[i], defPath + '.checks[' + i + ']', { allowPlaceholders: true })
+          for (const checkErr of result.errors) errors.push(checkErr)
+        }
       }
     }
   }
@@ -148,6 +161,8 @@ function coerceParamValue(value: unknown): string | null {
 
 export interface ExpandFlowStepsOptions {
   paramOverrides?: Record<string, any>
+  /** V3 R15：环境配置 profile 的 params（低于 SMOKE_PARAM_* 环境变量，高于步骤库默认值） */
+  defaultParams?: Record<string, any>
   env?: Record<string, string | undefined>
 }
 
@@ -160,16 +175,17 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
   const errors: ValidationError[] = []
   const stepsLib: Record<string, any> = library && library.steps ? library.steps : {}
   const paramOverrides = options.paramOverrides || {}
+  const defaultParams = options.defaultParams || {}
   const env: Record<string, string | undefined> = options.env || {}
   const usedSteps = new Set<string>()
 
-  function expandEntry(entry: any, path: string): any[] {
-    if (!isPlainObject(entry) || typeof entry.use !== 'string') return [entry]
+  function expandEntry(entry: any, path: string): { ops: any[]; checks: any[] } {
+    if (!isPlainObject(entry) || typeof entry.use !== 'string') return { ops: [entry], checks: [] }
     const name = entry.use
     const def = stepsLib[name]
     if (!def) {
       pushError(errors, path + '.use', '未知步骤 "' + name + '"（步骤库未定义；用 --steps <file> 提供步骤库）')
-      return []
+      return { ops: [], checks: [] }
     }
     for (const req of def.requires || []) {
       if (!usedSteps.has(req)) {
@@ -197,6 +213,9 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
         value = String(paramOverrides[key])
       } else if (env[envParamName(key)] !== undefined && env[envParamName(key)] !== '') {
         value = String(env[envParamName(key)])
+      } else if (Object.prototype.hasOwnProperty.call(defaultParams, key) && defaultParams[key] !== undefined && defaultParams[key] !== null) {
+        // V3 R15：环境配置 profile 的 params（低于本地环境变量，高于步骤库默认值）
+        value = String(defaultParams[key])
       } else if (declared[key] !== null && declared[key] !== undefined) {
         value = String(declared[key])
       } else if (AUTO_VARS.includes(key)) {
@@ -209,22 +228,37 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
       paramMap[key] = value
     }
     usedSteps.add(name)
-    return def.steps.map((op: any) => substituteStepParams(op, paramMap))
+    // checks（V3 R11）：节点内声明的只读校验随参数一起代入，按 use 出现顺序追加进 expectedChecks
+    const checks = Array.isArray(def.checks)
+      ? def.checks.map((check: any) => substituteStepParams(check, paramMap))
+      : []
+    return { ops: def.steps.map((op: any) => substituteStepParams(op, paramMap)), checks }
   }
 
-  function expandOps(ops: any, prefix: string): any {
-    if (!Array.isArray(ops)) return ops
+  function expandOps(ops: any, prefix: string): { out: any[]; checks: any[] } {
     const out: any[] = []
+    const checks: any[] = []
+    if (!Array.isArray(ops)) return { out, checks }
     for (let i = 0; i < ops.length; i += 1) {
       const expanded = expandEntry(ops[i], prefix + '[' + i + ']')
-      for (const op of expanded) out.push(op)
+      for (const op of expanded.ops) out.push(op)
+      for (const check of expanded.checks) checks.push(check)
     }
-    return out
+    return { out, checks }
   }
 
   const expandedFlow: any = { ...flow }
-  if (flow && Array.isArray(flow.setup)) expandedFlow.setup = expandOps(flow.setup, 'setup')
-  if (flow && Array.isArray(flow.steps)) expandedFlow.steps = expandOps(flow.steps, 'steps')
+  const checksFromLib: any[] = []
+  if (flow && Array.isArray(flow.setup)) expandedFlow.setup = expandOps(flow.setup, 'setup').out
+  if (flow && Array.isArray(flow.steps)) {
+    const stepsResult = expandOps(flow.steps, 'steps')
+    expandedFlow.steps = stepsResult.out
+    for (const check of stepsResult.checks) checksFromLib.push(check)
+  }
+  // 节点 checks（V3 R11）追加在 flow 自带 expectedChecks 之后，按 use 出现顺序
+  if (checksFromLib.length) {
+    expandedFlow.expectedChecks = [...(Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []), ...checksFromLib]
+  }
   return { ok: errors.length === 0, flow: expandedFlow, errors }
 }
 
@@ -243,6 +277,9 @@ function describeStepLibrary(library: any): string {
     }
     if (Array.isArray(def.requires) && def.requires.length) {
       lines.push('    requires: ' + def.requires.join('、'))
+    }
+    if (Array.isArray(def.checks) && def.checks.length) {
+      lines.push('    checks: ' + def.checks.length + ' 项随节点执行的校验')
     }
   }
   return lines.join('\n')

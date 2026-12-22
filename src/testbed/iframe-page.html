@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Iframe Page</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<div id="iframe-title">内嵌页面</div>
+<input id="iframe-input" placeholder="iframe 输入">
+<button id="iframe-btn">iframe按钮</button>
+<div id="iframe-result"></div>
+<script>
+(function () {
+  var btn = document.getElementById('iframe-btn')
+  var input = document.getElementById('iframe-input')
+  btn.addEventListener('click', function () {
+    fetch('/api/iframe-echo?q=' + encodeURIComponent(input.value || ''))
+      .then(function (r) { return r.json() })
+      .then(function (body) {
+        document.getElementById('iframe-result').textContent = 'echo:' + (body && body.q != null ? body.q : '')
+      })
+      .catch(function () {
+        document.getElementById('iframe-result').textContent = 'iframe-failed'
+      })
+  })
+})()
+</script>
+</body>
+</html>

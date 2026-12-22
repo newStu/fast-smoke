@@ -1,0 +1,14 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-delay",
+  "target": "testbed",
+  "expected": "mock 延迟 500ms：加载态先出现，延迟后才有数据；报告记录 mock 规则与命中次数",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/panel-a", "action": "fulfill", "json": { "name": "A-slow" }, "delayMs": 500 },
+    { "op": "click", "target": "#panel-btn" },
+    { "op": "assert", "target": "#panel-result", "text": "loading" },
+    { "op": "wait", "target": "text=panel:A-slow", "timeout": 6000 },
+    { "op": "request", "urlPattern": "/api/panel-a", "status": 200, "atLeast": 1 }
+  ]
+}

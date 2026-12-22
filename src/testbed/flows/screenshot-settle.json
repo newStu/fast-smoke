@@ -1,0 +1,29 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "screenshot-settle",
+  "target": "testbed",
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    {
+      "op": "evaluate",
+      "js": "() => { const box = document.createElement('div'); box.id = 'settle-box'; box.style.cssText = 'position:absolute;left:0;top:0;width:200px;height:80px;overflow:hidden;z-index:1'; const inner = document.createElement('div'); inner.style.cssText = 'width:1200px;height:80px'; box.appendChild(inner); document.body.appendChild(box); box.scrollLeft = 300; const fade = document.createElement('div'); fade.id = 'settle-fade'; fade.style.cssText = 'position:absolute;left:0;top:100px;width:100px;height:20px;background:red;opacity:0;transition:opacity 200ms linear'; document.body.appendChild(fade); void fade.offsetWidth; fade.style.opacity = '1'; return 'created ' + box.scrollLeft; }"
+    },
+    {
+      "op": "evaluate",
+      "js": "() => { const box = document.getElementById('settle-box'); if (!box || box.scrollLeft !== 300) throw new Error('setup scroll failed: ' + (box && box.scrollLeft)); return 'setup ok'; }"
+    },
+    { "op": "screenshot", "name": "settle-shot" },
+    {
+      "op": "evaluate",
+      "js": "() => { const box = document.getElementById('settle-box'); if (box.scrollLeft !== 0) throw new Error('overflow-hidden scroll not reset: ' + box.scrollLeft); const fade = document.getElementById('settle-fade'); const opacity = parseFloat(getComputedStyle(fade).opacity); if (opacity < 0.99) throw new Error('transition not settled: ' + opacity); return 'settled scrollLeft=0 opacity=' + opacity; }"
+    }
+  ],
+  "expectedChecks": [
+    {
+      "op": "evaluate",
+      "js": "() => { const box = document.getElementById('settle-box'); if (box.scrollLeft !== 0) throw new Error('scroll not reset'); return 'settle ok'; }",
+      "label": "截图前滚动复位与过渡稳定"
+    }
+  ]
+}

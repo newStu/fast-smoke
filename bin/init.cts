@@ -8,7 +8,8 @@
  *   scripts/smoke-demo/ + scripts/flows/demo.json  没探测到静态应用时：演示页 + 演示 flow（先跑绿验证工具链）
  *   package.json scripts.smoke  npm run smoke -- scripts/flows/<name>.json
  *   .gitignore += smoke-out/
- *   .claude/skills/smoke-flow/SKILL.md  AI 操作规范（随包分发；已存在跳过，--force-skill 覆盖）
+ *   AI 操作规范（smoke-flow skill）：随包分发；按项目足迹自动检测落点（.claude/ → 完整 skill；
+ *   AGENTS.md / .cursor/ / .github/copilot-instructions.md / GEMINI.md → 指针区块；都没有默认 .claude/）
  *
  * 探测规则（未给 --root 时）：依次找 dist / build / out / public / www / 项目根 下的 index.html，取第一个存在的。
  * 找不到 → 退回演示页模式（不耽误跑通工具链，之后可用 --root 重来或手改适配器 ROOT）。
@@ -17,7 +18,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { installSkill, SKILL_REL } from './install-skill.cjs'
+import { installSkill } from './install-skill.cjs'
 
 const CANDIDATE_DIRS = ['dist', 'build', 'out', 'public', 'www', '.']
 const ENTRY_CANDIDATES = ['index.html', 'home.html', 'main.html']
@@ -47,7 +48,7 @@ function parseArgs(argv: string[]): { root: string | null; entry: string | null;
 const USAGE = '用法: npx smoke-init [--root <dir>] [--entry <file>] [--force-skill]\n'
   + '  --root <dir>    你的静态页面目录（相对项目根；缺省自动探测 dist/build/out/public/www/项目根 里的 index.html）\n'
   + '  --entry <file>  入口文件（相对 --root，缺省 index.html）\n'
-  + '  --force-skill   覆盖已存在的 .claude/skills/smoke-flow/SKILL.md（缺省已存在跳过）\n'
+  + '  --force-skill   覆盖已存在的 skill 文件（默认已存在跳过；其它客户端自动写指针区块）\n'
 
 /** 探测应用静态目录：返回 { rel: 相对 cwd 的目录（'.' 表示项目根）, entry } 或 null。 */
 function detectApp(cwd: string): { rel: string; entry: string } | null {
@@ -302,14 +303,20 @@ function main(argv: string[]): number {
     report.push('.gitignore: smoke-out/ 已存在，跳过')
   }
 
-  // AI 操作规范（smoke-flow skill）：随包发布；已存在默认跳过，避免覆盖用户改动
+  // AI 操作规范（smoke-flow skill）：随包发布；按项目足迹自动检测落点（Claude Code 装完整 skill，其它客户端写指针区块）
   const skillRes = installSkill(cwd, { force: parsed.forceSkill })
   if (!skillRes.ok) {
-    report.push((SKILL_REL.split(path.sep).join('/')) + ': 安装失败（' + skillRes.error + '）')
-  } else if (skillRes.installed) {
-    report.push((SKILL_REL.split(path.sep).join('/')) + ': 已安装（AI 操作规范；Claude Code 自动加载）')
+    report.push('smoke-flow skill: 安装失败（' + skillRes.error + '）')
   } else {
-    report.push((SKILL_REL.split(path.sep).join('/')) + ': 跳过（已存在；更新用 --force-skill）')
+    const how = skillRes.detected.length ? '检测到 ' + skillRes.detected.join(', ') : '未检测到客户端足迹，默认 Claude Code'
+    report.push('AI 操作规范（' + how + '）：')
+    for (const result of skillRes.results) {
+      const kindLabel = result.kind === 'skill' ? '完整 skill' : '指针区块'
+      if (result.status === 'installed') report.push(result.rel + ': 已安装（' + kindLabel + '）')
+      else if (result.status === 'updated') report.push(result.rel + ': 已更新（' + kindLabel + '）')
+      else if (result.status === 'unchanged') report.push(result.rel + ': 已是最新（' + kindLabel + '）')
+      else report.push(result.rel + ': 跳过（已存在；更新用 --force-skill）')
+    }
   }
 
   console.log('fast-smoke 接入脚手架（cwd: ' + cwd + '）')

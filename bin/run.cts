@@ -14,8 +14,10 @@ import { createRemoteAdapter } from '../src/remoteAdapter.cjs'
 import { mergeStepLibraries, expandFlowSteps, describeStepLibrary } from '../src/lib/stepLibrary.cjs'
 import { FlowValidationError } from '../src/errors.cjs'
 import { formatValidationErrors } from '../src/flowSchema.cjs'
+import { parseHeaderPair, type HeaderEntry } from '../src/lib/headers.cjs'
+import { loadEnvConfig, expandEnvRefs, wholeEnvRefName, mergeHeaderEntries } from '../src/lib/envConfig.cjs'
+import { ABSOLUTE_URL_RE, SAFE_FILE_NAME_RE } from '../src/lib/patterns.cjs'
 
-const URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i
 const STEPS_DIR = 'scripts/steps'
 
 /** 自动发现项目 scripts/steps/*.steps.json（按文件名排序，相对 cwd 的 POSIX 路径）。 */
@@ -47,7 +49,7 @@ function loadStepLibraryFiles(cwd: string, files: string[]): { ok: boolean; libr
 }
 
 const USAGE = [
-  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--require-steps] [--param k=v] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report]',
+  '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--require-steps] [--param k=v] [--header "K: V"] [--env <file>] [--env-file <file>] [--no-env] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report] [--report-name <名>] [--out-dir <目录>] [--env-label <标签>] [--skip-preflight]',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
@@ -55,11 +57,17 @@ const USAGE = [
   '                         （flow 用到 {"use":"步骤名"} 或 --list-steps 时自动加载；显式 --steps 优先）',
   '  --require-steps        测试场景护栏：必须有步骤库且 flow setup/steps 只能由 {"use":"步骤名"} 组成（另允许 screenshot/log）；',
   '                         不允许裸 click/input/assert 等 op；没有步骤库时报错提示先要开发提供步骤库',
-  '  --param k=v            运行时参数（可多次；覆盖步骤库默认值，表单值等也可在 flow 的 use 条目里直接写）',
+  '  --param k=v            运行时参数（可多次；覆盖步骤库默认值；inline flow 的 ${var} 插值同样生效；值可写 env:<变量名>）',
+  '  --header "K: V"        注入 context 级请求头（可多次，同名后值覆盖先值）；报告 / 日志只记头名、值打码 ***',
+  '  --env <file>           JSON 环境配置 profile（缺省自动发现 cwd 下 smoke-env.json，smoke-env.local.json 本地覆盖）',
+  '  --env-file <file>      直接读取原项目已有 dotenv 环境文件（可多次，后者优先；profile 的 envFiles 同理）',
+  '  --no-env               关闭 smoke-env.json 自动发现（与 --env 互斥）',
   '  --list-steps           列出步骤库里的步骤（名称 / 参数 / 依赖 / 说明）后退出；缺省自动发现 scripts/steps/*.steps.json',
+  '                         （写 flow 前先定场景类型 scenarioType，再按场景选节点）',
   '  --keep                 跑完保留浏览器 / Electron 进程供人工排查',
-  '  --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线）',
+  '  --storage-state <file> 注入已有登录态（Playwright storageState JSON；远程线 / 浏览器线）；也支持 env:<变量名> 从环境变量读',
   '  --save-state <file>    跑完把当前登录态存成 storageState JSON（人工登录 / 登录 flow 后复用）',
+  '  --skip-preflight       跳过启动前预检（远程线可达性探测），报告 envChecks 带跳过标注；环境确定在线时用',
   '  --repeat <N>           连跑 N 遍（每遍完整重启环境，只比结论；live 不支持）',
   '  --dry-run              只找不点：选择器校验 + 0 matches 三分判据（pending / suspect）',
   '  --live                 交互模式：起本机回环控制通道（127.0.0.1 + x-smoke-token 头）',
@@ -67,7 +75,10 @@ const USAGE = [
   '  --trace                用 Playwright tracing 产 smoke-out/<name>/trace.zip',
   '  --video                用 Playwright recordVideo 产 smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略）',
   '  --step-interval <ms>   每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 --video 让过程画面看得清，最后一步也停留）',
-  '  --report               跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌、点图放大）',
+  '  --report               跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌、点图放大；单元格内 ‹/› 切换）',
+  '  --report-name <名>     报告文件基名与标题（默认 flow 名；同 flow 多环境跑时用它产出独立报告不互相覆盖）',
+  '  --out-dir <目录>       输出目录（默认 smoke-out）',
+  '  --env-label <标签>     环境标签（如 test / pre），进报告 JSON envLabel 与 HTML 顶部，报告直接看出运行环境',
   '  --help                 显示本帮助',
 ].join('\n')
 
@@ -79,6 +90,11 @@ function parseArgs(argv: string[]): any {
     saveState: null,
     steps: [],
     params: {},
+    headers: [],
+    envProfile: null,
+    envFiles: [],
+    noEnv: false,
+    skipPreflight: false,
     listSteps: false,
     flow: null,
     keep: false,
@@ -90,6 +106,9 @@ function parseArgs(argv: string[]): any {
     stepInterval: undefined,
     requireSteps: false,
     report: false,
+    reportName: null,
+    outDir: null,
+    envLabel: null,
     controlPort: undefined,
     help: false,
   }
@@ -112,7 +131,49 @@ function parseArgs(argv: string[]): any {
       continue
     }
     if (arg === '--require-steps') { parsed.requireSteps = true; continue }
+    if (arg === '--skip-preflight') { parsed.skipPreflight = true; continue }
+    if (arg === '--no-env') { parsed.noEnv = true; continue }
+    if (arg === '--env' || arg.startsWith('--env=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--env 需要一个 JSON 环境配置文件路径' }
+      parsed.envProfile = value
+      continue
+    }
+    if (arg === '--env-file' || arg.startsWith('--env-file=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--env-file 需要一个环境文件路径（.env 形式）' }
+      parsed.envFiles.push(value)
+      continue
+    }
+    if (arg === '--header' || arg.startsWith('--header=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (value === undefined || value === '') return { error: '--header 需要 "名字: 值" 形式（如 --header "Authorization: Bearer xxx"）' }
+      const pair = parseHeaderPair(value)
+      if (!pair.ok) return { error: pair.error }
+      parsed.headers.push(pair.header)
+      continue
+    }
     if (arg === '--report') { parsed.report = true; continue }
+    if (arg === '--report-name' || arg.startsWith('--report-name=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value || !SAFE_FILE_NAME_RE.test(value)) {
+        return { error: '--report-name 需要安全文件名（字母 / 数字开头，只含字母 数字 . _ -）: ' + (value || '(缺)') }
+      }
+      parsed.reportName = value
+      continue
+    }
+    if (arg === '--out-dir' || arg.startsWith('--out-dir=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--out-dir 需要一个目录路径' }
+      parsed.outDir = value
+      continue
+    }
+    if (arg === '--env-label' || arg.startsWith('--env-label=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value || !value.trim()) return { error: '--env-label 需要非空标签（如 test / pre）' }
+      parsed.envLabel = value
+      continue
+    }
     if (arg === '--list-steps') { parsed.listSteps = true; continue }
     if (arg === '--steps' || arg.startsWith('--steps=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
@@ -147,7 +208,8 @@ function parseArgs(argv: string[]): any {
     if (arg === '--url' || arg.startsWith('--url=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       if (!value) return { error: '--url 需要一个带协议的绝对 URL（如 https://test-env.example.com）' }
-      if (!URL_RE.test(value)) return { error: '--url 必须是带协议的绝对 URL: ' + value }
+      // V3 R15：--url 支持 env:<变量名>（运行时从环境变量 / env 文件解析，解析后再校验 URL 格式）
+      if (!ABSOLUTE_URL_RE.test(value) && !wholeEnvRefName(value)) return { error: '--url 必须是带协议的绝对 URL: ' + value }
       parsed.url = value
       continue
     }
@@ -179,6 +241,7 @@ function parseArgs(argv: string[]): any {
   if (parsed.live && parsed.repeat > 1) return { error: '--live 不支持 --repeat（live 为交互会话）' }
   if (parsed.controlPort !== undefined && !parsed.live) return { error: '--control-port 只能与 --live 一起用' }
   if (parsed.adapter && parsed.url) return { error: '--adapter 与 --url 不能同时使用（项目适配器与远程线二选一）' }
+  if (parsed.envProfile && parsed.noEnv) return { error: '--env 与 --no-env 不能同时使用' }
   // --list-steps 只看步骤库，不需要 flow；其余情况必须有 flow。
   if (!parsed.flow && !parsed.listSteps) return { error: '缺少 <flow.json>' }
   // 缺 --adapter / --url 不在语法层报错：远程线可从 flow.baseUrl 回退，决策在 main 里读到 flow 之后做。
@@ -232,6 +295,62 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
     return 1
   }
+  // V3 R15：环境配置（JSON profile 自动发现 / --env，原项目 dotenv 环境文件 --env-file / profile.envFiles）
+  const envConfig = loadEnvConfig({
+    cwd,
+    env: process.env,
+    profilePath: parsed.envProfile,
+    noEnv: parsed.noEnv,
+    cliEnvFiles: parsed.envFiles,
+  })
+  if (!envConfig.ok) {
+    process.stderr.write('[smoke-run] 环境配置校验失败:\n' + formatValidationErrors(envConfig.errors) + '\n')
+    return 1
+  }
+  const resolveCliEnvRefs = (raw: string, label: string): string | null => {
+    const expanded = expandEnvRefs(raw, envConfig.lookup)
+    if (!expanded.ok) {
+      process.stderr.write(
+        '[smoke-run] ' + label + ' 引用的环境变量未定义: ' + expanded.missing.join(', ')
+        + '（已加载的环境文件: ' + (envConfig.envFiles.join(', ') || '无') + '）\n',
+      )
+      return null
+    }
+    return expanded.value
+  }
+  // 显式 CLI 参数 > profile > flow；CLI 值里的 env:<名> 在这里按查找表解析
+  let cliUrl: string | null = parsed.url || null
+  if (cliUrl) {
+    const resolved = resolveCliEnvRefs(cliUrl, '--url')
+    if (resolved === null) return 1
+    if (!ABSOLUTE_URL_RE.test(resolved)) {
+      process.stderr.write('[smoke-run] --url 必须是带协议的绝对 URL: ' + resolved + '\n')
+      return 1
+    }
+    cliUrl = resolved
+  }
+  const cliHeaders: HeaderEntry[] = []
+  for (const header of parsed.headers) {
+    const resolved = resolveCliEnvRefs(String(header.value), '--header ' + header.name)
+    if (resolved === null) return 1
+    cliHeaders.push({ name: header.name, value: resolved })
+  }
+  const mergedHeaders = mergeHeaderEntries(envConfig.headers, cliHeaders)
+  const cliParams: Record<string, string> = {}
+  for (const key of Object.keys(parsed.params)) {
+    const resolved = resolveCliEnvRefs(String(parsed.params[key]), '--param ' + key)
+    if (resolved === null) return 1
+    cliParams[key] = resolved
+  }
+  let cliStorageState: string | null = parsed.storageState || null
+  if (cliStorageState && !wholeEnvRefName(cliStorageState)) {
+    const resolved = resolveCliEnvRefs(cliStorageState, '--storage-state')
+    if (resolved === null) return 1
+    cliStorageState = resolved
+  }
+  const profileParams: Record<string, string> = envConfig.params
+  const effectiveParams: Record<string, string> = { ...profileParams, ...cliParams }
+  const effectiveStorageState: string | undefined = cliStorageState || envConfig.storageState || undefined
   // flow 步骤组合 { use: 步骤名 } 展开成 op 数组；步骤库缺省自动发现 scripts/steps/*.steps.json。
   const flowEntries: any[] = [].concat(Array.isArray(flow.steps) ? flow.steps : [], Array.isArray(flow.setup) ? flow.setup : []) as any[]
   const hasUse = flowEntries.some((entry) => entry && typeof entry === 'object' && typeof entry.use === 'string')
@@ -281,28 +400,40 @@ async function main(argv: string[]): Promise<number> {
     }
   }
   if (hasUse) {
-    const expanded = expandFlowSteps(flow, stepLibrary, { paramOverrides: parsed.params, env: process.env })
+    const expanded = expandFlowSteps(flow, stepLibrary, {
+      paramOverrides: cliParams,
+      // V3 R15：profile params 低于 SMOKE_PARAM_* 环境变量（本地环境优先），高于步骤库默认值
+      defaultParams: profileParams,
+      env: envConfig.lookup,
+    })
     if (!expanded.ok) {
       process.stderr.write('[smoke-run] 步骤展开失败 (' + parsed.flow + '):\n' + formatValidationErrors(expanded.errors) + '\n')
       return 1
     }
     flow = expanded.flow
   }
-  // 适配器选择：--adapter 项目线优先；否则远程线（--url > flow.baseUrl 回退），两者皆无才报用法错。
+  // 适配器选择：--adapter 项目线优先；否则远程线（--url > 环境配置 baseUrl > flow.baseUrl 回退），两者皆无才报用法错。
   let adapter: any
   try {
     if (parsed.adapter) {
       adapter = loadAdapter(path.resolve(cwd, parsed.adapter))
     } else {
-      const remoteBase = parsed.url || flow.baseUrl
+      const profileBase = envConfig.baseUrl
+      const remoteBase = cliUrl || profileBase || flow.baseUrl
       if (!remoteBase) {
-        process.stderr.write('[smoke-run] 远程线需要 --url <baseUrl> 或在 flow 里写 baseUrl（项目适配器线用 --adapter）\n')
+        process.stderr.write('[smoke-run] 远程线需要 --url <baseUrl>、环境配置 baseUrl 或 flow 里写 baseUrl（项目适配器线用 --adapter）\n')
         return 1
       }
-      if (parsed.url && flow.baseUrl && flow.baseUrl !== parsed.url) {
-        process.stderr.write('[smoke-run] --url 覆盖 flow.baseUrl: ' + flow.baseUrl + ' → ' + parsed.url + '\n')
+      if (cliUrl && flow.baseUrl && flow.baseUrl !== cliUrl) {
+        process.stderr.write('[smoke-run] --url 覆盖 flow.baseUrl: ' + flow.baseUrl + ' → ' + cliUrl + '\n')
       }
-      if (parsed.url) flow.baseUrl = parsed.url
+      if (cliUrl && profileBase && cliUrl !== profileBase) {
+        process.stderr.write('[smoke-run] --url 覆盖环境配置 baseUrl: ' + profileBase + ' → ' + cliUrl + '\n')
+      }
+      if (!cliUrl && profileBase && flow.baseUrl && flow.baseUrl !== profileBase) {
+        process.stderr.write('[smoke-run] 环境配置 baseUrl 覆盖 flow.baseUrl: ' + flow.baseUrl + ' → ' + profileBase + '\n')
+      }
+      if (cliUrl || profileBase) flow.baseUrl = remoteBase
       adapter = createRemoteAdapter({ baseUrl: remoteBase })
     }
   } catch (err: any) {
@@ -315,16 +446,29 @@ async function main(argv: string[]): Promise<number> {
     result = await runFlow(flow, {
       adapter,
       cwd,
+      outDir: parsed.outDir ? path.resolve(cwd, parsed.outDir) : undefined,
+      reportName: parsed.reportName || undefined,
+      envLabel: parsed.envLabel || undefined,
       keep: parsed.keep,
       repeat: parsed.repeat,
       mode,
       trace: parsed.trace,
       video: parsed.video,
       stepIntervalMs: parsed.stepInterval,
-      storageState: parsed.storageState ? path.resolve(cwd, parsed.storageState) : undefined,
+      storageState: effectiveStorageState ? (effectiveStorageState.startsWith('env:') ? effectiveStorageState : path.resolve(cwd, effectiveStorageState)) : undefined,
       saveState: parsed.saveState ? path.resolve(cwd, parsed.saveState) : undefined,
       reportHtml: parsed.report,
       controlPort: parsed.controlPort,
+      // V3 R7/R15：运行时参数（CLI --param > profile params），对 inline flow 的 ${var} 插值同样生效
+      params: effectiveParams,
+      // V3 R15：环境变量查找表（进程环境 > --env-file > profile envFiles），供 --storage-state env:<名> 等解析
+      env: envConfig.lookup,
+      // V3 R8/R15：--header 与 profile headers 合并（同名 CLI 覆盖 profile；报告 / 日志只记头名，值打码）
+      extraHeaders: mergedHeaders.length ? mergedHeaders : undefined,
+      // V3 R9：--skip-preflight 逃生口
+      skipPreflight: parsed.skipPreflight,
+      // 网络断言板块 R13：报告网络板块顶部追溯本次运行配置（步骤库来源文件）
+      stepLibraryFiles: parsed.steps.length ? parsed.steps : ((hasUse || parsed.requireSteps) ? stepFiles : []),
       onControlReady: (info: any) => {
         // token 只走 stderr（不进 URL query、不进报告）；后台任务读这行拿控制入口。
         process.stderr.write(
@@ -351,9 +495,10 @@ async function main(argv: string[]): Promise<number> {
     + '\n',
   )
   if (!parsed.report) {
+    const reportDir = path.relative(cwd, parsed.outDir ? path.resolve(cwd, parsed.outDir) : path.join(cwd, 'smoke-out')).split(path.sep).join('/') || '.'
     process.stderr.write(
-      '[smoke-run] 未生成 HTML 报告：需要交付 HTML 报告时加 --report（产 smoke-out/'
-      + report.flow + '.report.html）\n',
+      '[smoke-run] 未生成 HTML 报告：需要交付 HTML 报告时加 --report（产 ' + reportDir + '/'
+      + (parsed.reportName || report.flow) + '.report.html）\n',
     )
   }
   if (parsed.keep) {
@@ -363,8 +508,19 @@ async function main(argv: string[]): Promise<number> {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((code) => {
+  const argv = process.argv.slice(2)
+  main(argv).then((code) => {
     process.exitCode = code
+    // 收尾兜底（2026-12-22）：done 打印后若仍有残留句柄（Electron / Playwright 收尾残留管道等）
+    // 会永远挂着不退出；非 --keep 时挂看门狗强制退出。unref：正常收尾进程照常立即退出、
+    // 定时器不拖慢也不算挂起；只有事件循环被别的句柄撑住时才会触发。
+    if (!argv.includes('--keep')) {
+      const guard = setTimeout(() => {
+        process.stderr.write('[smoke-run] 收尾后仍有残留句柄，强制退出（exit ' + code + '）\n')
+        process.exit(code)
+      }, 2000)
+      guard.unref()
+    }
   }).catch((err: any) => {
     process.stderr.write('[smoke-run] 未捕获错误: ' + (err && err.stack ? err.stack : String(err)) + '\n')
     process.exitCode = 1

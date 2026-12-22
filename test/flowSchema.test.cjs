@@ -228,3 +228,104 @@ test('validateSingleOp：live 控制通道临时插 op 复用同一份 op 校验
   assert.equal(validateSingleOp({ op: 'nope' }).ok, false)
   assert.equal(validateSingleOp(null).ok, false)
 })
+
+test('frame 字段（V3 R1）：定位类 op / evaluate / request / screenshot 放行，flow 顶层放行', () => {
+  const flow = baseFlow({
+    frame: '#editor-iframe',
+    steps: [
+      { op: 'click', target: 'text=发布', frame: '#editor-iframe' },
+      { op: 'input', target: '.box', value: 'x', frame: 'iframe-page.html' },
+      { op: 'selectOption', target: '.select', label: '已发布', frame: 'editor' },
+      { op: 'upload', target: '.dropzone', files: ['a.md'], frame: '#editor-iframe' },
+      { op: 'scroll', target: '.list', to: 'bottom', frame: '#editor-iframe' },
+      { op: 'wait', target: '.row', frame: '/iframe-[a-z]+\\.html/' },
+      { op: 'waitGone', target: '.mask', frame: '#editor-iframe' },
+      { op: 'assert', target: 'body', contains: '已发布', frame: '#editor-iframe' },
+      { op: 'evaluate', js: '() => 1', frame: 'main' },
+      { op: 'request', urlPattern: '/api/publish', frame: '#editor-iframe' },
+      { op: 'screenshot', name: 'iframe-shot', frame: '#editor-iframe' },
+    ],
+  })
+  assert.deepEqual(validateFlow(flow, { adapterName: 'testbed' }), { ok: true, errors: [] })
+})
+
+test('frame 字段（V3 R1）：不支持 frame 的 op 报未知字段；非空字符串校验；move 的 frame 只配 target', () => {
+  // goto / key / mock / sleep / setViewport / log 不支持 frame
+  for (const op of [
+    { op: 'goto', path: '/x', frame: '#f' },
+    { op: 'key', key: 'Enter', frame: '#f' },
+    { op: 'mock', urlPattern: '/api/x', action: 'abort', frame: '#f' },
+    { op: 'sleep', ms: 10, frame: '#f' },
+    { op: 'log', message: 'x', frame: '#f' },
+  ]) {
+    const errors = errorsOf(baseFlow({ steps: [op] }))
+    assert.ok(hasError(errors, 'frame', '不支持未知字段'), JSON.stringify(op) + ' 应拒绝 frame')
+  }
+  // 空串 / 非字符串
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'wait', target: '.a', frame: '' }] })), 'frame', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ frame: 3, steps: [{ op: 'log', message: 'x' }] })), 'frame', '非空字符串'))
+  // move：x/y 坐标形式 + frame 拒绝（坐标是主 frame 鼠标事件）；target 形式 + frame 放行
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'move', x: 1, y: 2, frame: '#f' }] })), 'frame', '只能配 target'))
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'move', target: '.a', frame: '#f' }] }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+})
+
+test('frame 字段支持 ${var} 插值：先 evaluate.save 后引用通过，未定义报错', () => {
+  const ok = baseFlow({
+    steps: [
+      { op: 'evaluate', js: '() => "#editor-iframe"', save: 'frameSel' },
+      { op: 'wait', target: '.row', frame: '${frameSel}' },
+    ],
+  })
+  assert.deepEqual(validateFlow(ok, { adapterName: 'testbed' }), { ok: true, errors: [] })
+  const bad = baseFlow({ steps: [{ op: 'wait', target: '.row', frame: '${frameSel}' }] })
+  assert.ok(hasError(errorsOf(bad), 'frame', '未定义的流程变量'))
+})
+
+test('scenarioType 顶层字段（V3 R14）：字符串 / 数组放行，空值与非法类型拒绝', () => {
+  assert.deepEqual(validateFlow(baseFlow({ scenarioType: 'request-order' }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ scenarioType: ['content', 'visual'] }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  // 清单外类型照常放行（可扩展）
+  assert.deepEqual(validateFlow(baseFlow({ scenarioType: 'custom-type' }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ scenarioType: '' })), 'scenarioType', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ scenarioType: [] })), 'scenarioType', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ scenarioType: ['a', ''] })), 'scenarioType', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ scenarioType: 42 })), 'scenarioType', '非空字符串'))
+})
+
+test('expectedChecks 条目 label / message（V3 R10）：放行并校验非空字符串；steps 里同字段仍拒绝', () => {
+  const ok = baseFlow({
+    steps: [{ op: 'log', message: 'x' }],
+    expectedChecks: [{ op: 'assert', target: '#toast', text: '保存成功', label: '保存后出现成功提示', message: 'toast 文案核对' }],
+  })
+  assert.deepEqual(validateFlow(ok, { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'assert', target: '#t', exists: true, label: '' }] })), 'label', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ expectedChecks: [{ op: 'assert', target: '#t', exists: true, message: 3 }] })), 'message', '非空字符串'))
+  // steps / setup 不允许 label（只有 expectedChecks 条目额外面）
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'assert', target: '#t', exists: true, label: 'x' }] })), 'label', '不支持未知字段'))
+})
+
+test('description：顶层可选内容介绍（非空字符串校验）', () => {
+  assert.deepEqual(validateFlow(baseFlow({ description: '验证保存后列表刷新与提示' }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ description: '' })), 'description', '非空字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ description: 42 })), 'description', '非空字符串'))
+})
+
+test('input typeDelay：可选逐字输入间隔（非负整数），不写走原 fill', () => {
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'x', typeDelay: 0 }] })), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'x', typeDelay: 50 }] })), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'x', typeDelay: -1 }] })), 'typeDelay'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'x', typeDelay: 1.5 }] })), 'typeDelay'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'x', typeDelay: 'fast' }] })), 'typeDelay'))
+})
+
+test('type op：逐字输入新 op（value 必填、delay 非负整数可省），input 原样保留', () => {
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'abc' }] })), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'abc', delay: 0, clear: false, pressEnter: true }] })), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a' }] })), 'value', '缺少'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 1 }] })), 'value', '字符串'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', delay: -1 }] })), 'delay'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', delay: 1.5 }] })), 'delay'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', typeDelay: 5 }] })), 'typeDelay', '不支持'))
+  // 旧 input 仍默认 fill（无 typeDelay 合法）
+  assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'abc' }] })), { ok: true, errors: [] })
+})

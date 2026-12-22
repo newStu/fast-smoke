@@ -1,0 +1,23 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-count-retry",
+  "target": "testbed",
+  "expected": "前端自动重试：mock sequence 前两次 abort、第三次成功；恰好 3 次请求且不超上限，废弃接口未发",
+  "steps": [
+    {
+      "op": "mock",
+      "urlPattern": "/api/save",
+      "sequence": [
+        { "action": "abort" },
+        { "action": "abort" },
+        { "action": "fulfill", "json": { "ok": true } }
+      ]
+    },
+    { "op": "click", "target": "#retry-btn" },
+    { "op": "wait", "target": "text=save-ok", "timeout": 8000 },
+    { "op": "request", "urlPattern": "/api/save", "count": 3 },
+    { "op": "request", "urlPattern": "/api/save", "atMost": 3 },
+    { "op": "request", "urlPattern": "/api/deprecated", "not": true }
+  ]
+}

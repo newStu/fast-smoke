@@ -10,7 +10,8 @@
  * AI 总结 Markdown 渲染（renderMarkdown 纯函数单源，注入客户端脚本）。
  */
 
-import { escapeHtml, fmtMs } from './reportHtml.cjs'
+import { escapeHtml, fmtMs, flowDescriptionOf } from './reportHtml.cjs'
+import { netChainSummary } from '../netassert/reportSection.cjs'
 
 /** 报告 JSON → 看板单条运行行（纯函数；t 取报告文件 mtime，报告自身无时间戳字段）。 */
 function runOf(entry: any): any {
@@ -27,6 +28,17 @@ function runOf(entry: any): any {
     pass: !!report.pass,
     env: !!report.env,
     href: typeof entry.reportHref === 'string' && entry.reportHref ? entry.reportHref : null,
+    // 所属功能（scripts/flows/*.feature.json）：列表按功能分组，组头链到功能级报告详情
+    feature: entry.feature && typeof entry.feature.name === 'string' ? entry.feature.name : '',
+    featureHref: entry.feature && typeof entry.feature.href === 'string' && entry.feature.href ? entry.feature.href : null,
+    // 用例说明（flow 的 expected）：运行明细在 flow 名下方显示，回答「这条在测什么」；旧报告无字段为空
+    expected: typeof report.expected === 'string' ? report.expected : '',
+    // 内容介绍（flow.description → expected → log / 步骤自动摘要）：列表「内容介绍」列与详情页共用
+    description: flowDescriptionOf(report),
+    // V3 R14：场景类型跟随各自运行行展示（无 scenarioTypes 的旧报告不渲染）
+    types: Array.isArray(report.scenarioTypes) ? report.scenarioTypes.map(String) : [],
+    // 网络断言跟随各自运行行（V3 R3/R13：不在看板顶部堆全局网络表）
+    netChain: report.requestSequence ? netChainSummary(report.requestSequence, 5) : '',
     // 步骤明细（看板点选单个运行行 → 在下方替换步骤表；带失败步 reason / expected / actual）
     stepDetails: stepList.map((s: any) => ({
       index: s.index,
@@ -310,6 +322,7 @@ th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 tr:last-child td { border-bottom: none; }
 tbody tr:hover td { background: var(--accent-soft); }
 tr.group td { font-size: 12px; font-weight: 650; color: var(--muted); background: var(--accent-soft); }
+tr.group.feature-group td { background: var(--surface); border-left: 3px solid var(--accent); color: var(--fg); font-weight: 600; }
 tr.run-row { cursor: pointer; }
 tr.run-row.active td { background: var(--accent-soft); }
 tr.run-row.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
@@ -320,6 +333,9 @@ tbody tr.step-detail-row:hover td { background: var(--surface); }
 .step-panel .tablebox { border-radius: 8px; margin: 0; }
 .step-panel .steps-table { min-width: 680px; }
 .step-panel .detail { color: var(--muted); font-size: 12.5px; word-break: break-all; }
+.run-desc-cell { min-width: 220px; max-width: 460px; }
+.run-desc { color: var(--muted); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.run-desc-cell .detail { color: var(--muted); font-size: 12.5px; }
 td.num, th.num { text-align: right; }
 /* 三张图并排等高三栏（窄屏两栏 / 单栏），图卡内超长列表自己滚，不再一条长列把页面拉歪 */
 .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
@@ -538,7 +554,7 @@ __RENDER_MARKDOWN__
     var row = document.createElement('tr');
     row.className = 'step-detail-row';
     var td = document.createElement('td');
-    td.colSpan = tr.children.length || 7;
+    td.colSpan = tr.children.length || 8;
     row.appendChild(td);
     tr.parentNode.insertBefore(row, tr.nextSibling);
     var hrefEl = tr.querySelector('a.more');
@@ -664,6 +680,22 @@ function badgeFor(run: any): string {
   return run.pass ? '<span class="badge good">✓ 通过</span>' : '<span class="badge bad">✕ 失败</span>'
 }
 
+/** 运行明细展示顺序：同项目内所属功能的运行连续成组（放在该功能首次出现的位置），未归功能的行保持原顺序。 */
+function groupRunsByFeature(runs: any[]): any[] {
+  const out: any[] = []
+  const emitted = new Set<string>()
+  for (const run of runs) {
+    if (!run.feature) { out.push(run); continue }
+    const key = run.p + '::' + run.feature
+    if (emitted.has(key)) continue
+    emitted.add(key)
+    const members = runs.filter((x: any) => x.p === run.p && x.feature === run.feature)
+    out.push({ ...members[0], _featureStart: true, _featureCount: members.length, _featureSteps: members.reduce((s: number, x: any) => s + x.steps, 0) })
+    for (let i = 1; i < members.length; i += 1) out.push(members[i])
+  }
+  return out
+}
+
 /** 视图内四块内容（tiles / 运行明细 / 三张图 / 未通过）——「全部」与各项目视图共用。 */
 function renderViewContent(view: any, first: boolean, emptyHint?: string): string {
   const runs: any[] = view.runs
@@ -682,27 +714,46 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
   // 每个页面一个 tbody；表格容器固定高度，页签切换只切 hidden（2026-12-21）。
   let runPages: string[]
   if (!runs.length) {
-    runPages = [`<tr><td colspan="7" class="empty">${escapeHtml(emptyHint || '暂无报告——先在任一项目跑 npm run smoke 再聚合。')}</td></tr>`]
+    runPages = [`<tr><td colspan="8" class="empty">${escapeHtml(emptyHint || '暂无报告——先在任一项目跑 npm run smoke 再聚合。')}</td></tr>`]
   } else {
     runPages = []
     let cur: string[] = []
     let count = 0
     let lastP: string | null = null
-    for (const r of runs) {
+    let lastFeature: string | null = null
+    for (const r of groupRunsByFeature(runs)) {
       if (count >= RUNS_PAGE_SIZE) {
         runPages.push(cur.join(''))
         cur = []
         count = 0
         lastP = null
+        lastFeature = null
       }
       if (r.p !== lastP) {
         const rs = runs.filter((x: any) => x.p === r.p)
-        cur.push(`<tr class="group"><td colspan="7">${escapeHtml(r.p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, x: any) => s + x.steps, 0)}</td></tr>`)
+        cur.push(`<tr class="group"><td colspan="8">${escapeHtml(r.p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, x: any) => s + x.steps, 0)}</td></tr>`)
         lastP = r.p
+        lastFeature = null
+      }
+      if (r.feature && lastFeature !== r.feature) {
+        const countN = r._featureCount != null ? r._featureCount : runs.filter((x: any) => x.p === r.p && x.feature === r.feature).length
+        const stepsN = r._featureSteps != null ? r._featureSteps : 0
+        const fLink = r.featureHref ? ` <a class="more" href="${escapeHtml(r.featureHref)}">功能报告↗</a>` : ''
+        cur.push(`<tr class="group feature-group" data-feature="${escapeHtml(r.feature)}"><td colspan="8">功能：${escapeHtml(r.feature)} · ${countN} 条 · 步骤 ${stepsN}${fLink}</td></tr>`)
+        lastFeature = r.feature
+      } else if (!r.feature) {
+        lastFeature = null
       }
       const link = r.href ? ` <a class="more" href="${escapeHtml(r.href)}">报告↗</a>` : ''
+      const netChain = r.netChain ? `<div class="detail mono net-chain">请求时序：${escapeHtml(r.netChain)}</div>` : ''
+      const descText = r.description || r.expected || ''
+      const descCell = descText
+        ? `<td class="run-desc-cell" data-label="内容介绍"><div class="run-desc" title="${escapeHtml(descText)}">${escapeHtml(descText)}</div></td>`
+        : '<td class="run-desc-cell" data-label="内容介绍"><span class="detail">—</span></td>'
+      const typeChips = (r.types || []).length
+        ? ` <span class="badge">${(r.types || []).map((t: string) => escapeHtml(t)).join(' / ')}</span>` : ''
       cur.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" title="点击查看步骤明细">
-    <td class="mono">${escapeHtml(r.flow)}${link}</td><td>${escapeHtml(r.mode)}</td>
+    <td class="mono">${escapeHtml(r.flow)}${typeChips}${link}${netChain}</td>${descCell}<td>${escapeHtml(r.mode)}</td>
     <td>${badgeFor(r)}</td>
     <td class="num mono">${r.steps}</td><td class="num mono">${escapeHtml(fmtMs(r.ms))}</td><td class="mono">${escapeHtml(fmtTime(r.t))}</td>
     <td class="col-actions"><button type="button" class="act-btn del-btn" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}">删除</button></td></tr>`)
@@ -723,7 +774,7 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
     : ''
   const table = `<section><h2>运行明细 <span class="note">按项目分组，时间为北京时间 · 点击运行行查看该任务的步骤明细</span></h2>
     <div class="tablebox runs-tablebox"><table${id('tbl')}>
-      <thead><tr><th>Flow</th><th>模式</th><th>结果</th><th class="num">步骤数</th><th class="num">耗时</th><th>运行时间</th><th class="col-actions">操作</th></tr></thead>
+      <thead><tr><th>Flow</th><th>内容介绍</th><th>模式</th><th>结果</th><th class="num">步骤数</th><th class="num">耗时</th><th>运行时间</th><th class="col-actions">操作</th></tr></thead>
       ${tbodies}
     </table></div>
     ${pagerHtml}

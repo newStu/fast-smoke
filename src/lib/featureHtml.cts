@@ -7,7 +7,8 @@
  * 纯函数：不读盘不写盘；报告内字符串一律 escapeHtml，图片只认 png data URI。
  */
 
-import { escapeHtml, safeImageDataUri, fmtMs, resultBadge, BACK_NAV_JS, THEME_JS } from './reportHtml.cjs'
+import { escapeHtml, safeImageDataUri, fmtMs, resultBadge, BACK_NAV_JS, THEME_JS, lightboxMarkup, LIGHTBOX_JS, renderScenarioChips, renderScenarioHighlights, renderReportDetailBody, renderCheckIntroHtml, REPORT_DETAIL_STYLE } from './reportHtml.cjs'
+import { netChainSummary } from '../netassert/reportSection.cjs'
 
 /** 从单场景报告提取「冒烟遇到的问题」条目（纯函数，供板块④）。 */
 function extractProblems(report: any): string[] {
@@ -62,6 +63,7 @@ a.back { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; pad
   border:1px solid var(--line); background:var(--surface); color:var(--fg); text-decoration:none; cursor:pointer; }
 a.back:hover { border-color:var(--accent); color:var(--accent); }
 h1 { font-size:22px; letter-spacing:-.01em; margin:0 0 6px; }
+.feature-desc { color:var(--fg); font-size:14px; margin:0 0 12px; }
 h2 { font-size:15px; margin:0 0 12px; }
 h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px; }
 .meta { color:var(--muted); font-size:13px; margin:0 0 14px; }
@@ -79,6 +81,28 @@ th,td { padding:10px 14px; font-size:13px; text-align:left; vertical-align:top; 
 th { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); white-space:nowrap; }
 tr:last-child td { border-bottom:none; }
 tbody tr:hover td { background:var(--accent-soft); }
+tr.point-row { cursor:pointer; }
+tr.point-row.active td { background:var(--accent-soft); }
+tr.point-row.active td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
+.point-panel[hidden] { display:none; }
+.problem-list { margin:0; padding-left:18px; color:var(--bad); font-size:12.5px; }
+.problem-list li { margin:2px 0; }
+.fix-list { margin:0; padding-left:18px; font-size:12.5px; }
+.fix-list li { margin:2px 0; }
+.flow-desc { margin-top:2px; }
+.note-list { margin:0; padding-left:18px; font-size:12.5px; }
+.note-list li { margin:2px 0; }
+tr.feature-note-row td { background:var(--surface); }
+.table-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:0 0 10px; }
+.tool-input { font:inherit; font-size:13px; padding:5px 10px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--fg); width:240px; max-width:100%; }
+.tool-btn { font:inherit; font-size:12.5px; padding:5px 10px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--fg); cursor:pointer; }
+.col-filter { position:relative; }
+.col-menu { position:absolute; top:calc(100% + 6px); left:0; z-index:20; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:4px; min-width:150px; box-shadow:0 6px 18px rgba(0,0,0,.12); }
+.col-menu[hidden] { display:none; }
+.col-item { font-size:12.5px; display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; }
+.tool-info { color:var(--muted); font-size:12px; }
+.point-details { margin-top:6px; }
+.verdict { display:flex; align-items:center; gap:10px; padding:12px 16px; margin:0 0 22px; border-radius:10px; border:1px solid var(--line); background:var(--surface); font-weight:700; }
 td img.thumb { width:100%; max-width:320px; border-radius:6px; border:1px solid var(--line); cursor:zoom-in; transition:filter .15s; }
 td img.thumb:hover { filter:brightness(1.12); }
 video { width:100%; max-width:320px; border-radius:6px; border:1px solid var(--line); }
@@ -87,6 +111,9 @@ video { width:100%; max-width:320px; border-radius:6px; border:1px solid var(--l
 .vrow button.on { color:var(--accent); border-color:var(--accent); font-weight:600; }
 a.more { color:var(--accent); font-weight:600; text-decoration:none; }
 a.more:hover { text-decoration:underline; }
+.scenario-chips { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
+.scenario-chips .chip { margin:0; }
+.scenario-line { margin-top:2px; }
 .detail { color:var(--muted); font-size:12.5px; word-break:break-all; }
 ul.plain { padding-left:22px; } ul.plain li { margin:6px 0; }
 #lb { position:fixed; inset:0; z-index:50; display:none; background:rgba(8,10,14,.86);
@@ -96,6 +123,14 @@ ul.plain { padding-left:22px; } ul.plain li { margin:6px 0; }
 #lb .hint { position:fixed; bottom:14px; left:0; right:0; text-align:center; color:rgba(255,255,255,.72); font-size:12px; pointer-events:none; }
 #lb .close { position:fixed; top:12px; right:max(14px,env(safe-area-inset-right,0px)); color:rgba(255,255,255,.85);
   font-size:26px; cursor:pointer; line-height:1; padding:6px 10px; }
+#lb .nav { position:fixed; top:50%; transform:translateY(-50%); z-index:51; font-size:34px; line-height:1;
+  color:rgba(255,255,255,.85); background:transparent; border:none; cursor:pointer; padding:10px 16px; user-select:none; }
+#lb .nav.prev { left:8px; }
+#lb .nav.next { right:8px; }
+#lb .nav:disabled { opacity:.25; cursor:default; }
+#lb .nav:hover:not(:disabled) { color:#fff; }
+#lb .counter { position:fixed; top:18px; left:18px; color:rgba(255,255,255,.85); font-size:13px;
+  font-variant-numeric:tabular-nums; pointer-events:none; }
 @media (max-width: 760px) {
   body { padding:14px 12px 40px; }
   h1 { font-size:20px; }
@@ -103,58 +138,14 @@ ul.plain { padding-left:22px; } ul.plain li { margin:6px 0; }
 }
 `
 
-// 灯箱脚本与单场景报告同一套（缩放 / 平移 / 复位 / Esc）
-const LIGHTBOX_JS = `
-(() => {
-  const lb = document.getElementById('lb')
-  const img = document.getElementById('lb-img')
-  let scale = 1, tx = 0, ty = 0, dragging = false, sx = 0, sy = 0
-  const apply = () => { img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')' }
-  const reset = () => { scale = 1; tx = 0; ty = 0; apply() }
-  const open = (src, alt) => { img.src = src; img.alt = alt || ''; reset(); lb.classList.add('open') }
-  const close = () => { lb.classList.remove('open'); img.src = '' }
-  document.querySelectorAll('img.thumb').forEach((el) => el.addEventListener('click', () => open(el.src, el.alt)))
-  lb.addEventListener('click', (e) => { if (e.target !== img) close() })
-  lb.querySelector('.close').addEventListener('click', close)
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
-  lb.addEventListener('wheel', (e) => {
-    e.preventDefault()
-    scale = Math.min(8, Math.max(1, scale * (e.deltaY < 0 ? 1.15 : 0.87)))
-    if (scale === 1) reset(); else apply()
-  }, { passive: false })
-  img.addEventListener('dblclick', reset)
-  img.addEventListener('pointerdown', (e) => { dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; lb.style.cursor = 'grabbing' })
-  window.addEventListener('pointermove', (e) => { if (dragging) { tx = e.clientX - sx; ty = e.clientY - sy; apply() } })
-  window.addEventListener('pointerup', () => { dragging = false; lb.style.cursor = 'grab' })
-  // 冒烟过程视频是真实时间录制，普遍偏快：每段视频挂变速条，默认 0.5×
-  document.querySelectorAll('video').forEach((v) => {
-    const row = document.createElement('div')
-    row.className = 'vrow'
-    const rates = [[0.5, '0.5×'], [1, '1×'], [1.5, '1.5×'], [2, '2×']]
-    rates.forEach(([r, label]) => {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.textContent = label
-      b.addEventListener('click', () => {
-        v.playbackRate = r
-        row.querySelectorAll('button').forEach((x) => x.classList.remove('on'))
-        b.classList.add('on')
-      })
-      row.appendChild(b)
-    })
-    v.playbackRate = 0.5
-    row.children[0].classList.add('on')
-    v.after(row)
-  })
-})()
-`
+// 灯箱脚本与单场景报告同一份（V3 R5：reportHtml 单源导出，含单元格内 ‹/› 切换）
 
-/** 验收表格行（一个功能点一行）。 */
-function pointRow(entry: any): string {
+/** 验收表格行（一个功能点一行；点击行切换下方该功能点的步骤明细 / 检查项面板）。 */
+function pointRow(entry: any, idx = 0): string {
   const report = entry.report || {}
   const uri = safeImageDataUri((entry.images || {})[entry.shotRel || ''])
   const shotCell = uri
-    ? '<img class="thumb" src="' + uri + '" alt="' + escapeHtml(entry.shotRel || '') + '">'
+    ? '<div data-lb-group="point"><img class="thumb" src="' + uri + '" alt="' + escapeHtml(entry.shotRel || '') + '"></div>'
     : '<span class="detail">无截图</span>'
   const videoCell = entry.videoSrc
     ? '<video controls src="' + escapeHtml(entry.videoSrc) + '"></video>'
@@ -162,12 +153,129 @@ function pointRow(entry: any): string {
   const moreCell = entry.detailHref
     ? '<a class="more" href="' + escapeHtml(entry.detailHref) + '">查看详情 →</a>'
     : '<span class="detail">详情未生成</span>'
-  const desc = entry.desc ? '<div>' + escapeHtml(entry.desc) + '</div>' : ''
-  const stat = resultBadge(report) + ' <span class="mono">' + (report.steps || []).length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>'
-  return '<tr><td><strong>' + escapeHtml(entry.title || entry.file) + '</strong><br><span class="detail mono">' +
-    escapeHtml(entry.file) + '</span></td><td>' + desc + stat + '</td><td>' + shotCell + '</td><td>' +
+  const flowDesc = typeof report.description === 'string' ? report.description.trim() : ''
+  const desc = (entry.desc ? '<div>' + escapeHtml(entry.desc) + '</div>' : '') +
+    (flowDesc && flowDesc !== entry.desc ? '<div class="detail flow-desc">流程说明：' + escapeHtml(flowDesc) + '</div>' : '')
+  // 网络断言跟随各自功能点场景行展示（V3 R3/R13：不在聚合报告顶部堆全局表）
+  const netChain = report.requestSequence ? netChainSummary(report.requestSequence, 5) : ''
+  const netChainHtml = netChain ? '<div class="detail mono net-chain">请求时序：' + escapeHtml(netChain) + '</div>' : ''
+  // V3 R14：场景类型 chips + 展示要点跟随功能点行（旧报告无 scenarioTypes → 不渲染）
+  const scenarioHtml = renderScenarioChips(report) + renderScenarioHighlights(report)
+  const stat = resultBadge(report) + ' <span class="mono">' + (report.steps || []).length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>' + netChainHtml + scenarioHtml
+  const problems = extractProblems(report)
+  const problemCell = problems.length
+    ? '<ul class="problem-list">' + problems.map((p: any) => '<li>' + escapeHtml(String(p).replace(/^\[[^\]]+\]\s*/, '')) + '</li>').join('') + '</ul>'
+    : '<span class="detail">无</span>'
+  const fixText = Array.isArray(entry.fix) ? entry.fix.filter(Boolean).join('；') : (entry.fix ? String(entry.fix) : '')
+  const fixCell = fixText ? escapeHtml(fixText) : '<span class="detail">—</span>'
+  const pendingText = Array.isArray(entry.pending) ? entry.pending.filter(Boolean).join('；') : (entry.pending ? String(entry.pending) : '')
+  const pendingCell = pendingText ? escapeHtml(pendingText) : '<span class="detail">—</span>'
+  // 搜索匹配表格可见内容：功能点名称 / flow 名 / 介绍 / 流程说明（report.description，已显示在表格里）
+  const searchText = [entry.title, entry.file, entry.desc, flowDesc].filter(Boolean).join(' ').toLowerCase()
+  return '<tr class="point-row' + (idx === 0 ? ' active' : '') + '" data-point-idx="' + idx + '" data-search="' + escapeHtml(searchText) + '" aria-selected="' + (idx === 0 ? 'true' : 'false') + '" title="点击查看该功能点的步骤明细"><td><strong>' + escapeHtml(entry.title || entry.file) + '</strong><br><span class="detail mono">' +
+    escapeHtml(entry.file) + '</span></td><td>' + desc + stat + '</td><td data-label="冒烟问题">' + problemCell + '</td><td data-label="修复情况">' + fixCell + '</td><td data-label="待确定项">' + pendingCell + '</td><td>' + shotCell + '</td><td>' +
     videoCell + '</td><td>' + moreCell + '</td></tr>'
 }
+
+/** 功能点行切换（点击验收表格行切换下方对应功能点的详情面板）。 */
+const POINT_SWITCH_JS = `
+;(() => {
+  const rows = Array.prototype.slice.call(document.querySelectorAll('tr.point-row[data-point-idx]'))
+  const panels = Array.prototype.slice.call(document.querySelectorAll('[data-point-panel]'))
+  if (rows.length < 2 || !panels.length) return
+  const select = (idx) => {
+    rows.forEach((r) => {
+      const on = r.getAttribute('data-point-idx') === String(idx)
+      r.classList.toggle('active', on)
+      r.setAttribute('aria-selected', on ? 'true' : 'false')
+    })
+    panels.forEach((p) => { p.hidden = p.getAttribute('data-point-panel') !== String(idx) })
+  }
+  rows.forEach((r) => {
+    r.addEventListener('click', (ev) => {
+      const t = ev.target
+      if (t && t.closest && t.closest('img, video, a, button')) return
+      select(r.getAttribute('data-point-idx'))
+    })
+  })
+})();
+`
+
+/** 功能详情「查看详情」链接：补 ?from=<当前功能详情路径>（供单报告页返回功能详情）；
+    汇聚托管（路径含 /reports/）时详情页在 ../<file>/<file>.report.html，同步改写路径。 */
+const FROM_FEATURE_JS = `
+;(() => {
+  var here = location.pathname || ''
+  var inReports = here.indexOf('/reports/') >= 0
+  var links = document.querySelectorAll('a.more[href$=".report.html"]')
+  for (var i = 0; i < links.length; i += 1) {
+    var a = links[i]
+    var h = a.getAttribute('href')
+    if (!h) continue
+    var base = h.slice(0, -'.report.html'.length)
+    var target = inReports ? ('../' + encodeURIComponent(base) + '/' + encodeURIComponent(h)) : h
+    a.setAttribute('href', target + '?from=' + encodeURIComponent(here))
+  }
+})();
+`
+
+/** 验收表格工具：搜索（功能点名称 / 介绍过滤）+ 列显示筛选（勾选显示列，功能级注记行自动跟随 colspan）。 */
+const FEATURE_TABLE_JS = `
+;(() => {
+  var table = document.querySelector('table.feature-table')
+  if (!table) return
+  var rows = Array.prototype.slice.call(table.querySelectorAll('tr.point-row'))
+  var search = document.getElementById('featureSearch')
+  var info = document.getElementById('featureSearchInfo')
+  var emptyRow = table.querySelector('tr.feature-empty-row')
+  function applySearch() {
+    var q = (search && search.value ? search.value : '').trim().toLowerCase()
+    var shown = 0
+    rows.forEach(function (r) {
+      var hit = !q || (r.getAttribute('data-search') || '').indexOf(q) >= 0
+      r.hidden = !hit
+      if (hit) shown += 1
+    })
+    if (emptyRow) emptyRow.hidden = !(q && shown === 0)
+    if (info) info.textContent = q ? ('匹配 ' + shown + ' / ' + rows.length) : ''
+  }
+  if (search) search.addEventListener('input', applySearch)
+  applySearch()
+  var btn = document.getElementById('colFilterBtn')
+  var menu = document.getElementById('colMenu')
+  var boxes = menu ? Array.prototype.slice.call(menu.querySelectorAll('input[data-col]')) : []
+  function applyCols() {
+    var visible = 0
+    boxes.forEach(function (b) {
+      var idx = Number(b.getAttribute('data-col')) + 1
+      var on = !!b.checked
+      if (on) visible += 1
+      table.querySelectorAll('thead th:nth-child(' + idx + '), tr.point-row td:nth-child(' + idx + ')').forEach(function (c) {
+        c.style.display = on ? '' : 'none'
+      })
+    })
+    table.querySelectorAll('tr.feature-note-row .note-span').forEach(function (td) {
+      td.colSpan = Math.max(1, visible - 1)
+    })
+    var emptyCell = table.querySelector('tr.feature-empty-row td')
+    if (emptyCell) emptyCell.colSpan = Math.max(1, visible)
+  }
+  if (btn && menu) {
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation()
+      menu.hidden = !menu.hidden
+      btn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true')
+    })
+    document.addEventListener('click', function (ev) {
+      if (!menu.hidden && ev.target && ev.target.closest && !ev.target.closest('.col-filter')) {
+        menu.hidden = true
+        btn.setAttribute('aria-expanded', 'false')
+      }
+    })
+    boxes.forEach(function (b) { b.addEventListener('change', applyCols) })
+  }
+})();
+`
 
 export interface FeatureHtmlOptions {
   generatedAt?: string
@@ -203,10 +311,33 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
       '），逐点结论见验收表格；失败原因与修复状态见板块④⑤。'
     : '本次冒烟全部功能点通过：' + list.length + ' 个功能点 / ' + totalSteps + ' 步 / 累计 ' + fmtMs(totalMs) + '。'
 
-  // 板块② 冒烟验收表格
-  const table = '<div class="tablebox"><table>' +
-    '<thead><tr><th>功能点</th><th>功能点介绍</th><th>最终截图</th><th>流程视频</th><th>查看详情</th></tr></thead>' +
-    '<tbody>' + list.map(pointRow).join('') + '</tbody></table></div>'
+  // 板块② 冒烟验收表格（点击功能点行切换下方该功能点的步骤明细 / 检查项面板）
+  const colNames = ['功能点', '功能点介绍', '冒烟问题', '修复情况', '待确定项', '最终截图', '流程视频', '查看详情']
+  const colMenuItems = colNames.map((label, i) => '<label class="col-item"><input type="checkbox" data-col="' + i + '" checked> ' + escapeHtml(label) + '</label>').join('')
+  const tableTools = '<div class="table-tools">' +
+    '<input type="search" id="featureSearch" class="tool-input" placeholder="搜索功能点名称 / 介绍…" aria-label="搜索功能点名称或介绍">' +
+    '<div class="col-filter"><button type="button" class="tool-btn" id="colFilterBtn" aria-expanded="false">列显示 ▾</button>' +
+    '<div class="col-menu" id="colMenu" hidden>' + colMenuItems + '</div></div>' +
+    '<span class="tool-info" id="featureSearchInfo"></span></div>'
+  const noteRow = (cls: string, label: string, items: any) => (
+    '<tr class="feature-note-row ' + cls + '"><td><strong>' + escapeHtml(label) + '</strong></td>' +
+    '<td class="note-span" colspan="7"><ul class="note-list">' +
+    items.map((n: any) => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul></td></tr>'
+  )
+  const table = tableTools + '<div class="tablebox"><table class="feature-table">' +
+    '<thead><tr>' + colNames.map((label) => '<th>' + escapeHtml(label) + '</th>').join('') + '</tr></thead>' +
+    '<tbody>' + list.map((entry, idx) => pointRow(entry, idx)).join('') +
+    (Array.isArray(feature.pending) && feature.pending.length ? noteRow('feature-pending-row', '功能级待确定', feature.pending) : '') +
+    (Array.isArray(feature.fixes) && feature.fixes.length ? noteRow('feature-fix-row', '功能级修复', feature.fixes) : '') +
+    (Array.isArray(feature.issues) && feature.issues.length ? noteRow('feature-issue-row', '功能级问题', feature.issues) : '') +
+    '<tr class="feature-empty-row" hidden><td colspan="8" class="detail">没有匹配的功能点</td></tr>' +
+    '</tbody></table></div>'
+  const pointPanels = '<div class="point-details">' + list.map((entry, idx) => {
+    const report = entry.report || {}
+    return '<div class="point-panel" data-point-panel="' + idx + '"' + (idx === 0 ? '' : ' hidden') + '>' +
+      '<h2 style="margin-top:18px">功能点详情 · ' + escapeHtml(entry.title || entry.file) + ' <span class="note mono">' + escapeHtml(entry.file) + '</span></h2>' +
+      renderReportDetailBody(report, { generatedAt: opts.generatedAt }) + '</div>'
+  }).join('') + '</div>'
 
   // 板块③④⑤
   const notes = (arr: any, empty: string) => (Array.isArray(arr) && arr.length
@@ -228,21 +359,26 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
     '<title>' + escapeHtml(name) + '冒烟</title>',
     '<script>' + THEME_JS + '</script>',
-    '<style>' + FEATURE_STYLE + '</style></head><body><div class="wrap">',
+    '<style>' + FEATURE_STYLE + REPORT_DETAIL_STYLE + '</style></head><body><div class="wrap">',
     '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
     '<h1>' + escapeHtml(name) + '冒烟</h1>',
+    (typeof feature.description === 'string' && feature.description.trim())
+      ? '<p class="meta feature-desc" data-feature-desc="1">' + escapeHtml(feature.description.trim()) + '</p>'
+      : '',
     '<p class="meta">来源：<span class="mono">fast-smoke</span> 功能级聚合（bin/feature.cjs）' +
       (opts.generatedAt ? ' · 生成：' + escapeHtml(String(opts.generatedAt).replace('T', ' ').slice(0, 16)) : '') + '</p>',
     '<div class="chips">' + chips.join('') + '</div>',
     '<section><h2>① 冒烟的整体效果</h2><p>' + overview + '</p></section>',
-    '<section><h2>② 冒烟验收表格 <span class="note">点缩略图放大：滚轮缩放 / 拖拽平移 / 双击复位；「查看详情」打开单场景报告</span></h2>' + table + '</section>',
+    '<section><h2>② 冒烟验收表格 <span class="note">点击功能点行查看下方步骤明细与检查项；点缩略图放大；「查看详情」打开单场景报告</span></h2>' + table + '</section>',
+    renderCheckIntroHtml(),
+    pointPanels,
     '<section><h2>③ 待确定项</h2><ul class="plain">' + pendingHtml + '</ul></section>',
     '<section><h2>④ 冒烟遇到的问题 <span class="note">自动提取自各功能点报告（失败步 / 环境挡板 / stalled / console 报错）</span></h2><ul class="plain">' + problemsHtml + '</ul></section>',
     '<section><h2>⑤ 修复情况</h2><ul class="plain">' + fixesHtml + '</ul></section>',
     '<p class="detail">本文件由 fast-smoke bin/feature.cjs 自动生成（派生件：重生成覆盖人工改动）；人工注记改功能清单（pending / issues / fixes）后重跑聚合器。</p>',
     '</div>',
-    '<div id="lb" role="dialog" aria-label="图片放大查看"><span class="close" title="关闭">×</span><img id="lb-img" src="" alt=""><div class="hint">滚轮缩放 · 拖拽平移 · 双击复位 · Esc 或点空白关闭</div></div>',
-    '<script>' + BACK_NAV_JS + LIGHTBOX_JS + '</script>',
+    lightboxMarkup(),
+    '<script>' + BACK_NAV_JS + LIGHTBOX_JS + POINT_SWITCH_JS + FROM_FEATURE_JS + FEATURE_TABLE_JS + '</script>',
     '</body></html>',
   ].filter(Boolean).join('\n')
 }

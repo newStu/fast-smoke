@@ -23,7 +23,9 @@
  * 动作失败抛 SmokeError（或由 executor 用 classifyPlaywrightError 归一）。
  */
 
-const ADAPTER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+import { SAFE_FILE_NAME_RE } from './lib/patterns.cjs'
+
+const ADAPTER_NAME_RE = SAFE_FILE_NAME_RE
 
 /** executor 必须实现的方法（测试 / 降级注入可按此核对）。 */
 const EXECUTOR_METHODS: readonly string[] = Object.freeze([
@@ -31,6 +33,7 @@ const EXECUTOR_METHODS: readonly string[] = Object.freeze([
   'click',
   'move',
   'input',
+  'type',
   'key',
   'selectOption',
   'upload',

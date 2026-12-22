@@ -94,6 +94,8 @@ function main(argv: string[]): number {
       shotRel,
       videoSrc,
       detailHref,
+      ...(point.fix !== undefined ? { fix: point.fix } : {}),
+      ...(point.pending !== undefined ? { pending: point.pending } : {}),
       images: shotRel ? { [shotRel]: 'data:image/png;base64,' + fs.readFileSync(path.join(cwd, shotRel)).toString('base64') } : {},
     })
   }

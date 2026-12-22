@@ -6,17 +6,46 @@
 
 import path from 'node:path'
 import { SmokeError } from '../errors.cjs'
+import { SHOT_NAME_RE } from '../flowSchema.cjs'
+import { validateUrlPattern } from '../lib/network.cjs'
 import { delay, toRelPosix } from './util.cjs'
 
-const DISPATCH_OPS = new Set(['click', 'move', 'input', 'key', 'selectOption', 'upload', 'scroll', 'evaluate', 'request', 'mock'])
+const DISPATCH_OPS = new Set([
+  'click', 'move', 'input', 'type', 'key', 'selectOption', 'upload', 'scroll', 'evaluate', 'request', 'mock',
+  // 网络断言板块（V3 R2/R4）：apiCapture / apiAssert / order / forbid / paramDep
+  'apiCapture', 'apiAssert', 'order', 'forbid', 'paramDep',
+])
+
+/**
+ * V3 R7「非法值」运行期守卫：插值后的 urlPattern / screenshot.name 再过一次校验——
+ * 校验期放行 ${var} 占位，这里拦展开后的非法结果（报 invalid-url-pattern / invalid-screenshot-name，
+ * 区别于校验期的「未传参数」）。
+ */
+function validateResolvedOp(op: any): void {
+  if (op.op === 'screenshot' && typeof op.name === 'string' && !SHOT_NAME_RE.test(op.name)) {
+    throw new SmokeError('invalid-screenshot-name', 'screenshot.name 展开后不是安全文件名（只含字母 / 数字 / . _ -）: ' + op.name)
+  }
+  const patterns: Array<[string, unknown]> = [
+    ['urlPattern', op.urlPattern],
+    ['request', op.op === 'paramDep' ? op.request : undefined],
+    ['from', op.op === 'paramDep' ? op.from : undefined],
+  ]
+  for (const [field, value] of patterns) {
+    if (value === undefined || value === null) continue
+    const problem = validateUrlPattern(value)
+    if (problem) throw new SmokeError('invalid-url-pattern', field + ' 展开后非法: ' + problem + '（原值: ' + String(value) + '）')
+  }
+}
 
 /** 逐 op 分发：engine 自带 sleep / log / screenshot，其余一律走 executor 抽象面。 */
 async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string, unknown>): Promise<any> {
+  validateResolvedOp(op)
   switch (op.op) {
     case 'goto': return executor.goto(op, ctx)
     case 'click': return executor.click(op, ctx)
     case 'move': return executor.move(op, ctx)
     case 'input': return executor.input(op, ctx)
+    case 'type': return executor.type(op, ctx)
     case 'key': return executor.key(op, ctx)
     case 'selectOption': return executor.selectOption(op, ctx)
     case 'upload': return executor.upload(op, ctx)
@@ -35,6 +64,17 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     }
     case 'request': return executor.request(op, ctx)
     case 'mock': return executor.mock(op, ctx)
+    case 'apiCapture':
+    case 'apiAssert': {
+      if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
+      return executor[op.op](op, ctx)
+    }
+    case 'order':
+    case 'forbid':
+    case 'paramDep': {
+      if (typeof executor.netAssert !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持网络断言检查 ' + op.op)
+      return executor.netAssert(op, ctx)
+    }
     case 'setViewport': return executor.setViewport(op, ctx)
     case 'sleep': {
       await delay(op.ms)
@@ -43,7 +83,11 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     case 'log': return String(op.message)
     case 'screenshot': {
       const abs = path.join(ctx.flowOutDir, op.name + '.png')
-      await executor.screenshotTo(abs, { fullPage: false })
+      // frame 作用域（V3 R1）：指定 frame（或 flow 级默认）截 iframe 元素本身；缺省保持整页截图
+      const frameSpec = op.frame !== undefined ? op.frame : (ctx && ctx.frameDefault)
+      const shotOptions: Record<string, unknown> = { fullPage: false }
+      if (frameSpec !== undefined) shotOptions.frame = frameSpec
+      await executor.screenshotTo(abs, shotOptions)
       const rel = toRelPosix(ctx.cwd, abs)
       if (Array.isArray(ctx.screenshots)) ctx.screenshots.push(rel)
       return 'screenshot ' + rel

@@ -119,7 +119,7 @@ test('bin/mcp.cjs：stdio 会话——initialize → tools/list → tools/call l
   assert.equal(responses[0].result.protocolVersion, '2024-11-05')
   assert.deepEqual(responses[1].result.tools.map((x) => x.name), [
     'smoke_list_flows', 'smoke_dry_run', 'smoke_read_report', 'smoke_read_events',
-    'smoke_run_flow', 'smoke_feature_report',
+    'smoke_run_flow', 'smoke_wait_flow', 'smoke_feature_report',
   ])
   const list = JSON.parse(responses[2].result.content[0].text)
   assert.equal(list.count, 1)

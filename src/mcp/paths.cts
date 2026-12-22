@@ -6,11 +6,12 @@
  */
 
 import path from 'node:path'
+import { SAFE_FILE_NAME_RE } from '../lib/patterns.cjs'
 
 const FLOWS_DIR = 'scripts/flows'
 const OUT_DIR = 'smoke-out'
 /** flow / feature 清单文件名（与 flowSchema「安全文件名」同规则：首字符字母数字） */
-const FLOW_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const FLOW_NAME_RE = SAFE_FILE_NAME_RE
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/')

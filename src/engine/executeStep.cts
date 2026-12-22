@@ -75,6 +75,8 @@ async function executeStep({
       stallAfter,
       live,
       startedAt,
+      op,
+      vars,
     })
   }
 
@@ -91,7 +93,7 @@ async function executeStep({
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (mode === 'dry-run' && DISPATCH_OPS.has(resolvedOp.op)) {
-          const dry = await dryRunDispatch({ executor, op: resolvedOp, index, dryRunState, settledQuiet })
+          const dry = await dryRunDispatch({ executor, op: resolvedOp, index, dryRunState, settledQuiet, ctx })
           dryRunMeta = dry.dryRun
           // evaluate 不执行：给 save 变量占位，后续 op 的 ${var} 插值不至于炸（占位值明示 dry-run）
           if (resolvedOp.op === 'evaluate' && resolvedOp.save) vars[resolvedOp.save] = '<dry-run>'
@@ -140,7 +142,7 @@ async function executeStep({
       heartbeat = null
     }
     if (monitor) await monitor.stop()
-    const snapshot = await captureSnapshot(executor, ctx, index, 'fail-step' + index + '.png')
+    const snapshot = await captureSnapshot(executor, ctx, index, 'fail-step' + index + '.png', op, vars)
     const ms = Date.now() - startedAt
     const dryRun = se.dryRun || (mode === 'dry-run' ? { classification: 'failed' } : null)
     writer.emit({

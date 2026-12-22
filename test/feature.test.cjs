@@ -44,7 +44,7 @@ function seedProject(t, withVideo = false) {
   const manifest = {
     kind: 'smoke-feature', version: 1, name: 'A功能',
     points: [
-      { file: 'point-1', title: '功能点1', desc: '验证主链路' },
+      { file: 'point-1', title: '功能点1', desc: '验证主链路', fix: '已补等待' },
       { file: 'point-2', title: '功能点2', desc: '验证空态' },
     ],
     pending: ['视频要不要长期录'],
@@ -66,6 +66,11 @@ test('feature.cjs：聚合出功能报告 + 各点详情页，验收表格与链
   assert.match(featureHtml, /<a class="more" href="point-1\.report\.html">查看详情/)
   assert.match(featureHtml, /视频要不要长期录/)
   assert.match(featureHtml, /本次冒烟未发现问题/)
+  assert.match(featureHtml, /冒烟问题/)
+  assert.match(featureHtml, /修复情况/)
+  assert.match(featureHtml, /待确定项/)
+  assert.match(featureHtml, /data-label="修复情况">已补等待<\/td>/)
+  assert.match(featureHtml, /feature-pending-row/)
   assert.match(featureHtml, /（未填写）/) // fixes 缺省占位
   assert.match(featureHtml, /未录制/) // 未带 --video 的报告 → 视频列占位
 })

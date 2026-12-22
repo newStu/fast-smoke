@@ -1,0 +1,355 @@
+/**
+ * MCP 工具层 · 只读面（P1 + 报告/事件流读取，按功能分块）。
+ * smoke_list_flows / smoke_dry_run / smoke_read_report / smoke_read_events 的 handler 实现。
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { McpToolError } from './protocol.cjs'
+import {
+  FLOWS_DIR,
+  OUT_DIR,
+  isSafeFlowName,
+  resolveWithinCwd,
+  flowOutFile,
+} from './paths.cjs'
+import {
+  STEPS_DIR,
+  RUN_BIN,
+  EVENTS_READ_MAX_BYTES,
+  REPORT_MAX_BYTES,
+  DRY_RUN_DEFAULT_TIMEOUT_MS,
+  RUN_EXIT_WAIT_MS,
+  DONE_SCAN_TAIL_BYTES,
+  artifactAddress,
+  pageBaseUrlOf,
+  readJsonFile,
+  latestReportSummary,
+  eventsFileHasDone,
+  runStatusOf,
+  waitForRunExit,
+} from './shared.cjs'
+import { readBoolArg, readStepsArg, buildRunCliArgs } from './args.cjs'
+
+/** 读项目 scripts/steps/*.steps.json 摘要（供 AI 发现可用步骤库与步骤名；坏文件标 error 不炸清单）。 */
+function readStepLibraries(cwd: string): any[] {
+  const dirAbs = path.join(cwd, STEPS_DIR)
+  let names: string[] = []
+  try {
+    names = fs.readdirSync(dirAbs).filter((name) => name.endsWith('.steps.json')).sort()
+  } catch (_err) {
+    return []
+  }
+  return names.map((file) => {
+    const rel = STEPS_DIR + '/' + file
+    try {
+      const lib = JSON.parse(fs.readFileSync(path.join(dirAbs, file), 'utf8'))
+      const defs = lib && typeof lib.steps === 'object' && !Array.isArray(lib.steps) ? lib.steps : null
+      return {
+        file: rel,
+        name: lib && typeof lib.name === 'string' ? lib.name : '',
+        ok: !!lib && lib.kind === 'smoke-steps' && lib.version === 1 && !!defs,
+        steps: defs ? Object.keys(defs).map((stepName) => {
+          const def = defs[stepName] || {}
+          return {
+            name: stepName,
+            description: typeof def.description === 'string' ? def.description : '',
+            requires: Array.isArray(def.requires) ? def.requires : [],
+            params: def.params && typeof def.params === 'object' ? def.params : {},
+          }
+        }) : [],
+      }
+    } catch (err: any) {
+      return { file: rel, ok: false, steps: [], error: err && err.message ? err.message : String(err) }
+    }
+  })
+}
+
+async function listFlows(args: any, ctx: any, reportState: any): Promise<any> {
+  const cwd = ctx.cwd
+  if (reportState) await reportState.ensure()
+  const pageBaseUrl = pageBaseUrlOf(reportState)
+  const flowsDirAbs = path.join(cwd, FLOWS_DIR)
+  const flows: any[] = []
+  const stepLibraries = readStepLibraries(cwd)
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(flowsDirAbs, { withFileTypes: true })
+  } catch (_err) {
+    return { cwd, pageBaseUrl, note: '项目还没有 ' + FLOWS_DIR + '/ 目录', count: 0, flows: [], stepLibraries }
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const abs = path.join(flowsDirAbs, entry.name)
+    let parsed: any
+    try {
+      parsed = JSON.parse(fs.readFileSync(abs, 'utf8'))
+    } catch (_err) {
+      flows.push({ file: entry.name, error: 'parse-failed' })
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      flows.push({ file: entry.name, error: 'parse-failed' })
+      continue
+    }
+    if (parsed.kind === 'smoke-feature') {
+      flows.push({
+        kind: 'smoke-feature',
+        file: entry.name,
+        name: parsed.name || entry.name,
+        points: Array.isArray(parsed.points) ? parsed.points.length : 0,
+        latestReport: latestReportSummary(cwd, parsed.name || ''),
+      })
+      continue
+    }
+    if (parsed.kind === 'smoke-flow') {
+      flows.push({
+        kind: 'smoke-flow',
+        file: entry.name,
+        name: parsed.name || '',
+        target: parsed.target === undefined ? null : parsed.target,
+        locale: parsed.locale === undefined ? null : parsed.locale,
+        steps: Array.isArray(parsed.steps) ? parsed.steps.length : 0,
+        setup: Array.isArray(parsed.setup) ? parsed.setup.length : 0,
+        latestReport: latestReportSummary(cwd, parsed.name || ''),
+      })
+      continue
+    }
+    flows.push({ file: entry.name, error: 'unknown-kind' })
+  }
+  return { cwd, pageBaseUrl, count: flows.length, flows, stepLibraries }
+}
+
+/**
+ * H3（2026-12-21）：区分 spawnSync 的两种失败——超时被杀（result.error 为
+ * ETIMEDOUT 或带 signal）与子进程启动失败（ENOENT 等），不再把超时误报成启动失败。
+ * 返回 null 表示无启动/超时错误。
+ */
+function describeDryRunSpawnFailure(result: any, timeoutMs: number): string | null {
+  const err = result && result.error ? result.error : null
+  const signal = result && result.signal ? result.signal : null
+  if (err && err.code === 'ETIMEDOUT') {
+    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（ETIMEDOUT）；可加大 timeoutMs 重试'
+  }
+  if (signal) {
+    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（signal=' + signal + '）；可加大 timeoutMs 重试'
+  }
+  if (err) {
+    return 'dry-run 子进程启动失败: ' + err.message
+  }
+  return null
+}
+
+/** dry-run（选择器分诊，秒级）：复用 bin/run.cjs --dry-run 子进程，跑完读报告回传。 */
+async function dryRunFlow(args: any, ctx: any, reportState: any): Promise<any> {
+  const cwd = ctx.cwd
+  const { cliArgs: targetArgs, flow } = buildRunCliArgs(args, cwd)
+  const timeoutMs = args.timeoutMs === undefined ? DRY_RUN_DEFAULT_TIMEOUT_MS : Number(args.timeoutMs)
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000) {
+    throw new McpToolError('timeoutMs 需要 ≥1000 的整数毫秒')
+  }
+  const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
+  const stepFiles = readStepsArg(args.steps, cwd)
+  const cliArgs = [...targetArgs, '--dry-run']
+  if (requireSteps) cliArgs.push('--require-steps')
+  for (const file of stepFiles) cliArgs.push('--steps', file)
+  const result: any = spawnSync(process.execPath, [RUN_BIN, ...cliArgs], {
+    cwd,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+  })
+  const spawnFailure = describeDryRunSpawnFailure(result, timeoutMs)
+  if (spawnFailure) throw new McpToolError(spawnFailure)
+  // flow 名校验已由 requireFlowParam 做过；报告路径固定 smoke-out/<name>.json
+  const reportPath = path.join(cwd, 'smoke-out', path.basename(flow.abs, '.json') + '.json')
+  if (!fs.existsSync(reportPath)) {
+    // 校验失败 / 环境起不来等不落报告的路径：把 stderr 带回去
+    throw new McpToolError('dry-run 未落报告（exit=' + result.status + '）\n' + String(result.stderr || '').trim())
+  }
+  const report = readJsonFile(reportPath, 'dry-run 报告')
+  if (reportState) await reportState.ensure()
+  const reportRel = path.basename(reportPath)
+  return {
+    exitCode: result.status,
+    report,
+    address: artifactAddress(cwd, OUT_DIR + '/' + reportRel, reportState),
+    pageBaseUrl: pageBaseUrlOf(reportState),
+  }
+}
+
+/**
+ * 读报告：flow 名（→ smoke-out/<name>.json）或 cwd 内相对 path，二选一。
+ * 后台 run 的 done 事件先于报告落盘（executeRun 发 done → runFlow 写 report）：
+ * 若该 flow 是本 server 起的 run 且事件流已有 done，则等 run 子进程退出（≤5s）再读，
+ * 避免客户端「见 done 即取报告」撞上报告尚未写完的窗口。
+ */
+async function readReport(args: any, ctx: any, runState: any, reportState: any): Promise<any> {
+  const cwd = ctx.cwd
+  if (reportState) await reportState.ensure()
+  let target: any
+  if (args.flow !== undefined && args.path !== undefined) {
+    throw new McpToolError('flow 与 path 只能给一个')
+  }
+  if (args.flow !== undefined) {
+    const run = runState ? runState.latestByFlow.get(args.flow) : null
+    // V3 补齐：该 flow 有 tracked run 时按其 reportRel（reportName 可改基名）回查
+    target = run && run.reportRel ? resolveWithinCwd(cwd, run.reportRel) : flowOutFile(cwd, args.flow, '.json')
+    if (!target.ok) throw new McpToolError(target.error)
+    if (run && run.alive) {
+      const eventsAbs = run.eventsRel ? path.join(cwd, run.eventsRel) : path.join(cwd, 'smoke-out', args.flow + '.live.jsonl')
+      if (eventsFileHasDone(eventsAbs)) await waitForRunExit(run, RUN_EXIT_WAIT_MS)
+    }
+    if (!fs.existsSync(target.abs)) {
+      throw new McpToolError('报告不存在: ' + target.rel + '（先跑这条 flow）')
+    }
+  } else if (args.path !== undefined) {
+    target = resolveWithinCwd(cwd, args.path)
+    if (!target.ok) throw new McpToolError(target.error)
+    if (!fs.existsSync(target.abs)) throw new McpToolError('文件不存在: ' + target.rel)
+  } else {
+    throw new McpToolError('需要 flow（名）或 path（cwd 内相对路径）参数之一')
+  }
+  const stat = fs.statSync(target.abs)
+  if (stat.size > REPORT_MAX_BYTES) {
+    throw new McpToolError('文件超过 ' + REPORT_MAX_BYTES + ' 字节上限，拒绝读取: ' + target.rel)
+  }
+  const report = readJsonFile(target.abs, '报告')
+  const address = artifactAddress(cwd, target.rel, reportState)
+  // 同场景 HTML 报告（--report 产物）若存在，一并给可打开地址
+  let reportHtml: any = null
+  if (target.rel.endsWith('.json')) {
+    const htmlRel = target.rel.slice(0, -'.json'.length) + '.report.html'
+    if (fs.existsSync(path.resolve(cwd, htmlRel.split('/').join(path.sep)))) {
+      reportHtml = artifactAddress(cwd, htmlRel, reportState)
+    }
+  }
+  return {
+    path: target.rel,
+    bytes: stat.size,
+    report,
+    address,
+    reportHtml,
+    reportHtmlHint: reportHtml
+      ? null
+      : '未找到同名 .report.html：交付需要 HTML 报告时重跑并带 report:true（smoke_run_flow）或 --report（CLI）',
+    pageBaseUrl: pageBaseUrlOf(reportState),
+  }
+}
+
+/**
+ * 读事件流（增量轮询）：flow 名（→ smoke-out/<name>.live.jsonl）或 cwd 内相对 path。
+ * offset 为字节游标（上次返回的 nextOffset）；返回整行事件数组；行尾不完整（正写一半）的字节
+ * 留到下次。hasDone 只要在本次读到的完整行里见过 type:'done' 即真（done 恒为末条事件，
+ * 见到即可取报告）；limit 只截「回传条数」，游标仍推进到本次已解析的完整行末尾。
+ * 传入 runState 且 flow 是本 server 起的后台 run 时，结果附 run 状态（pid / alive / exitCode）；
+ * run 刚起步、事件流还没创建时返回空批次而不是报错（便于客户端立即开轮询）。
+ */
+function readEvents(args: any, ctx: any, runState: any): any {
+  const cwd = ctx.cwd
+  let target: any
+  if (args.flow !== undefined && args.path !== undefined) {
+    throw new McpToolError('flow 与 path 只能给一个')
+  }
+  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow) : null
+  if (args.flow !== undefined) {
+    // V3 补齐：该 flow 有 tracked run 时按它的实际事件流路径（reportName 可能改了基名）回查
+    target = trackedRun && trackedRun.eventsRel ? resolveWithinCwd(cwd, trackedRun.eventsRel) : flowOutFile(cwd, args.flow, '.live.jsonl')
+    if (!target.ok) throw new McpToolError(target.error)
+  } else if (args.path !== undefined) {
+    target = resolveWithinCwd(cwd, args.path)
+    if (!target.ok) throw new McpToolError(target.error)
+  } else {
+    throw new McpToolError('需要 flow（名）或 path（cwd 内相对路径）参数之一')
+  }
+  const offset = args.offset === undefined ? 0 : Number(args.offset)
+  if (!Number.isInteger(offset) || offset < 0) throw new McpToolError('offset 需要 ≥0 的整数（字节游标）')
+  const limit = args.limit === undefined ? 200 : Number(args.limit)
+  if (!Number.isInteger(limit) || limit < 1) throw new McpToolError('limit 需要 ≥1 的整数')
+
+  if (!fs.existsSync(target.abs)) {
+    if (trackedRun) {
+      const empty: any = {
+        path: target.rel,
+        fileSizeBytes: 0,
+        events: [],
+        nextOffset: offset,
+        truncated: false,
+        hasDone: false,
+      }
+      const status = runStatusOf(trackedRun, false)
+      if (status) empty.run = status
+      return empty
+    }
+    if (args.flow !== undefined) {
+      throw new McpToolError('事件流不存在: ' + target.rel + '（还没跑过？batch/live 都会写这个文件）')
+    }
+    throw new McpToolError('文件不存在: ' + target.rel)
+  }
+
+  const fd = fs.openSync(target.abs, 'r')
+  let events: any[] = []
+  let nextOffset = offset
+  let fileSizeBytes = 0
+  let truncated = false
+  let hasDone = false
+  let brokenLines = 0
+  try {
+    fileSizeBytes = fs.fstatSync(fd).size
+    if (offset >= fileSizeBytes) {
+      const result: any = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const status = runStatusOf(trackedRun, false)
+      if (status) result.run = status
+      return result
+    }
+    const readLen = Math.min(fileSizeBytes - offset, EVENTS_READ_MAX_BYTES)
+    const buf = Buffer.alloc(readLen)
+    fs.readSync(fd, buf, 0, readLen, offset)
+    let text = buf.toString('utf8')
+    // 行尾不完整的半行（写入进行中）留到下次：游标只推进到最后一个换行为止
+    const lastNewline = text.lastIndexOf('\n')
+    if (lastNewline < 0) {
+      const result: any = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const status = runStatusOf(trackedRun, false)
+      if (status) result.run = status
+      return result
+    }
+    text = text.slice(0, lastNewline + 1)
+    const lines = text.split('\n').filter((line) => line.length > 0)
+    const parsed: any[] = []
+    for (const line of lines) {
+      try {
+        parsed.push(JSON.parse(line))
+      } catch (_err) {
+        brokenLines += 1
+      }
+    }
+    hasDone = parsed.some((event) => event && event.type === 'done')
+    truncated = parsed.length > limit
+    events = parsed.slice(0, limit)
+    nextOffset = offset + Buffer.byteLength(text, 'utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
+  const result: any = {
+    path: target.rel,
+    fileSizeBytes,
+    events,
+    nextOffset,
+    truncated,
+    hasDone,
+  }
+  if (brokenLines) result.brokenLines = brokenLines
+  const status = runStatusOf(trackedRun, hasDone)
+  if (status) result.run = status
+  return result
+}
+
+export {
+  readStepLibraries,
+  listFlows,
+  describeDryRunSpawnFailure,
+  dryRunFlow,
+  readReport,
+  readEvents,
+}

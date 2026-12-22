@@ -1,0 +1,19 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "report-scenario",
+  "target": "testbed",
+  "scenarioType": ["visual", "interaction"],
+  "expected": "点击加载面板后内容渲染完成；预期检查带可读结论 label",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/panel-a", "action": "fulfill", "json": { "name": "A-slow" } },
+    { "op": "click", "target": "#panel-btn" },
+    { "op": "wait", "target": "text=panel:A-slow" },
+    { "op": "assert", "target": "#panel-result", "contains": "panel:" },
+    { "op": "screenshot", "name": "key-node" },
+    { "op": "screenshot", "name": "final-state" }
+  ],
+  "expectedChecks": [
+    { "op": "assert", "target": "#panel-result", "contains": "panel:", "label": "面板内容渲染完成", "message": "点击加载面板后 #panel-result 出现 panel: 文案" }
+  ]
+}

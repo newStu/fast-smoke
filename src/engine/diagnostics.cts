@@ -2,11 +2,12 @@
  * 诊断包（拆分自 engine.cjs，2026-12-21 B2，行为零变化；BC7 迁 TS）：
  * 失败步与 stalled 共用的现场采集：normalizeStepError 归一错误；captureSnapshot 截当前步
  * 截图 + executor.diagnostics() 摘要（URL / readyState / 请求尾部 / in-flight / 可见元素 /
- * console 错误 / 截图相对路径）。截图失败不掩盖主错误。
+ * console 错误 / frames[] 各 frame 现场（V3 R12）/ 截图相对路径）。截图失败不掩盖主错误。
  */
 
 import path from 'node:path'
 import { SmokeError, classifyPlaywrightError, stripAnsi } from '../errors.cjs'
+import { interpolateString } from '../lib/vars.cjs'
 import { toRelPosix } from './util.cjs'
 
 function normalizeStepError(err: any): SmokeError {
@@ -14,8 +15,8 @@ function normalizeStepError(err: any): SmokeError {
   return classifyPlaywrightError(err)
 }
 
-/** 采集诊断包（失败 / stalled 共用）：截当前步截图 + executor.diagnostics()。 */
-async function captureSnapshot(executor: any, ctx: any, index: number, shotName: string): Promise<any> {
+/** 采集诊断包（失败 / stalled 共用）：截当前步截图 + executor.diagnostics()。op / vars 用于 frames[] 的目标命中判定。 */
+async function captureSnapshot(executor: any, ctx: any, index: number, shotName: string, op?: any, vars?: Record<string, unknown>): Promise<any> {
   let shotRel: string | null = null
   try {
     const shotPath = path.join(ctx.flowOutDir, shotName)
@@ -25,7 +26,13 @@ async function captureSnapshot(executor: any, ctx: any, index: number, shotName:
   } catch (_shotErr) { /* 截图失败不掩盖主错误 */ }
   let diagnostics: any = {}
   try {
-    diagnostics = await executor.diagnostics()
+    // 目标类 op 失败时把 target 传给 diagnostics：frames[] 逐 frame 标注该目标是否命中（V3 R12）。
+    // 插值失败（变量未定义本来就会在执行期先炸）按原样传，不影响诊断采集。
+    let diagTarget: unknown
+    if (op && typeof op.target === 'string') {
+      try { diagTarget = interpolateString(op.target, vars || {}) } catch (_err) { diagTarget = op.target }
+    }
+    diagnostics = await executor.diagnostics(diagTarget !== undefined ? { target: diagTarget } : {})
   } catch (diagErr: any) {
     diagnostics = { error: stripAnsi(diagErr && diagErr.message ? diagErr.message : String(diagErr)) }
   }
@@ -38,6 +45,7 @@ async function captureSnapshot(executor: any, ctx: any, index: number, shotName:
     visibleCount: diagnostics.visibleCount === undefined ? 0 : diagnostics.visibleCount,
     visibleSummary: diagnostics.visibleSummary || [],
     consoleErrors: diagnostics.consoleErrors || [],
+    frames: Array.isArray(diagnostics.frames) ? diagnostics.frames : [],
     screenshot: shotRel,
   }
 }

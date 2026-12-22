@@ -36,7 +36,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | --- | --- |
 | `bin/run.cts` | CLI 入口：`--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
 | `bin/init.cts` | `smoke-init` 脚手架（适配器样板 / demo / package script / .gitignore / skill） |
-| `bin/install-skill.cts` | `smoke-skill` skill 安装器（postinstall 调用） |
+| `bin/install-skill.cts` | `smoke-skill` skill 安装器（postinstall 调用；按项目足迹检测落点：`.claude` 完整 skill / AGENTS.md·Cursor·Copilot·Gemini 指针区块 / `--target`·`--skills-dir`·`--print`） |
 | `bin/feature.cts` / `bin/dashboard.cts` | 功能级报告聚合 / 数据看板聚合 CLI |
 | `bin/mcp.cts` | MCP stdio server 入口 |
 | `src/export.cts` | 程序化出口（公共 API） |
@@ -48,7 +48,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | `src/report.cts` | `smoke-report` v1 组装、退出码映射、repeat 汇总、落盘 |
 | `src/errors.cts` / `src/constants.cts` | 错误类型与分类 / 阈值单源 |
 | `src/remoteAdapter.cts` | 内置远程适配器（`--url` 远程线） |
-| `src/mcp/{protocol,paths,tools,reportServer}.cts` | MCP 协议层 / 路径安全纯函数 / 工具层 / 本机报告页服务 |
+| `src/mcp/{protocol,paths,shared,args,readTools,execTools,tools,reportServer}.cts` | MCP 协议层 / 路径安全纯函数 / 共用小件与常量 / 公共入参校验与 CLI 组装 / 只读工具 / 执行与等待工具 / 工具目录 barrel / 本机报告页服务（按功能分块） |
 | `src/lib/*` | 纯函数：textSelector / targetSelector / network / vars / stepLibrary / dryRun / navigation / ffmpeg / processTree / reportHtml / reportFile / featureHtml / dashboardHtml |
 | `src/testbed/` | 自测适配器 + `fixture.html` + 18 份回归 flow |
 | `test/*.test.cjs` | node --test 测试（不随 npm 包分发） |

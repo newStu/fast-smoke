@@ -33,14 +33,16 @@ test('mcp protocol：initialize 回显客户端 protocolVersion + tools 能力�
   assert.deepEqual(JSON.parse(await send(server, { jsonrpc: '2.0', id: 3, method: 'ping' })).result, {})
 })
 
-test('mcp protocol：tools/list 只暴露 name/description/inputSchema，不外泄 handler', async () => {
+test('mcp protocol：tools/list 只暴露 name/description/inputSchema（+可选 annotations），不外泄 handler', async () => {
   const server = makeServer([
-    { name: 't1', description: 'd1', inputSchema: { type: 'object' }, handler: () => ({}) },
+    { name: 't1', description: 'd1', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true }, handler: () => ({}) },
     { name: 't2', handler: () => ({}) },
   ])
   const res = JSON.parse(await send(server, { jsonrpc: '2.0', id: 1, method: 'tools/list' }))
   assert.equal(res.result.tools.length, 2)
-  assert.deepEqual(Object.keys(res.result.tools[0]).sort(), ['description', 'inputSchema', 'name'])
+  assert.deepEqual(Object.keys(res.result.tools[0]).sort(), ['annotations', 'description', 'inputSchema', 'name'])
+  assert.deepEqual(res.result.tools[0].annotations, { readOnlyHint: true })
+  assert.deepEqual(Object.keys(res.result.tools[1]).sort(), ['description', 'inputSchema', 'name'])
   assert.equal(res.result.tools[0].name, 't1')
   assert.equal(res.result.tools[1].description, '')
   assert.deepEqual(res.result.tools[1].inputSchema, { type: 'object' })

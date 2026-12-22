@@ -1,0 +1,226 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {
+  buildRequestSequence,
+  netChainSummary,
+  violationMarksOf,
+  renderNetworkSectionHtml,
+} = require('../dist/src/netassert/reportSection.cjs')
+const { buildReport, combineRepeatReports } = require('../dist/src/report.cjs')
+const { renderRunReportHtml } = require('../dist/src/lib/reportHtml.cjs')
+const { renderFeatureReportHtml } = require('../dist/src/lib/featureHtml.cjs')
+const { aggregateDashboardData, renderDashboardHtml } = require('../dist/src/lib/dashboardHtml.cjs')
+
+const PNG_URI = 'data:image/png;base64,iVBORw0KGgo='
+
+function sampleSequence(overrides = {}) {
+  return buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/list?token=secret', method: 'get', status: 200, ts: 100, finishedAt: 250 },
+      { seq: 2, url: 'http://h/api/detail?id=7', method: 'GET', status: 200, ts: 260, finishedAt: 300 },
+    ],
+    mocks: [{ urlPattern: '/api/list', action: 'fulfill', status: 200, delayMs: 150, hasJson: true, hits: 1 }],
+    checks: [{ op: 'order', ok: true, detail: 'order ok /api/list → /api/detail' }],
+    ...overrides,
+  })
+}
+
+test('buildRequestSequence：url 打码 / method 大写 / mockHit 透传 / limit 截尾保留 total', () => {
+  const seq = sampleSequence()
+  assert.equal(seq.total, 2)
+  assert.equal(seq.entries[0].url, 'http://h/api/list?token=***')
+  assert.equal(seq.entries[0].method, 'GET')
+  assert.equal(seq.entries[0].mockHit, undefined)
+  assert.equal(seq.mocks[0].delayMs, 150)
+  assert.equal(seq.mocks[0].hits, 1)
+  assert.equal(seq.checks[0].ok, true)
+  assert.equal(JSON.stringify(seq).includes('secret'), false)
+
+  const withMock = buildRequestSequence({ entries: [{ seq: 1, url: 'http://h/a', method: 'POST', status: 0, ts: 1, finishedAt: 2, mockHit: true, mockPattern: '/a' }] })
+  assert.equal(withMock.entries[0].mockHit, true)
+  assert.equal(withMock.entries[0].mockPattern, '/a')
+  assert.equal(withMock.entries[0].status, 0)
+
+  const clipped = buildRequestSequence({
+    entries: Array.from({ length: 5 }, (_, i) => ({ seq: i + 1, url: 'http://h/e' + i, method: 'GET', status: 200, ts: i, finishedAt: i + 1 })),
+    limit: 2,
+  })
+  assert.equal(clipped.total, 5)
+  assert.deepEqual(clipped.entries.map((e) => e.seq), [4, 5], '保留最近 limit 条，seq 保持原序号')
+})
+
+test('netChainSummary：精简时序链（GET /a 200 → GET /b 200），mock 标记与超出截断', () => {
+  const seq = sampleSequence()
+  assert.equal(netChainSummary(seq, 5), 'GET http://h/api/list?token=*** 200 → GET http://h/api/detail?id=*** 200')
+  const mocked = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/panel-a', method: 'GET', status: 200, mockHit: true, mockPattern: '/api/panel-a' },
+      { seq: 2, url: 'http://h/api/b', method: 'GET', status: 200 },
+      { seq: 3, url: 'http://h/api/c', method: 'GET', status: null },
+    ],
+  })
+  assert.equal(netChainSummary(mocked, 2), 'GET http://h/api/panel-a 200（mock） → GET http://h/api/b 200 … +1')
+  assert.equal(netChainSummary(null), '')
+  assert.equal(netChainSummary({ entries: [] }), '')
+})
+
+test('violationMarksOf：forbid 命中 / order 违规 / paramDep 失败提炼高亮标记', () => {
+  const forbid = violationMarksOf({
+    op: 'forbid', ok: false, expected: { urlPattern: '/api/deprecated' },
+    actual: { matched: [{ url: 'http://h/api/deprecated-check', method: 'GET', status: 200, ts: 5 }] },
+  })
+  assert.equal(forbid.length, 1)
+  assert.ok(forbid[0].urlPatterns.includes('/api/deprecated'))
+
+  const order = violationMarksOf({
+    op: 'order', ok: false, expected: { urls: ['/api/list', '/api/detail'] },
+    actual: { violations: [{ kind: 'order-violated', before: '/api/list', after: '/api/detail', afterTs: 50, deltaMs: -10 }] },
+  })
+  assert.equal(order.length, 1)
+  assert.equal(order[0].ts, 50)
+  assert.deepEqual(order[0].urlPatterns, ['/api/detail'])
+
+  const param = violationMarksOf({ op: 'paramDep', ok: false, expected: { request: '/api/detail', from: '/api/list' }, actual: {} })
+  assert.deepEqual(param[0].urlPatterns, ['/api/detail', '/api/list'])
+  assert.deepEqual(violationMarksOf({ op: 'order', ok: true }), [])
+})
+
+test('renderNetworkSectionHtml：独立板块带环境 / mock 摘要 + 可展开时间轴 + 违规高亮 + XSS 转义', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/list', method: 'GET', status: 200, ts: 100, finishedAt: 150 },
+      { seq: 2, url: 'http://h/api/deprecated?x=<script>', method: 'GET', status: 200, ts: 160, finishedAt: 200 },
+    ],
+    mocks: [{ urlPattern: '/api/list', action: 'fulfill', status: 200, delayMs: 150, hasJson: true, hits: 2 }],
+    checks: [{
+      op: 'forbid', ok: false, detail: '禁止请求出现',
+      expected: { urlPattern: '/api/deprecated' },
+      actual: { matched: [{ url: 'http://h/api/deprecated?x=<script>' }], actualSequence: ['GET http://h/api/deprecated 200'] },
+    }],
+  })
+  const html = renderNetworkSectionHtml(seq, { targetUrl: 'http://h/page', envLabel: 'test' })
+  assert.match(html, /data-net-section="1"/)
+  assert.match(html, /网络断言/)
+  assert.match(html, /目标 URL/)
+  assert.match(html, /http:\/\/h\/page/)
+  assert.match(html, /环境标签：<span class="mono">test<\/span>/)
+  assert.match(html, /\/api\/list/)
+  assert.match(html, /delayMs=150/)
+  assert.match(html, /请求时间轴（2 条）/)
+  assert.match(html, /<details class="net-timeline" open>/)
+  assert.match(html, /class="net-row viol"/)
+  assert.match(html, /forbid 违规/)
+  assert.match(html, /相对时间/)
+  assert.equal(html.includes('<script>'), false, 'URL 内 <script> 必须转义')
+  assert.equal(renderNetworkSectionHtml(null), '')
+  assert.equal(renderNetworkSectionHtml({ total: 0, entries: [], mocks: [], checks: [] }), '')
+
+  // R13 环境摘要：目标 URL / 环境标签 / 步骤库文件（来自 sequence.environment）
+  const withEnv = buildRequestSequence({
+    entries: [{ seq: 1, url: 'http://h/api/a', method: 'GET', status: 200, ts: 1, finishedAt: 2 }],
+    environment: { targetUrl: 'http://h/base?token=secret', envLabel: 'test', stepLibraryFiles: ['scripts/steps/demo.steps.json'] },
+  })
+  assert.equal(withEnv.environment.targetUrl, 'http://h/base?token=***')
+  const envHtml = renderNetworkSectionHtml(withEnv)
+  assert.match(envHtml, /目标 URL：<span class="mono">http:\/\/h\/base\?token=\*\*\*<\/span>/)
+  assert.match(envHtml, /环境标签：<span class="mono">test<\/span>/)
+  assert.match(envHtml, /步骤库：<span class="mono">scripts\/steps\/demo.steps.json<\/span>/)
+  assert.equal(envHtml.includes('secret'), false)
+})
+
+function reportWithSequence(seq) {
+  return buildReport({
+    flow: { name: 'net-demo', target: 'testbed' },
+    target: 'testbed',
+    pass: true,
+    mode: 'batch',
+    failedStep: null,
+    steps: [{ index: 0, op: 'apiAssert', ok: true, ms: 5, detail: 'apiAssert GET /api/list matched 1 passed 1', phase: 'steps' }],
+    network: { total: 2, requests: [] },
+    screenshots: ['smoke-out/net-demo/final.png'],
+    durationMs: 1234,
+    requestSequence: seq,
+  })
+}
+
+test('buildReport / combineRepeatReports：requestSequence 仅显式提供时出现，repeat 取第一遍', () => {
+  const plain = buildReport({ flow: { name: 'old' }, pass: true, mode: 'batch', failedStep: null, steps: [] })
+  assert.equal('requestSequence' in plain, false, '旧报告形状不变')
+
+  const seq = sampleSequence()
+  const report = reportWithSequence(seq)
+  assert.deepEqual(report.requestSequence, seq)
+  const combined = combineRepeatReports([
+    { report, exitCode: 0 },
+    { report, exitCode: 0 },
+  ], 2)
+  assert.deepEqual(combined.report.requestSequence, seq)
+})
+
+test('renderRunReportHtml：带 requestSequence 时渲染独立网络板块 + 场景行精简时序链；旧报告不变', () => {
+  const seq = sampleSequence()
+  const html = renderRunReportHtml(reportWithSequence(seq), { images: { 'smoke-out/net-demo/final.png': PNG_URI } })
+  assert.match(html, /data-net-section="1"/)
+  assert.match(html, /请求时序：GET http:\/\/h\/api\/list\?token=\*\*\* 200 → GET http:\/\/h\/api\/detail\?id=\*\*\* 200/)
+  // 网络板块在场景表格之后、步骤明细之前（独立板块）
+  assert.ok(html.indexOf('data-net-section="1"') > html.indexOf('<h2>冒烟场景表格'))
+  assert.ok(html.indexOf('data-net-section="1"') < html.indexOf('class="steps-fold"'))
+
+  const old = renderRunReportHtml(buildReport({ flow: { name: 'old' }, pass: true, mode: 'batch', failedStep: null, steps: [] }))
+  assert.equal(old.includes('data-net-section'), false)
+  assert.equal(old.includes('请求时序：'), false)
+})
+
+test('feature / dashboard 聚合：网络时序链跟随各自场景行，不在顶部堆全局表', () => {
+  const seq = sampleSequence()
+  const report = reportWithSequence(seq)
+  const featureHtml = renderFeatureReportHtml(
+    { name: '网络功能', pending: [], issues: [], fixes: [] },
+    [{ file: 'net-demo.json', title: '网络场景', report, shotRel: 'smoke-out/net-demo/final.png', images: { 'smoke-out/net-demo/final.png': PNG_URI } }],
+  )
+  assert.ok(featureHtml.includes('请求时序：GET http://h/api/list?token=*** 200 → GET http://h/api/detail?id=*** 200'))
+  // 功能详情页：完整网络板块跟着功能点面板（消费端在验收表格之后，点行切换），不在页面顶部堆全局表
+  assert.ok(featureHtml.includes('data-net-section'))
+  assert.ok(featureHtml.indexOf('data-net-section') > featureHtml.indexOf('冒烟验收表格'))
+
+  const data = aggregateDashboardData([{ project: 'demo', report, mtimeMs: 1700000000000 }])
+  assert.equal(data.runs[0].netChain, 'GET http://h/api/list?token=*** 200 → GET http://h/api/detail?id=*** 200')
+  const dashHtml = renderDashboardHtml(data)
+  assert.ok(dashHtml.includes('请求时序：GET http://h/api/list?token=*** 200 → GET http://h/api/detail?id=*** 200'))
+  assert.equal(dashHtml.includes('data-net-section'), false)
+})
+
+test('renderNetworkSectionHtml：order 检查走专门的请求顺序要求表；其它检查走带是否通过列的检查表', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/list', method: 'GET', status: 200, ts: 10, finishedAt: 20 },
+      { seq: 2, url: 'http://h/api/detail', method: 'GET', status: 200, ts: 30, finishedAt: 40 },
+    ],
+    checks: [
+      { op: 'order', ok: false, expected: { urls: ['/api/list', '/api/detail'] }, actual: { violations: [{ kind: 'order-violated', before: '/api/list', after: '/api/detail', deltaMs: -10 }], actualSequence: ['GET /api/detail 200', 'GET /api/list 200'] }, detail: 'order violated' },
+      { op: 'forbid', ok: true, expected: { urlPattern: '/api/deprecated' } },
+      { op: 'paramDep', ok: false, label: '详情请求带上列表返回的 id', expected: { request: '/api/detail', from: '/api/list', field: 'id', in: 'query' }, actual: { detail: 'missing query id' } },
+    ],
+  })
+  const html = renderNetworkSectionHtml(seq)
+  assert.match(html, /data-net-order-table="1"/)
+  assert.match(html, /请求顺序要求（order）/)
+  assert.match(html, /<th>请求顺序要求<\/th><th>是否通过<\/th>/)
+  assert.match(html, /\/api\/list → \/api\/detail/)
+  assert.match(html, /class="net-order-row viol"/)
+  assert.match(html, /✕ 未通过/)
+  assert.match(html, /实际时序：GET \/api\/detail 200 → GET \/api\/list 200/)
+  assert.match(html, /data-net-checks-table="1"/)
+  assert.match(html, /禁止请求 \/api\/deprecated/)
+  assert.match(html, /\/api\/detail ← 依赖 \/api\/list\.id（query）/)
+  assert.match(html, /详情请求带上列表返回的 id/)
+  // 仅有 order 时不渲染空的其他检查表
+  const orderOnly = renderNetworkSectionHtml(buildRequestSequence({
+    entries: [{ seq: 1, url: 'http://h/api/a', method: 'GET', status: 200, ts: 1, finishedAt: 2 }],
+    checks: [{ op: 'order', ok: true, expected: { urls: ['/api/a'] } }],
+  }))
+  assert.match(orderOnly, /data-net-order-table="1"/)
+  assert.doesNotMatch(orderOnly, /data-net-checks-table="1"/)
+  assert.match(orderOnly, /✓ 通过/)
+})

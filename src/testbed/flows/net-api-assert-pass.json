@@ -1,0 +1,20 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-api-assert-pass",
+  "target": "testbed",
+  "expected": "真实 GET /api/echo 响应满足契约（subset JSON + content-type 头），流量完整落盘且 URL 打码",
+  "steps": [
+    { "op": "apiCapture", "urlPattern": "/api/echo" },
+    { "op": "click", "target": "#fetch-btn" },
+    { "op": "wait", "target": "text=echo:hello", "timeout": 5000 },
+    {
+      "op": "apiAssert",
+      "urlPattern": "/api/echo",
+      "method": "GET",
+      "status": 200,
+      "responseJson": { "ok": true },
+      "headers": { "content-type": "application/json" }
+    }
+  ]
+}

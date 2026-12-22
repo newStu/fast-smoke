@@ -9,6 +9,7 @@ import { createRemoteAdapter } from './remoteAdapter.cjs'
 import { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION } from './flowSchema.cjs'
 import { runFlow } from './engine.cjs'
 import { resolvePlaywrightFfmpeg } from './lib/ffmpeg.cjs'
+import { resolveScenarioTypes, inferScenarioTypes, normalizeScenarioTypes, KNOWN_SCENARIO_TYPES } from './lib/scenarioTypes.cjs'
 import * as report from './report.cjs'
 import { SmokeError, FlowValidationError, ERROR_KINDS } from './errors.cjs'
 
@@ -20,6 +21,7 @@ export { createRemoteAdapter }
 export { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION }
 export { runFlow }
 export { resolvePlaywrightFfmpeg }
+export { resolveScenarioTypes, inferScenarioTypes, normalizeScenarioTypes, KNOWN_SCENARIO_TYPES }
 export const REPORT_KIND = report.REPORT_KIND
 export const REPORT_VERSION = report.REPORT_VERSION
 export const buildReport = report.buildReport

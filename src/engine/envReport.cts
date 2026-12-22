@@ -6,12 +6,14 @@
 
 import { buildReport } from '../report.cjs'
 
-function normalizeEnvChecks(list: unknown): Array<{ check: string; ok: boolean; hint: string }> {
+function normalizeEnvChecks(list: unknown): Array<{ check: string; ok: boolean; hint: string; skipped?: boolean }> {
   const raw: any[] = Array.isArray(list) ? list : []
   return raw.map((item) => ({
     check: item && item.check !== undefined ? String(item.check) : '',
     ok: !!(item && item.ok),
     hint: item && item.hint !== undefined ? String(item.hint) : '',
+    // V3 R9：--skip-preflight 跳过标注（仅在 true 时出现，旧报告形状不变）
+    ...(item && item.skipped ? { skipped: true } : {}),
   }))
 }
 
@@ -21,9 +23,12 @@ interface EnvFailureArgs {
   mode: string
   durationMs: number
   envChecks: unknown
+  /** V3 R6：环境挡板报告同样带环境标识（reportName / envLabel / authSource），按需出现 */
+  identity?: { reportName?: string; envLabel?: string; authSource?: string }
 }
 
-function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks }: EnvFailureArgs): any {
+function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks, identity }: EnvFailureArgs): any {
+  const id: any = identity && typeof identity === 'object' ? identity : {}
   return buildReport({
     flow,
     target: flow.target || adapter.name,
@@ -38,6 +43,9 @@ function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks }: 
     screenshots: [],
     trace: null,
     durationMs,
+    ...(id.reportName ? { reportName: String(id.reportName) } : {}),
+    ...(id.envLabel ? { envLabel: String(id.envLabel) } : {}),
+    ...(id.authSource ? { authSource: String(id.authSource) } : {}),
   })
 }
 

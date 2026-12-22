@@ -1,0 +1,19 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "iframe",
+  "target": "testbed",
+  "expected": "iframe 内元素可 wait/assert/input/click/evaluate，iframe 内请求可被 request 按 frame 过滤断言，显式 main 回到主 frame",
+  "steps": [
+    { "op": "wait", "target": "#smoke-iframe" },
+    { "op": "wait", "target": "text=内嵌页面", "frame": "#smoke-iframe" },
+    { "op": "assert", "target": "#iframe-title", "contains": "内嵌", "frame": "#smoke-iframe" },
+    { "op": "input", "target": "#iframe-input", "value": "hi", "frame": "#smoke-iframe" },
+    { "op": "click", "target": "text=iframe按钮", "frame": "#smoke-iframe" },
+    { "op": "request", "urlPattern": "/api/iframe-echo", "frame": "#smoke-iframe", "status": 200 },
+    { "op": "assert", "target": "#iframe-result", "contains": "echo:hi", "frame": "#smoke-iframe" },
+    { "op": "evaluate", "js": "() => document.querySelector('#iframe-title').textContent", "frame": "iframe-page.html", "save": "iframeTitle" },
+    { "op": "log", "message": "iframeTitle=${iframeTitle}" },
+    { "op": "assert", "target": "#title", "exists": true, "frame": "main" }
+  ]
+}

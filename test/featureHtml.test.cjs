@@ -69,9 +69,9 @@ test('renderFeatureReportHtml：五板块齐全 + 验收表格行内容', () => 
 
 test('renderFeatureReportHtml：失败与环境挡板反映在 chips / 概览 / 板块④', () => {
   const html = renderFeatureReportHtml(
-    { name: 'B功能' },
+    { name: 'B功能', fixes: ['已补断言等待'], pending: ['要不要补视频'] },
     [
-      { file: 'p1', report: passReport('p1', { pass: false, failedStep: 0, steps: [{ index: 0, op: 'assert', ok: false, ms: 1, detail: '', phase: 'steps', reason: 'assert-mismatch' }] }) },
+      { file: 'p1', fix: '已补等待', pending: '待确认提示文案', report: passReport('p1', { pass: false, failedStep: 0, steps: [{ index: 0, op: 'assert', ok: false, ms: 1, detail: '', phase: 'steps', reason: 'assert-mismatch' }] }) },
       { file: 'p2', report: passReport('p2', { env: true, pass: false, steps: [], envChecks: [{ check: '服务在线', ok: false, hint: '' }] }) },
     ],
   )
@@ -80,6 +80,15 @@ test('renderFeatureReportHtml：失败与环境挡板反映在 chips / 概览 / 
   assert.match(html, /本次冒烟存在未全绿的功能点/)
   assert.match(html, /\[p1\] 失败于 #0（assert）/)
   assert.match(html, /\[p2\] 环境挡板，流程未执行：服务在线/)
+  // 冒烟问题 / 修复情况 / 待确定项进验收表格列（不用滚到底部板块③④⑤）
+  assert.match(html, /<th>冒烟问题<\/th><th>修复情况<\/th><th>待确定项<\/th>/)
+  assert.match(html, /data-label="冒烟问题"><ul class="problem-list"><li>失败于 #0（assert）/)
+  assert.match(html, /data-label="冒烟问题"><ul class="problem-list"><li>环境挡板，流程未执行：服务在线/)
+  assert.match(html, /data-label="修复情况">已补等待<\/td>/)
+  assert.match(html, /data-label="修复情况"><span class="detail">—<\/span><\/td>/)
+  assert.match(html, /data-label="待确定项">待确认提示文案<\/td>/)
+  assert.match(html, /class="feature-note-row feature-fix-row"[^>]*>.*已补断言等待/s)
+  assert.match(html, /class="feature-note-row feature-pending-row"[^>]*>.*要不要补视频/s)
 })
 
 test('renderFeatureReportHtml：无图无视频无详情时占位；报告字符串全转义', () => {
@@ -91,4 +100,75 @@ test('renderFeatureReportHtml：无图无视频无详情时占位；报告字符
   assert.match(html, /未录制/)
   assert.match(html, /详情未生成/)
   assert.doesNotMatch(html, /<script>x<\/script>/)
+})
+
+// ---------- V3 单C：R5 lightbox 复用 / R14 场景类型 chips ----------
+
+test('feature 报告：lightbox 与单场景报告同一套（‹/› 导航 + 单元格分组）+ 场景类型 chips', () => {
+  const html = renderFeatureReportHtml(
+    { name: 'A功能' },
+    [{
+      file: 'point-1', title: '功能点1',
+      report: passReport('point-1', { scenarioTypes: ['interaction', 'visual'] }),
+      shotRel: 'smoke-out/point-1/final.png',
+      images: { 'smoke-out/point-1/final.png': PNG_URI },
+    }],
+  )
+  // 与单场景报告共用 lightboxMarkup + LIGHTBOX_JS：导航按钮 / 计数 / 单元格内切图
+  assert.match(html, /class="nav prev" aria-label="上一张"/)
+  assert.match(html, /class="counter"/)
+  assert.match(html, /data-lb-group="point"/)
+  assert.match(html, /closest\('\[data-lb-group\]'\)/)
+  // 场景类型 chips 跟随功能点行
+  assert.match(html, /class="scenario-chips"/)
+  assert.match(html, /交互流程/)
+  assert.match(html, /视觉截图/)
+  // goto 不算交互步骤 → interaction 要点无数据不渲染
+  assert.doesNotMatch(html, /交互步骤 /)
+  // feature 样式带 nav/counter CSS
+  assert.match(html, /#lb \.nav \{/)
+})
+
+test('feature 报告：旧报告（无 scenarioTypes）不渲染场景类型区块（展示零变化）', () => {
+  const html = renderFeatureReportHtml({ name: 'A功能' }, [
+    { file: 'point-1', report: passReport('point-1'), shotRel: 'smoke-out/point-1/final.png', images: { 'smoke-out/point-1/final.png': PNG_URI } },
+  ])
+  assert.doesNotMatch(html, /class="scenario-chips"/)
+  assert.doesNotMatch(html, /class="detail scenario-line"/)
+})
+
+test('功能详情：验收表格两行可点选 + 下方两套功能点面板（默认第一条，点击行切换）', () => {
+  const html = renderFeatureReportHtml({ name: 'MCP管理页', description: '验证服务器视图与注册目录两条场景' }, [
+    { file: 'mcp-view', title: '服务器视图', desc: '验证卡片', report: passReport('mcp-view', { description: 'MCP 服务器视图', expected: '列表出现', steps: [{ index: 0, op: 'assert', ok: true, ms: 1, detail: 'assert ok', phase: 'expected', label: '列表出现' }] }) },
+    { file: 'mcp-registry', title: '注册目录', desc: '验证目录', report: passReport('mcp-registry') },
+  ])
+  assert.equal((html.match(/class="point-row active" data-point-idx="0"/g) || []).length, 1)
+  assert.match(html, /<p class="meta feature-desc" data-feature-desc="1">验证服务器视图与注册目录两条场景<\/p>/)
+  assert.match(html, /class="point-row" data-point-idx="1"/)
+  assert.match(html, /data-point-panel="0">/)
+  assert.match(html, /data-point-panel="1" hidden>/)
+  assert.match(html, /功能点详情 · 服务器视图/)
+  assert.match(html, /功能点详情 · 注册目录/)
+  assert.match(html, /data-check-intro="1"/)
+  assert.match(html, /class="checks-table"/)
+  assert.match(html, /select\(r\.getAttribute\('data-point-idx'\)\)/)
+  assert.match(html, /p\.hidden = p\.getAttribute\('data-point-panel'\) !== String\(idx\)/)
+  // 表格工具：搜索（名称 / 介绍）+ 列显示筛选
+  assert.match(html, /id="featureSearch"/)
+  assert.match(html, /data-search="服务器视图 mcp-view 验证卡片/)
+  assert.match(html, /class="detail flow-desc">流程说明：MCP 服务器视图/)
+  assert.match(html, /data-search="[^"]*mcp 服务器视图/)
+  assert.match(html, /id="colFilterBtn"/)
+  assert.equal((html.match(/input type="checkbox" data-col="\d"/g) || []).length, 8)
+  assert.match(html, /table\.feature-table/)
+  assert.match(html, /emptyRow\.hidden = !\(q && shown === 0\)/)
+  assert.match(html, /td\.colSpan = Math\.max\(1, visible - 1\)/)
+  // 「查看详情」链接补 from（返回功能详情）并在汇聚路径下改写到 ../<flow>/<flow>.report.html
+  assert.match(html, /a\.more\[href\$="\.report\.html"\]/)
+  assert.match(html, /\?from=' \+ encodeURIComponent\(here\)/)
+  assert.match(html, /\.\.\/' \+ encodeURIComponent\(base\)/)
+  // 内联脚本全部可解析（POINT_SWITCH_JS 与 lightbox 拼接不产生语法错误）
+  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1])
+  assert.ok(scripts.length >= 2)
+  for (const src of scripts) assert.doesNotThrow(() => new Function(src))
 })

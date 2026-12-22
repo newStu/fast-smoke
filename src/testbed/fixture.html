@@ -72,6 +72,10 @@
 
 <span id="exist-only" style="display:none">隐藏存在元素</span>
 
+<div id="iframe-slot">
+  <iframe id="smoke-iframe" src="/iframe-page.html" style="width:460px;height:240px;border:1px solid #999"></iframe>
+</div>
+
 <ul class="item-list">
   <li class="item">A</li>
   <li class="item">B</li>
@@ -87,6 +91,17 @@
 
 <button id="mock-btn">加载伪数据</button>
 <div id="mock-result"></div>
+
+<button id="dep-btn">数据依赖加载</button>
+<div id="dep-result"></div>
+<button id="parallel-btn">并行竞速加载</button>
+<div id="parallel-result"></div>
+<button id="deprecated-btn">调用废弃接口</button>
+<div id="deprecated-result"></div>
+<button id="retry-btn">自动重试保存</button>
+<div id="retry-result"></div>
+<button id="panel-btn">加载面板</button>
+<div id="panel-result"></div>
 
 <script>
 (function () {
@@ -224,6 +239,62 @@
   function syncViewport() { vw.textContent = String(window.innerWidth) }
   syncViewport()
   window.addEventListener('resize', syncViewport)
+
+  // 网络断言线（V3 R2/R4）场景：依赖序 / 并行竞速 / 废弃接口 / 自动重试 / 慢面板
+  document.getElementById('dep-btn').addEventListener('click', function () {
+    var out = document.getElementById('dep-result')
+    out.textContent = 'loading'
+    fetch('/api/list')
+      .then(function (r) { return r.json() })
+      .then(function (body) {
+        var id = body.items[0].id
+        return fetch('/api/detail?id=' + encodeURIComponent(id))
+          .then(function (r) { return r.json() })
+          .then(function (detail) { out.textContent = 'detail:' + detail.name })
+      })
+      .catch(function () { out.textContent = 'dep-failed' })
+  })
+  document.getElementById('parallel-btn').addEventListener('click', function () {
+    var out = document.getElementById('parallel-result')
+    out.textContent = 'loading'
+    fetch('/api/detail?id=1')
+      .then(function (r) { return r.json() })
+      .then(function (detail) { out.textContent = 'detail:' + detail.name })
+    fetch('/api/list-slow').then(function (r) { return r.json() }).then(function () { /* slow */ })
+  })
+  document.getElementById('deprecated-btn').addEventListener('click', function () {
+    fetch('/api/deprecated-check')
+      .then(function (r) { return r.json() })
+      .then(function (body) { document.getElementById('deprecated-result').textContent = 'deprecated:' + body.ok })
+  })
+  document.getElementById('retry-btn').addEventListener('click', function () {
+    var out = document.getElementById('retry-result')
+    out.textContent = 'retrying'
+    function attempt(n) {
+      return fetch('/api/save')
+        .then(function (r) {
+          if (!r.ok) throw new Error('http ' + r.status)
+          return r.json()
+        })
+        .then(function (body) {
+          if (!body || !body.ok) throw new Error('not ok')
+          out.textContent = 'save-ok'
+        })
+        .catch(function () {
+          if (n < 3) return attempt(n + 1)
+          out.textContent = 'save-failed'
+        })
+    }
+    attempt(1)
+  })
+  document.getElementById('panel-btn').addEventListener('click', function () {
+    var out = document.getElementById('panel-result')
+    out.textContent = 'loading'
+    fetch('/api/panel-a')
+      .then(function (r) { return r.json() })
+      .then(function (body) { out.textContent = 'panel:' + body.name })
+      .catch(function () { out.textContent = 'panel-failed' })
+  })
 })()
 </script>
 </body>

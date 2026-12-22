@@ -13,35 +13,25 @@ import path from 'node:path'
 import { defineAdapter } from './executor.cjs'
 import { chromium } from './executors/playwright.cjs'
 import { resolvePlaywrightFfmpeg } from './lib/ffmpeg.cjs'
+import { probeWithRetry, type ProbeCheckResult, type ProbeOptions } from './lib/preflight.cjs'
+import { headersToObject } from './lib/headers.cjs'
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
-const PREFLIGHT_TIMEOUT_MS = 10000
 
-interface ProbeResult {
-  check: string
-  ok: boolean
-  hint: string
-}
-
-/** 可达性探测：拿到任何 <500 的 HTTP 响应即视为环境在线；网络错误与 5xx 判环境失败。 */
-async function probeReachable(baseUrl: string): Promise<ProbeResult> {
-  try {
-    const resp = await fetch(baseUrl, { redirect: 'follow', signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS) })
-    if (resp.status >= 500) {
-      return { check: 'remote.reachable', ok: false, hint: baseUrl + ' 返回 HTTP ' + resp.status + '（网关 / 服务端异常）' }
-    }
-    return { check: 'remote.reachable', ok: true, hint: 'HTTP ' + resp.status }
-  } catch (err: any) {
-    const message = err && err.message ? err.message : String(err)
-    return { check: 'remote.reachable', ok: false, hint: baseUrl + ' 不可达: ' + message + '（确认地址与网络 / VPN 后重试）' }
-  }
+/** 可达性探测（V3 R9）：有限退避重试 + 错误分类 hint；默认 3 次、500ms 退避起步。 */
+async function probeReachable(baseUrl: string, options: ProbeOptions = {}): Promise<ProbeCheckResult> {
+  return probeWithRetry((url, init) => fetch(url, init), baseUrl, options)
 }
 
 interface RemoteAdapterOptions {
   baseUrl?: string
+  /** CLI --header 注入的请求头（context 级 extraHTTPHeaders） */
+  extraHTTPHeaders?: Record<string, string>
+  /** 预检测试注入（尝试次数 / 退避基数 / 超时；CLI 用默认） */
+  probeOptions?: ProbeOptions
 }
 
-function createRemoteAdapter({ baseUrl }: RemoteAdapterOptions = {}): any {
+function createRemoteAdapter({ baseUrl, extraHTTPHeaders, probeOptions }: RemoteAdapterOptions = {}): any {
   if (typeof baseUrl !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\//i.test(baseUrl)) {
     throw new Error('createRemoteAdapter: baseUrl 必须是带协议的绝对 URL（如 https://test-env.example.com）')
   }
@@ -52,7 +42,7 @@ function createRemoteAdapter({ baseUrl }: RemoteAdapterOptions = {}): any {
     anyTarget: true,
     baseUrl: resolvedBaseUrl,
     async preflight() {
-      return [await probeReachable(resolvedBaseUrl)]
+      return [await probeReachable(resolvedBaseUrl, probeOptions || {})]
     },
     async launch(opts: any = {}) {
       const flow = opts.flow || {}
@@ -85,13 +75,19 @@ function createRemoteAdapter({ baseUrl }: RemoteAdapterOptions = {}): any {
         } catch (_err) { /* 归位失败按无视频处理 */ }
         try { fs.rmSync(dir, { recursive: true, force: true }) } catch (_err) { /* ignore */ }
       }
-      // 登录态（V2）：--storage-state 注入已有登录态（Playwright storageState JSON）；
-      // --save-state 在 close 前存出当前登录态（配合登录 flow / 无验证码的真登录步骤）。
-      const storageState: string | null = typeof opts.storageState === 'string' && opts.storageState ? opts.storageState : null
+      // 登录态（V2）：--storage-state 注入已有登录态（Playwright storageState JSON；V3 R8 也可是
+      // 环境变量解析后的对象，见 runFlow）；--save-state 在 close 前存出当前登录态。
+      const storageStateRaw: any = opts.storageState
+      const storageState: string | null = typeof storageStateRaw === 'string' && storageStateRaw ? storageStateRaw : null
+      const storageStateObject: any = storageStateRaw && typeof storageStateRaw === 'object' ? storageStateRaw : null
       const saveState: string | null = typeof opts.saveState === 'string' && opts.saveState ? opts.saveState : null
       if (storageState && !fs.existsSync(storageState)) {
         throw new Error('--storage-state 文件不存在: ' + storageState + '（先跑一遍登录 flow 配合 --save-state 生成）')
       }
+      // V3 R8：--header 注入 context 级请求头（适配器创建时给的 + runFlow 透传的合并）
+      const mergedHeaders = { ...(extraHTTPHeaders || {}), ...headersToObject(opts.extraHTTPHeaders) }
+      const hasHeaders = Object.keys(mergedHeaders).length > 0
+      const storageStateValue = storageState || storageStateObject
       let browser: any = null
       let context: any = null
       try {
@@ -101,13 +97,17 @@ function createRemoteAdapter({ baseUrl }: RemoteAdapterOptions = {}): any {
         })
         try {
           const contextOptions: any = { viewport }
-          if (storageState) contextOptions.storageState = storageState
+          if (storageStateValue) contextOptions.storageState = storageStateValue
+          if (hasHeaders) contextOptions.extraHTTPHeaders = mergedHeaders
           if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
           context = await browser.newContext(contextOptions)
         } catch (err: any) {
           if (!videoDir) throw err
           console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
-          context = await browser.newContext(storageState ? { viewport, storageState } : { viewport })
+          const fallbackOptions: any = { viewport }
+          if (storageStateValue) fallbackOptions.storageState = storageStateValue
+          if (hasHeaders) fallbackOptions.extraHTTPHeaders = mergedHeaders
+          context = await browser.newContext(fallbackOptions)
         }
         const page = await context.newPage()
         let closed = false
@@ -139,4 +139,4 @@ function createRemoteAdapter({ baseUrl }: RemoteAdapterOptions = {}): any {
 }
 
 export { createRemoteAdapter, probeReachable }
-export type { ProbeResult, RemoteAdapterOptions }
+export type { ProbeCheckResult as ProbeResult, RemoteAdapterOptions }

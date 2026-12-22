@@ -1,0 +1,14 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "iframe-default",
+  "target": "testbed",
+  "frame": "#smoke-iframe",
+  "expected": "flow 顶层 frame 设默认作用域，未写 frame 的定位类 op 都落在 iframe 内",
+  "steps": [
+    { "op": "wait", "target": "text=内嵌页面" },
+    { "op": "assert", "target": "#iframe-title", "contains": "内嵌" },
+    { "op": "click", "target": "text=iframe按钮" },
+    { "op": "wait", "target": "text=echo:", "state": "existent" }
+  ]
+}

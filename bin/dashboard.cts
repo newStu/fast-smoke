@@ -15,6 +15,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { aggregateDashboardData, renderDashboardHtml } from '../src/lib/dashboardHtml.cjs'
+import { featureMapForProject } from '../src/lib/featureMeta.cjs'
 
 function parseArgs(argv: string[]): any {
   const parsed: any = { roots: null, out: null, help: false }
@@ -104,10 +105,11 @@ function convergedHref(project: string, flow: string, file: string): string {
   return ['reports', project, flow, file].map((seg) => encodeURIComponent(seg)).join('/')
 }
 
-/** 扫一个项目根的 smoke-out 报告（kind: smoke-report），返回条目数组。 */
+/** 扫一个项目根的 smoke-out 报告（kind: smoke-report），返回条目数组；按 scripts/flows/*.feature.json 附功能归属。 */
 function collectEntries(root: string): any[] {
-  const project = path.basename(path.resolve(root))
-  const smokeOut = path.join(path.resolve(root), 'smoke-out')
+  const projectRoot = path.resolve(root)
+  const project = path.basename(projectRoot)
+  const smokeOut = path.join(projectRoot, 'smoke-out')
   const entries: any[] = []
   let files: string[]
   try {
@@ -115,6 +117,13 @@ function collectEntries(root: string): any[] {
   } catch (_err) {
     return entries // 无 smoke-out = 该项目没跑过，聚合零条
   }
+  const featureMap = featureMapForProject(projectRoot, {
+    hrefFor: (featureName, featureHtml) => (
+      fs.existsSync(path.join(smokeOut, featureHtml))
+        ? convergedHref(project, featureName, featureHtml)
+        : null
+    ),
+  })
   for (const file of files) {
     if (!file.endsWith('.json')) continue
     const full = path.join(smokeOut, file)
@@ -130,7 +139,8 @@ function collectEntries(root: string): any[] {
     if (fs.existsSync(path.join(smokeOut, flow + '.report.html'))) {
       reportHref = convergedHref(project, flow, flow + '.report.html')
     }
-    entries.push({ project, report, mtimeMs: stat.mtimeMs, flow, reportHref })
+    const feature = featureMap.get(flow) || null
+    entries.push({ project, report, mtimeMs: stat.mtimeMs, flow, reportHref, ...(feature ? { feature } : {}) })
   }
   return entries
 }

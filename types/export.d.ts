@@ -86,6 +86,11 @@ export interface EnvCheck {
   check: string
   ok: boolean
   hint: string
+  /** V3 R9：--skip-preflight 跳过预检的标注 */
+  skipped?: boolean
+  /** V3 R9：探测失败分类（dns / refused / timeout / tls / reset / gateway-4xx / gateway-5xx / other） */
+  errorCategory?: string
+  attempts?: number
 }
 
 /** 失败步 / stalled 附的诊断包快照。 */
@@ -166,6 +171,13 @@ export interface SmokeReport {
   }
   expected?: string
   expectedChecks?: Array<{ op: string; ok: boolean; detail?: string }>
+  /** V3 R8：CLI --header 注入的请求头（只记头名，值固定 ***） */
+  extraHeaders?: Array<{ name: string; value: '***' }>
+  /** V3 R6：环境标识（按需出现） */
+  reportName?: string
+  envLabel?: string
+  baseUrl?: string
+  authSource?: string
 }
 
 /** 适配器 launch 返回值：已连且就绪的 Playwright page + 关闭函数（必须杀整棵进程树）。 */
@@ -184,7 +196,7 @@ export interface SmokeAdapter {
   /** 启动前逐项查前置；任一失败 → env:true + envChecks + exit 2，不启动浏览器 */
   preflight?: () => Promise<EnvCheck[]> | EnvCheck[]
   /** 起浏览器 / Electron；video:true 时浏览器线给 context 加 recordVideo */
-  launch: (opts: { flow: SmokeFlow; keep: boolean; mode: string; video: boolean; outDir: string; storageState?: string; saveState?: string }) => Promise<AdapterHandle>
+  launch: (opts: { flow: SmokeFlow; keep: boolean; mode: string; video: boolean; outDir: string; storageState?: string | Record<string, unknown>; saveState?: string; extraHTTPHeaders?: Array<{ name: string; value: string }> }) => Promise<AdapterHandle>
   /** 可选；flow 写 locale 但未实现 → 校验期报错 */
   castLocale?: (page: any, locale: string) => Promise<void> | void
 }
@@ -207,6 +219,17 @@ export interface RunFlowOptions {
   trace?: boolean
   storageState?: string
   saveState?: string
+  /** V3 R8：--header 注入的请求头（数组或对象；值不会进报告 / 日志） */
+  extraHeaders?: Array<{ name: string; value: string }> | Record<string, string>
+  /** V3 R7：运行时参数（inline flow 的 ${var} 插值来源，校验期视为已定义变量） */
+  params?: Record<string, string>
+  /** V3 R8：--storage-state env:<名> 读取用的环境变量表（缺省 process.env） */
+  env?: Record<string, string | undefined>
+  /** V3 R9：--skip-preflight 逃生口（跳过预检，报告 envChecks 带跳过标注） */
+  skipPreflight?: boolean
+  envLabel?: string
+  reportName?: string
+  stepLibraryFiles?: string[]
   controlPort?: number
   onControlReady?: (control: { port: number; token: string; url: string; header: string }) => void
   stream?: { write: (chunk: string) => void } | null
@@ -298,7 +321,7 @@ export function assertExecutorShape(executor: unknown): void
 export function createRemoteAdapter(options: RemoteAdapterOptions): SmokeAdapter
 
 /** flow 全量校验（纯函数，不启动任何进程）；!ok 时 errors 为条目数组。 */
-export function validateFlow(flow: SmokeFlow, opts?: { adapterName?: string; adapterHasCastLocale?: boolean }): { ok: boolean; errors: ValidationIssue[] }
+export function validateFlow(flow: SmokeFlow, opts?: { adapterName?: string; adapterHasCastLocale?: boolean; paramKeys?: string[] }): { ok: boolean; errors: ValidationIssue[] }
 /** 校验错误格式化为人可读清单（validateFlow !ok 后给用户看）。 */
 export function formatValidationErrors(errors: ValidationIssue[]): string[]
 

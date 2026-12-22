@@ -1,0 +1,15 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-order-fail",
+  "target": "testbed",
+  "expected": "并行竞速：/api/detail 在慢接口 /api/list-slow 响应完成前就发起 → order 违规",
+  "steps": [
+    { "op": "click", "target": "#parallel-btn" },
+    { "op": "wait", "target": "text=detail:detail-1", "timeout": 5000 },
+    { "op": "sleep", "ms": 400 }
+  ],
+  "expectedChecks": [
+    { "op": "order", "urls": ["/api/list-slow", "/api/detail"] }
+  ]
+}

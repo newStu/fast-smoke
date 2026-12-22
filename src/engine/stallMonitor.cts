@@ -20,9 +20,11 @@ interface StallMonitorArgs {
   stallAfter: number
   live: any
   startedAt: number
+  op?: any
+  vars?: Record<string, unknown>
 }
 
-function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, opName, targetField, stallAfter, live, startedAt }: StallMonitorArgs): { stop: () => Promise<void>; records: () => any[] } {
+function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, opName, targetField, stallAfter, live, startedAt, op, vars }: StallMonitorArgs): { stop: () => Promise<void>; records: () => any[] } {
   if (!(stallAfter > 0)) {
     return { stop: async () => {}, records: () => [] }
   }
@@ -91,7 +93,7 @@ function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, o
         if (stopped) return
         if (now - lastProgressAt >= stallAfter && !stallReported) {
           stallReported = true
-          const snapshot = await captureSnapshot(executor, ctx, index, 'stall-step' + index + '.png')
+          const snapshot = await captureSnapshot(executor, ctx, index, 'stall-step' + index + '.png', op, vars)
           if (stopped) return
           const record = {
             stepIndex: index,

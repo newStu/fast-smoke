@@ -41,6 +41,9 @@ function buildReport(input: any = {}): any {
     video: input.video === undefined ? null : input.video,
     durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
   }
+  // description：flow 顶层内容介绍（写 flow 时填，报告列表 / 详情页「这条在测什么」）
+  const description = input.description !== undefined ? input.description : flow.description
+  if (typeof description === 'string' && description.trim()) report.description = description.trim()
   const expected = input.expected !== undefined ? input.expected : flow.expected
   if (expected !== undefined && expected !== null && expected !== '') report.expected = String(expected)
   const expectedChecks = Array.isArray(input.expectedChecks)
@@ -53,6 +56,20 @@ function buildReport(input: any = {}): any {
   if (input.pending !== undefined) report.pending = Array.isArray(input.pending) ? input.pending : []
   if (Array.isArray(input.stalled) && input.stalled.length) report.stalled = input.stalled
   if (input.stopped) report.stopped = true
+  // 网络断言板块（V3 R3）：仅 flow 用了网络断言能力时出现，旧报告形状不变
+  if (input.requestSequence !== undefined && input.requestSequence !== null) report.requestSequence = input.requestSequence
+  // V3 单C（R6/R14）：环境标识与场景类型——按需出现，旧报告形状不变
+  if (typeof input.reportName === 'string' && input.reportName) report.reportName = input.reportName
+  if (typeof input.envLabel === 'string' && input.envLabel) report.envLabel = input.envLabel
+  if (typeof input.baseUrl === 'string' && input.baseUrl) report.baseUrl = input.baseUrl
+  if (typeof input.authSource === 'string' && input.authSource) report.authSource = input.authSource
+  // V3 R8：CLI 注入请求头只记头名，值一律打码（调用方给原始值，这里统一脱敏）
+  if (Array.isArray(input.extraHeaders) && input.extraHeaders.length) {
+    report.extraHeaders = input.extraHeaders
+      .filter((header: any) => header && typeof header.name === 'string' && header.name.trim())
+      .map((header: any) => ({ name: header.name, value: '***' }))
+  }
+  if (Array.isArray(input.scenarioTypes) && input.scenarioTypes.length) report.scenarioTypes = input.scenarioTypes.map(String)
   return report
 }
 
@@ -140,10 +157,18 @@ function combineRepeatReports(entries: any[], expectedRuns?: number): { report: 
     durationMs,
     expected: first.expected,
     expectedChecks: first.expectedChecks,
+    description: first.description,
     repeat,
     pending: first.pending,
     stalled: first.stalled,
     stopped: first.stopped,
+    requestSequence: first.requestSequence,
+    reportName: first.reportName,
+    envLabel: first.envLabel,
+    baseUrl: first.baseUrl,
+    authSource: first.authSource,
+    extraHeaders: first.extraHeaders,
+    scenarioTypes: first.scenarioTypes,
   })
   return { report, exitCode: exitCodeForReport(report) }
 }

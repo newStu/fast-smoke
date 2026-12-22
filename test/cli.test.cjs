@@ -516,3 +516,55 @@ test('CLI：flow 校验失败退出 1 并指出第几个 op，不落报告', (t)
   assert.match(result.stderr, /steps\[1\]\.op/)
   assert.equal(fs.existsSync(path.join(tmp, 'smoke-out', 'bad-flow.json')), false)
 })
+
+// ---------- V3 单C R6：--report-name / --out-dir / --env-label ----------
+
+test('parseArgs：报告环境标识三参数（等号与空格两种写法）与非法值', () => {
+  const ok = parseArgs(['--adapter', 'a.cjs', 'f.json', '--report-name', 'login-prod', '--out-dir', 'smoke-out/prod', '--env-label', 'test'])
+  assert.equal(ok.error, undefined)
+  assert.equal(ok.reportName, 'login-prod')
+  assert.equal(ok.outDir, 'smoke-out/prod')
+  assert.equal(ok.envLabel, 'test')
+  const eq = parseArgs(['--report-name=x.json', 'f.json'])
+  assert.equal(eq.reportName, 'x.json')
+  assert.match(String(parseArgs(['f.json', '--report-name', '-bad']).error || ''), /安全文件名/)
+  assert.match(String(parseArgs(['f.json', '--report-name']).error || ''), /安全文件名/)
+  assert.match(String(parseArgs(['f.json', '--out-dir']).error || ''), /目录路径/)
+  assert.match(String(parseArgs(['f.json', '--env-label', '  ']).error || ''), /非空标签/)
+})
+
+test('CLI：收尾后残留句柄时看门狗强制退出（结果码 + 提示，不无限挂住）', (t) => {
+  const tmp = tempDir(t)
+  const wrapper = path.join(tmp, 'lingering-adapter.cjs')
+  fs.writeFileSync(wrapper, [
+    `const base = require(${JSON.stringify(TESTBED_ADAPTER)})`,
+    'module.exports = {',
+    '  ...base,',
+    '  async launch(opts) {',
+    '    const h = await base.launch(opts)',
+    '    return {',
+    '      ...h,',
+    '      async close() {',
+    '        await h.close()',
+    '        // 模拟 Electron / Playwright 收尾残留管道：活跃句柄把事件循环撑住不退出',
+    '        setInterval(() => {}, 1000)',
+    '      },',
+    '    }',
+    '  },',
+    '}',
+  ].join('\n'))
+  fs.writeFileSync(path.join(tmp, 'flow.json'), JSON.stringify({
+    kind: 'smoke-flow',
+    version: 1,
+    name: 'lingering-pass',
+    target: 'testbed',
+    steps: [
+      { op: 'goto', path: '/fixture.html' },
+      { op: 'assert', target: '#title', text: 'Testbed Fixture' },
+    ],
+  }))
+  const result = runCli(['--adapter', wrapper, 'flow.json'], tmp)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /lingering-pass PASS exit=0/)
+  assert.match(result.stderr, /残留句柄，强制退出/)
+})

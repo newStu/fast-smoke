@@ -1,0 +1,14 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-forbid-fail",
+  "target": "testbed",
+  "expected": "已下线接口被调用 → forbid 命中失败",
+  "steps": [
+    { "op": "click", "target": "#deprecated-btn" },
+    { "op": "wait", "target": "text=deprecated:true", "timeout": 5000 }
+  ],
+  "expectedChecks": [
+    { "op": "forbid", "urlPattern": "/api/deprecated-check" }
+  ]
+}

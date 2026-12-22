@@ -1,0 +1,18 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-api-assert-fail",
+  "target": "testbed",
+  "expected": "apiAssert 期望 q=wrong 但真实响应 q=hello → api-assert-mismatch 带 $.q 路径",
+  "steps": [
+    { "op": "click", "target": "#fetch-btn" },
+    { "op": "wait", "target": "text=echo:hello", "timeout": 5000 },
+    {
+      "op": "apiAssert",
+      "urlPattern": "/api/echo",
+      "status": 200,
+      "responseJson": { "ok": true, "q": "wrong" },
+      "timeout": 1200
+    }
+  ]
+}

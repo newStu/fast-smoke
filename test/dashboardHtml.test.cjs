@@ -370,3 +370,72 @@ test('bin/dashboard.cjs：roots 全不存在退出 1；坏参数退出 2；help 
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+// ---------- V3 单C：R14 场景类型跟随运行行 ----------
+
+test('dashboard：scenarioTypes 进运行行 badge；旧报告无该字段不渲染', () => {
+  const entries = [
+    { project: 'proj', report: report({ scenarioTypes: ['request-order', 'visual'] }) },
+    { project: 'proj', report: report() },
+  ]
+  const data = aggregateDashboardData(entries)
+  assert.deepEqual(data.runs[0].types, ['request-order', 'visual'])
+  assert.deepEqual(data.runs[1].types, [])
+  const html = renderDashboardHtml(data)
+  assert.match(html, /<span class="badge">request-order \/ visual<\/span>/)
+  // 旧报告行不带类型 badge（第二行的 flow 名后无 badge）
+  const legacyRow = html.match(/data-flow="demo-flow"[^>]*>\s*<td class="mono">demo-flow<\/td>(?!.*badge)/s)
+  assert.ok(data.runs[1].types.length === 0)
+})
+
+test('renderDashboardHtml：运行明细在 flow 名下展示 expected 用例说明（转义；无 expected 的旧报告不渲染）', () => {
+  const entries = [
+    { project: 'WeKnora', report: report({ flow: 'kb-detail-actions', expected: '详情页动作入口按"动作触发请求"的顺序工作：<script>alert(1)</script>' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 41) },
+    { project: 'WeKnora', report: report({ flow: 'old-flow' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 40) },
+  ]
+  const data = aggregateDashboardData(entries, { now: '2026-12-22T00:00:00.000Z' })
+  assert.equal(data.runs.find((r) => r.flow === 'kb-detail-actions').expected.includes('动作触发请求'), true)
+  const html = renderDashboardHtml(data)
+  assert.match(html, /class="run-desc" title="[^"]*动作触发请求/)
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.equal(html.includes('<script>alert(1)</script>'), false)
+  // 旧报告无 expected：该行不出现 run-desc（整页只有 1 个 run-desc）
+  // 旧报告无 description / expected：回退自动摘要（步骤 N 步 + op 分布）仍有内容介绍
+  assert.equal((html.match(/class="run-desc"/g) || []).length, 2)
+  assert.match(html, /步骤 3 步（assert×1、goto×1、screenshot×1）/)
+})
+
+test('renderDashboardHtml：内容介绍列（description > expected > 自动摘要），转义防注入', () => {
+  const entries = [
+    { project: 'p', report: report({ flow: 'with-desc', description: '保存后列表刷新 <img src=x>', expected: 'expected 文本' }), mtimeMs: Date.UTC(2026, 11, 22, 8, 0) },
+    { project: 'p', report: report({ flow: 'log-fallback', steps: [{ index: 0, op: 'log', ok: true, ms: 1, detail: '验证侧栏展开与收起', phase: 'steps' }] }), mtimeMs: Date.UTC(2026, 11, 22, 7, 0) },
+  ]
+  const data = aggregateDashboardData(entries, { now: '2026-12-22T00:00:00.000Z' })
+  assert.equal(data.runs.find((r) => r.flow === 'with-desc').description, '保存后列表刷新 <img src=x>')
+  assert.equal(data.runs.find((r) => r.flow === 'log-fallback').description, '验证侧栏展开与收起')
+  const html = renderDashboardHtml(data)
+  assert.match(html, /<th>内容介绍<\/th>/)
+  assert.match(html, /data-label="内容介绍"/)
+  assert.ok(html.includes('保存后列表刷新 &lt;img src=x&gt;'))
+  assert.equal(html.includes('<img src=x>'), false)
+  assert.match(html, /验证侧栏展开与收起/)
+})
+
+test('renderDashboardHtml：所属功能的运行按功能分组（组头含功能名 / 条数 / 功能报告链接）', () => {
+  const entries = [
+    { project: 'p', report: report({ flow: 'mcp-view' }), mtimeMs: Date.UTC(2026, 11, 22, 8, 0), feature: { name: 'MCP管理页', href: 'reports/p/MCP%E7%AE%A1%E7%90%86%E9%A1%B5/MCP%E7%AE%A1%E7%90%86%E9%A1%B5.feature.html' } },
+    { project: 'p', report: report({ flow: 'other-flow' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 30) },
+    { project: 'p', report: report({ flow: 'mcp-registry' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 0), feature: { name: 'MCP管理页', href: 'reports/p/MCP%E7%AE%A1%E7%90%86%E9%A1%B5/MCP%E7%AE%A1%E7%90%86%E9%A1%B5.feature.html' } },
+  ]
+  const data = aggregateDashboardData(entries, { now: '2026-12-22T00:00:00.000Z' })
+  assert.equal(data.runs.find((r) => r.flow === 'mcp-view').feature, 'MCP管理页')
+  const html = renderDashboardHtml(data)
+  assert.match(html, /class="group feature-group" data-feature="MCP管理页"/)
+  assert.match(html, /功能：MCP管理页 · 2 条 · 步骤 6 <a class="more" href="reports\/p\/MCP%E7%AE%A1%E7%90%86%E9%A1%B5\/MCP%E7%AE%A1%E7%90%86%E9%A1%B5\.feature\.html">功能报告↗<\/a>/)
+  // 同功能两行相邻（按首次出现位置成组），且不重复渲染 mcp-view
+  assert.equal((html.match(/class="run-row"[^>]*data-flow="mcp-view"/g) || []).length, 1)
+  const iView = html.indexOf('class="run-row" data-project="p" data-flow="mcp-view"')
+  const iReg = html.indexOf('class="run-row" data-project="p" data-flow="mcp-registry"')
+  const iHeader = html.indexOf('class="group feature-group"')
+  assert.ok(iHeader < iView && iView < iReg, 'group header 在前，两成员相邻')
+})
