@@ -126,25 +126,22 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 }
 ```
 
-常用 op：`goto` · `click` · `move` · `input` · `type` · `key` · `selectOption` · `upload` · `assert` · `wait` · `waitGone` · `scroll` · `evaluate` · `request` · `mock` · `apiCapture` · `apiAssert` · `screenshot` · `setViewport` · `sleep` · `log`；`${var}` 插值来自前面的 `evaluate.save`、步骤库参数或 `--param`（`url / path / target / value / label / js / name / message / frame / urlPattern / bodyFile / method` 等字段，`upload.files` / `order.urls` 数组项也可）。
+常用 op：`goto` · `click` · `move` · `input` · `type` · `key` · `selectOption` · `upload` · `assert` · `wait` · `waitGone` · `scroll` · `evaluate` · `request` · `mock` · `apiCapture` · `apiAssert` · `screenshot` · `setViewport` · `sleep` · `log`。`${var}` 插值来自前面的 `evaluate.save`、步骤库参数或 `--param`。
 
-**步骤库（`scripts/steps/*.steps.json`）**：开发把可复用节点连同参数默认值 / 前置依赖写进独立文件，flow 只写 `{ "use": "步骤名" }`；参数优先级 use 条目字段 > `--param` > `SMOKE_PARAM_<NAME>` 环境变量 > 环境配置 `params` > 步骤库默认值；所有字段可写 `${参数}`，整项占位按值转型切换 mock 文件 / 状态码（`status: "${statusCode}"`）；节点可声明 `checks`（只读校验 op，随 use 追加进 `expectedChecks`）；`--list-steps` 查看可用节点，`--require-steps` 测试场景护栏，`--steps <file>` 显式选库。
+选择器优先级：`text=按钮文字` → `data-testid` → 稳定 CSS class。flow 顶层的 `description` 进报告「内容介绍」列，缺省回退 `expected` → 首条 `log` → 步骤摘要。
 
-**网络断言（独立板块）**：请求时序 `order` / 禁止请求 `forbid` / 参数依赖 `paramDep`（放 `expectedChecks`），接口契约 `apiCapture` + `apiAssert`（Ajv 两档 JSON + 头 / 文本断言），`request` 次数断言 `count / atLeast / atMost / not`，`mock` 延迟 `delayMs` 与按次数分支 `sequence / failTimes`。报告带 `requestSequence` 与独立「网络断言」板块（mock 摘要、可展开时间轴、违规高亮），流量完整落 `smoke-out/<name>/traffic/run-<n>/`。
+进阶能力（详见[使用指南](https://github.com/newStu/fast-smoke/blob/main/docs/guide.md)与[契约参考](https://github.com/newStu/fast-smoke/blob/main/docs/contracts.md)）：
 
-选择器优先级：`text=按钮文字` → `data-testid` → 稳定 CSS class。
-
-**场景类型与报告体验（V3 R5/R6/R10/R14）**：flow 顶层 `scenarioType`（可多选；未声明按 op 集合推断）声明场景属于哪类（请求顺序 / 接口断言 / 页面内容 / 交互流程 / 路由跳转 / 错误空态 / 权限条件 / 视觉截图 / 参数化复用），报告按类型渲染 chips 与展示要点；`expectedChecks` 条目可带 `label` / `message` 可读结论（原始值折叠）；`--report-name` / `--out-dir` / `--env-label` 给报告署环境身份（同 flow 多环境独立报告不互相覆盖）；HTML 报告缩略图按单元格 `‹/›` + 方向键切换（单图隐藏、首尾禁用、切图重置缩放）。
-
-**报告页面（2026-12-22）**：flow 顶层 `description` 作内容介绍（进报告 `description`，列表「内容介绍」列 + 详情页；缺省回退 `expected` → 首条 `log` → 步骤摘要）。详情页固定「检查功能介绍」说明 `expected` / `expectedChecks`；有目标时「用例预期结果」表带「是否通过」列（检查项 / 说明 / 是否通过 / 详情）。同一 flow 多份报告（多环境 `--report-name` / 多次运行）同页展示：场景表格每份一行（含「是否通过」列），点行切换下方步骤明细与检查项面板（当前报告默认选中）。网络断言板块：`order` 检查单独用「请求顺序要求」表（要求链 / 是否通过 / 实际时序或违规），其它网络检查用带「是否通过」列的检查表。**功能清单分组**：`scripts/flows/<name>.feature.json` 里的功能点 flow 在列表按功能成组（组头「功能：<名> · N 条」+「功能报告↗」），进入功能详情后验收表格列出各功能点，点行切换下方该功能点的步骤明细 / 检查项面板（`--report` 详情页同样可由「查看详情」打开）。
-
-**iframe 内元素**：定位类 op 与 `request` 断言支持可选 `frame` 字段（`main` / frame name / frame URL 匹配 / iframe 选择器），flow 顶层 `frame` 设默认；不写保持主 frame 行为。失败诊断带 `frames[]`（各 frame URL / 可见性 / 元素摘要 / 目标命中），HTML 报告失败详情可展开。
-
-**参数 / 请求头 / 预检（V3 R7/R8/R9/R11）**：`--param k=v` 对 inline flow 的 `${var}` 插值同样生效（`urlPattern` / `bodyFile` / `method` 等字段可插值，`screenshot.name` 允许占位展开后校验安全文件名；错误区分「未传参数」与「非法值」）；`--header "Authorization: Bearer xxx"`（可多次）注入请求头，报告只记头名、值打码 `***`，`--storage-state env:<名>` 支持从环境变量读登录态；远程线预检有限退避重试（3 次）并按错误分类给修复 hint，`--skip-preflight` 可跳过；步骤库支持整项占位切换类型化字段（`status: "${statusCode}"`）与节点内 `checks` 声明校验。
-
-**环境配置（V3 R15）**：项目根放 `smoke-env.json`（默认自动发现；`smoke-env.local.json` 本地覆盖）写 `envFiles` / `baseUrl` / `headers` / `storageState` / `params`，值里用 `env:<变量名>` 引用环境变量，`envFiles` 或 `--env-file .env.test` 直接复用原项目已有环境文件；本地环境变量 > `--env-file` > profile `envFiles` > profile 字面值，显式 CLI 参数 > profile > flow；报告不出现明文值。
-
-**截图稳定化与看板说明**：`screenshot` / `final.png` / `fail-step<N>.png` 截前自动等字体与有限动画 / 过渡结束（上限 1.5s，无限动画忽略）并等两帧渲染，复位 `overflow:hidden/clip` 容器被程序性滚动（Playwright click 的 `scrollIntoViewIfNeeded` 副作用）带偏的 `scrollLeft/scrollTop`，再以 `animations:'disabled'` + `caret:'hide'` 截图（≥1.5s 的长动画仍需 flow 里显式 `wait`）；看板 / 本机报告页运行明细在 flow 名下展示报告的 `expected` 用例说明（旧报告无该字段不渲染）。
+| 能力 | 怎么用 |
+| --- | --- |
+| 步骤库 | 开发把可复用节点写进 `scripts/steps/*.steps.json`，flow 只写 `{ "use": "步骤名" }`；`--list-steps` 查看可用节点，`--require-steps` 作测试护栏 |
+| 网络断言 | `expectedChecks` 里写请求时序 `order` / 禁止请求 `forbid` / 参数依赖 `paramDep`；接口契约 `apiCapture` + `apiAssert`（Ajv JSON + 头 / 文本断言）；`request` 次数断言；`mock` 延迟与按次数分支 |
+| 参数 / 请求头 | `--param k=v` 对 `${var}` 插值；`--header "K: V"` 注入请求头（报告只记头名、值打码 `***`） |
+| 环境配置 | 项目根 `smoke-env.json` 写 `baseUrl` / `headers` / `storageState` / `params`，`env:<名>` 引用环境变量，`envFiles` 复用原项目 dotenv；`--env <profile>` / `--env-file` 切换 |
+| 多环境报告 | `--report-name` / `--env-label` / `--out-dir` 给报告署环境身份，同 flow 多环境独立报告不互相覆盖 |
+| iframe | 定位类 op 与 `request` 断言支持 `frame` 字段（flow 顶层可设默认），失败诊断带各 frame 摘要 |
+| 场景类型 | flow 顶层 `scenarioType` 声明场景类别（未声明按 op 推断），报告按类型渲染；`expectedChecks` 条目可带 `label` / `message` 可读结论 |
+| 截图稳定化 | 截图前自动等字体 / 有限动画结束（≤1.5s）、复位程序性滚动；更长的动画需 flow 显式 `wait` |
 
 ## 常用命令
 
@@ -176,11 +173,28 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 ## 给 AI 用
 
-- 随包 `smoke-flow` skill：安装时按项目已有足迹检测落点——`.claude/` → `.claude/skills/smoke-flow/SKILL.md`（完整 skill）；`AGENTS.md` / `.cursor/` / `.github/copilot-instructions.md` / `GEMINI.md` → 对应位置写指向包内 `skills/smoke-flow/SKILL.md` 的指针区块（幂等、保留已有内容）；都没检测到默认装 Claude Code。手动 `npx smoke-skill`（`--target` / `--skills-dir` / `--print` / `--force`），安装完打印实际写入路径
-- 内置 MCP stdio 服务：`claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <项目根>`（其它客户端在各自 `mcpServers` 配置里登记同一 node 命令即可）；工具面 7 个：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_wait_flow`（等待汇报：等到 done 返回增量事件 + 报告摘要）/ `smoke_feature_report`；`smoke_run_flow` / `smoke_dry_run` 支持 `params / headers / url / envLabel / envProfile / envFiles / skipPreflight / storageState`（`smoke_run_flow` 另有 `reportName`）
-- 步骤库 `scripts/steps/*.steps.json`：开发提供可复用节点，flow 只写 `{ "use": "步骤名" }`
-- **并发**：不同 flow 可同时跑（CLI 各起进程，或 MCP 连续 `smoke_run_flow` 拿各自句柄再分别 `smoke_wait_flow`；各自写 `smoke-out/<flow>/` 互不干扰）；同一 flow 不能并发（MCP 拒绝，CLI 并行同 flow 会互相覆盖同名产物；多份产物用 `--report-name` / `--out-dir` 隔离）；无步骤级并行 / `--jobs` 分片
-- **本机报告页首页**：MCP 工具返回 `pageBaseUrl`（如 `http://127.0.0.1:<port>/`）——MCP 进程按需起的只读报告页服务，浏览器打开即可看 `smoke-out/` 全部冒烟报告列表（看板式），单份报告走 `reportHtml` 地址；只绑 127.0.0.1、无写接口。工具带 MCP `annotations`：`smoke_list_flows` / `smoke_read_report` / `smoke_read_events` / `smoke_wait_flow` 标 `readOnlyHint: true`，`smoke_run_flow` / `smoke_dry_run` 会起浏览器写产物（`openWorldHint: true`）
+**1. 装 skill（装包即自动）**：`npm i -D fast-smoke` 的 postinstall 按项目足迹落点——有 `.claude/` 装完整 skill 到 `.claude/skills/smoke-flow/`；有 `AGENTS.md` / `.cursor/` / Copilot / `GEMINI.md` 写指向包内 skill 的指针区块；都没检测到默认装 Claude Code。手动管理用 `npx smoke-skill`（`--target` / `--skills-dir` / `--print` / `--force`）。
+
+**2. 接 MCP（可选，推荐）**：
+
+```bash
+claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <项目根>
+```
+
+其它客户端在各自 `mcpServers` 配置里登记同一 node 命令即可。工具 7 个：
+
+| 工具 | 作用 |
+| --- | --- |
+| `smoke_list_flows` | 列出项目里的 flow（只读） |
+| `smoke_dry_run` | 只找不点，秒级验选择器（起浏览器） |
+| `smoke_run_flow` | 跑 flow，返回句柄（起浏览器写产物） |
+| `smoke_wait_flow` | 等待完成，返回增量事件 + 报告摘要 |
+| `smoke_read_report` / `smoke_read_events` | 读报告 / 事件流（只读） |
+| `smoke_feature_report` | 多条 flow 聚合功能报告 |
+
+**3. 并发约束**：不同 flow 可同时跑（MCP 各拿句柄再分别 `smoke_wait_flow`，产物写各自 `smoke-out/<flow>/`）；同一 flow 不能并发——MCP 直接拒绝，CLI 并行会互相覆盖同名产物（多份用 `--report-name` / `--out-dir` 隔离）。
+
+**4. 看报告**：MCP 工具返回 `pageBaseUrl`，浏览器打开就是 `smoke-out/` 全部报告的看板列表；只绑 `127.0.0.1`、无写接口。
 
 ## 文档
 
