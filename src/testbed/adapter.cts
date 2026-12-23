@@ -3,6 +3,7 @@
  * 作用：只验共享引擎 + 执行器映射核心（auto-wait / 可见性过滤 / selectOption 宏 / network 捕获 /
  * 超时诊断包 / repeat / CLI）。适配器层能力（Electron 握手、真实应用启动、preflight）不在这里验。
  * 专属：testbed 无前置，preflight 恒过（P1 不调用 preflight，留给 P2a 的报告契约）。
+ * 浏览器池（提速方案 P2）：本适配器用进程级共享浏览器 + 每 run 独立 context，close() 只关 context。
  */
 
 import fs from 'node:fs'
@@ -100,7 +101,43 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
   sendJson(res, 404, { ok: false, error: 'not found' })
 }
 
-module.exports = defineAdapter({
+// ── 浏览器池（提速方案 P2，env 显式开启）─────────────────────────────────
+// SMOKE_RUNNER_TESTBED_POOL=1 时：同进程内多 run 共用一个 headless 浏览器实例，每 run 独立
+// context（storage / cookie / service worker / 事件监听随 context 销毁，天然隔离），省掉每条
+// flow 0.5–1s 的冷启动；close() 只关 context，收尾用 disposeTestbedBrowserPool() 统一回收。
+// **默认关闭、行为与旧版完全一致（close 连浏览器一起关）**：池化后浏览器管道会把 Node 事件循环
+// 吊住（实测 test 分片 worker / spawnSync 子进程跑完不退，卡死全量回归），所以只给注册了
+// dispose 钩子的进程开（fast-smoke 自己的 testbed 分片测试）。
+// 崩溃自愈（仅池化）：newContext 抛错且浏览器 disconnected 时重建实例再试一次——多 context
+// 共享进程，一个 run 搞挂浏览器会连坐同进程其它 run，靠这里兜底。
+const POOL_ENV = 'SMOKE_RUNNER_TESTBED_POOL'
+const poolingEnabled = process.env[POOL_ENV] === '1'
+let pooledBrowser: any = null
+
+async function getPooledBrowser(): Promise<any> {
+  if (pooledBrowser && pooledBrowser.isConnected()) return pooledBrowser
+  if (pooledBrowser) {
+    try { await pooledBrowser.close() } catch (_err) { /* ignore */ }
+    pooledBrowser = null
+  }
+  const launchTimeoutMs = Number(process.env.SMOKE_RUNNER_LAUNCH_TIMEOUT_MS) || 60000
+  pooledBrowser = await chromium.launch({
+    channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
+    headless: true,
+    timeout: launchTimeoutMs,
+  })
+  return pooledBrowser
+}
+
+/** 池化收尾：关掉共享浏览器实例（测试进程 after 钩子调用；不 await，进程随后退出）。 */
+function disposeTestbedBrowserPool(): void {
+  const browser = pooledBrowser
+  pooledBrowser = null
+  // 同步函数里不 await；disconnected 浏览器的 close() 会 reject，吞掉避免 unhandled rejection
+  if (browser) { try { Promise.resolve(browser.close()).catch(() => {}) } catch (_err) { /* ignore */ } }
+}
+
+const testbedAdapter = defineAdapter({
   name: 'testbed',
 
   async preflight() {
@@ -155,45 +192,72 @@ module.exports = defineAdapter({
       try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections() } catch (_err) { /* ignore */ }
       try { server.close(finish) } catch (_err) { finish() }
     })
-    const launchTimeoutMs = Number(process.env.SMOKE_RUNNER_LAUNCH_TIMEOUT_MS) || 60000
-    let browser: any = null
-    try {
-      browser = await chromium.launch({
-        channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
-        headless: true,
-        timeout: launchTimeoutMs,
-      })
-      let context: any = null
-      const extraHeaders = opts.extraHTTPHeaders && typeof opts.extraHTTPHeaders === 'object'
-        ? (Array.isArray(opts.extraHTTPHeaders)
-          ? Object.fromEntries(opts.extraHTTPHeaders.map((h: any) => [h.name, h.value]))
-          : opts.extraHTTPHeaders)
-        : null
-      const hasHeaders = !!extraHeaders && Object.keys(extraHeaders).length > 0
+    const extraHeaders = opts.extraHTTPHeaders && typeof opts.extraHTTPHeaders === 'object'
+      ? (Array.isArray(opts.extraHTTPHeaders)
+        ? Object.fromEntries(opts.extraHTTPHeaders.map((h: any) => [h.name, h.value]))
+        : opts.extraHTTPHeaders)
+      : null
+    const hasHeaders = !!extraHeaders && Object.keys(extraHeaders).length > 0
+    const createContext = async (browser: any): Promise<any> => {
       try {
         const contextOptions: any = { viewport }
         if (hasHeaders) contextOptions.extraHTTPHeaders = extraHeaders
         if (opts.storageState && typeof opts.storageState === 'object') contextOptions.storageState = opts.storageState
         if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
-        context = await browser.newContext(contextOptions)
+        return await browser.newContext(contextOptions)
       } catch (err: any) {
         // 录制组件异常（例如 Playwright 找不到自己 revision 的 ffmpeg）→ 降级为不录制，但把原因打出来
         if (!videoDir) throw err
         console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
         const fallbackOptions: any = { viewport }
         if (hasHeaders) fallbackOptions.extraHTTPHeaders = extraHeaders
-        context = await browser.newContext(fallbackOptions)
+        return await browser.newContext(fallbackOptions)
+      }
+    }
+    let serverClosed = false
+    let browser: any = null
+    try {
+      let context: any = null
+      if (poolingEnabled) {
+        browser = await getPooledBrowser()
+        try {
+          context = await createContext(browser)
+        } catch (err) {
+          // 崩溃自愈：浏览器 disconnected（被同进程其它 run 连坐挂掉）→ 重建实例再试一次
+          if (browser.isConnected()) throw err
+          // getPooledBrowser 对 disconnected 实例会关掉重建
+          browser = await getPooledBrowser()
+          context = await createContext(browser)
+        }
+      } else {
+        const launchTimeoutMs = Number(process.env.SMOKE_RUNNER_LAUNCH_TIMEOUT_MS) || 60000
+        browser = await chromium.launch({
+          channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
+          headless: true,
+          timeout: launchTimeoutMs,
+        })
+        context = await createContext(browser)
       }
       const page = await context.newPage()
       const base = 'http://127.0.0.1:' + port
-      await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 30000 })
+      try {
+        await page.goto(base + '/fixture.html', { waitUntil: 'load', timeout: 30000 })
+      } catch (err) {
+        // 首屏打开失败（极端环境）→ context 就地回收；非池化连浏览器一起关（旧语义）
+        try { await context.close() } catch (_err) { /* ignore */ }
+        if (!poolingEnabled) { try { await browser.close() } catch (_err) { /* ignore */ } }
+        throw err
+      }
       let closed = false
       const close = async (): Promise<void> => {
         if (closed) return
         closed = true
+        // 池化只关 context（浏览器实例留给同进程后续 run，收尾由 disposeTestbedBrowserPool 统一关）；
+        // 视频在 context 关闭时落定
         try { await context.close() } catch (_err) { /* ignore */ }
-        try { await browser.close() } catch (_err) { /* ignore */ }
+        if (!poolingEnabled) { try { await browser.close() } catch (_err) { /* ignore */ } }
         finalizeVideo()
+        serverClosed = true
         await closeServer()
       }
       return {
@@ -202,8 +266,8 @@ module.exports = defineAdapter({
         baseUrl: base,
       }
     } catch (err) {
-      try { if (browser) await browser.close() } catch (_err) { /* ignore */ }
-      await closeServer()
+      if (!poolingEnabled && browser) { try { await browser.close() } catch (_err) { /* ignore */ } }
+      if (!serverClosed) await closeServer()
       throw err
     }
   },
@@ -216,3 +280,6 @@ module.exports = defineAdapter({
     await page.reload({ waitUntil: 'load', timeout: 15000 })
   },
 })
+
+// 池化收尾钩子挂在模块导出上，不进 defineAdapter 契约面（defineAdapter 冻结对象，拷贝一份加字段）
+module.exports = Object.assign({}, testbedAdapter, { disposeTestbedBrowserPool })

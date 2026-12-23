@@ -15,6 +15,23 @@ function joinUrl(base: unknown, relative: unknown): string | null {
   return root + (rel.startsWith('/') ? rel : '/' + rel)
 }
 
+/**
+ * 拼接基座净化：--url / flow.baseUrl / 环境配置 baseUrl 带 query 或 fragment 时会被 joinUrl
+ * 静默拼坏（如 http://host/?role=coding + /?role=coding → role 值非法），这里剥掉只留 origin+path。
+ * 无 query / fragment 或解析失败时原样返回（不重写、不加尾斜杠），保证行为零变化。
+ */
+function stripBaseUrlQuery(raw: unknown): { url: string; stripped: boolean } {
+  const value = String(raw || '')
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return { url: value, stripped: false }
+  }
+  if (!parsed.search && !parsed.hash) return { url: value, stripped: false }
+  return { url: parsed.origin + parsed.pathname, stripped: true }
+}
+
 interface GotoBases {
   flowBaseUrl?: string
   launchBaseUrl?: string
@@ -33,4 +50,4 @@ function resolveGotoUrl(op: { url?: string; path?: string } | null | undefined, 
   return null
 }
 
-export { isAbsoluteUrl, joinUrl, resolveGotoUrl }
+export { isAbsoluteUrl, joinUrl, resolveGotoUrl, stripBaseUrlQuery }

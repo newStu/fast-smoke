@@ -109,7 +109,7 @@ function defineMcpTools(ctx: any): any {
           steps: { type: 'array', items: { type: 'string' }, description: '可选：显式指定步骤库文件（cwd 内相对路径，*.steps.json，可多个；只加载这些库，避免加载无关库 / 解决重名隔离）' },
           report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<reportName或flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
           reportName: { type: 'string', description: '可选：报告 / 事件流基名与报告标题（--report-name；安全文件名 [A-Za-z0-9][A-Za-z0-9._-]*；缺省 flow 名）' },
-          video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线适配器）' },
+          video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线 + Electron 线适配器都支持；失败自动降级 video:null）' },
           stepInterval: { type: 'integer', description: '可选：--step-interval <ms>，每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 video 让过程画面看得清）' },
           requireSteps: { type: 'boolean', description: '可选：--require-steps 测试场景护栏：必须有步骤库（scripts/steps/*.steps.json 或 --steps）且 flow 只允许步骤库节点 use + screenshot/log，不允许裸 op' },
           trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },

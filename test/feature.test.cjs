@@ -4,9 +4,10 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
+const { createCliHarness } = require('../test-support/cliHarness.cjs')
 
 const FEATURE_BIN = path.join(__dirname, '..', 'dist', 'bin', 'feature.cjs')
+const runFeature = createCliHarness(FEATURE_BIN)
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-feature-'))
@@ -53,9 +54,9 @@ function seedProject(t, withVideo = false) {
   return { root, outDir, manifestPath: 'a-feature.feature.json' }
 }
 
-test('feature.cjs：聚合出功能报告 + 各点详情页，验收表格与链接正确', (t) => {
+test('feature.cjs：聚合出功能报告 + 各点详情页，验收表格与链接正确', async (t) => {
   const { root, outDir, manifestPath } = seedProject(t)
-  const result = spawnSync(process.execPath, [FEATURE_BIN, manifestPath], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /A功能 功能报告 → smoke-out\/A功能\.feature\.html/)
 
@@ -75,9 +76,9 @@ test('feature.cjs：聚合出功能报告 + 各点详情页，验收表格与链
   assert.match(featureHtml, /未录制/) // 未带 --video 的报告 → 视频列占位
 })
 
-test('feature.cjs：--video 报告带 video 字段时功能行挂视频，缺视频的行显示未录制', (t) => {
+test('feature.cjs：--video 报告带 video 字段时功能行挂视频，缺视频的行显示未录制', async (t) => {
   const { root, outDir, manifestPath } = seedProject(t, true)
-  const result = spawnSync(process.execPath, [FEATURE_BIN, manifestPath], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 0, result.stderr)
   const html = fs.readFileSync(path.join(outDir, 'A功能.feature.html'), 'utf8')
   assert.match(html, /<video controls src="point-1\/video\.webm">/)
@@ -87,22 +88,22 @@ test('feature.cjs：--video 报告带 video 字段时功能行挂视频，缺视
   assert.match(detail, /point-1 冒烟报告/)
 })
 
-test('feature.cjs：缺报告的功能点列出并退出 1，不产功能报告', (t) => {
+test('feature.cjs：缺报告的功能点列出并退出 1，不产功能报告', async (t) => {
   const { root, outDir, manifestPath } = seedProject(t)
   fs.rmSync(path.join(outDir, 'point-2.json'))
-  const result = spawnSync(process.execPath, [FEATURE_BIN, manifestPath], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /point-2/)
   assert.equal(fs.existsSync(path.join(outDir, 'A功能.feature.html')), false)
 })
 
-test('feature.cjs：坏清单退出 1；--help 退出 0；未知参数退出 2', (t) => {
+test('feature.cjs：坏清单退出 1；--help 退出 0；未知参数退出 2', async (t) => {
   const root = tempDir(t)
   fs.writeFileSync(path.join(root, 'bad.json'), JSON.stringify({ kind: 'other' }))
-  const bad = spawnSync(process.execPath, [FEATURE_BIN, 'bad.json'], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const bad = await runFeature(['bad.json'], root)
   assert.equal(bad.status, 1)
-  const help = spawnSync(process.execPath, [FEATURE_BIN, '--help'], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const help = await runFeature(['--help'], root)
   assert.equal(help.status, 0)
-  const unknown = spawnSync(process.execPath, [FEATURE_BIN, 'a.json', '--nope'], { cwd: root, encoding: 'utf8', timeout: 30000 })
+  const unknown = await runFeature(['a.json', '--nope'], root)
   assert.equal(unknown.status, 2)
 })

@@ -73,7 +73,7 @@ smoke-out/<name>/stall-step<N>.png # stalled 时刻截图
 smoke-out/<name>/state-<n>.png     # live state 指令截图
 smoke-out/<name>/<shot>.png        # screenshot op
 smoke-out/<name>/trace.zip         # --trace / flow.trace
-smoke-out/<name>/video.webm        # --video（浏览器线适配器）
+smoke-out/<name>/video.webm        # --video（浏览器线适配器 recordVideo；Electron 线适配器经 src/electronVideo，attach→finalize 归位，失败降级 video:null）
 smoke-out/<name>/traffic/run-<n>/<seq>-meta.json   # 网络断言流量 meta（flow 含 api* / paramDep op 时）
 smoke-out/<name>/traffic/run-<n>/<seq>-req.body    # 请求体原始字节（完整落盘不截断；敏感头打码）
 smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # 响应体原始字节（同上）
@@ -90,6 +90,7 @@ smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # 响应体原始字节（同
 **环境配置（V3 R15：JSON profile + 原项目环境文件复用）**：CLI `--env <file>` 显式指定 JSON 环境配置；缺省自动发现 cwd 下 `smoke-env.json`，若同目录存在 `smoke-env.local.json` 则在其上覆盖（本地优先）；`--no-env` 关闭自动发现（与 `--env` 互斥）。profile 字段均可选：`envFiles`（dotenv 语法环境文件路径数组，相对 cwd，后者覆盖前者）、`baseUrl`、`headers`（对象，并入 context `extraHTTPHeaders`）、`storageState`（文件路径或 `env:<名>`）、`params`（运行时参数默认值）；未知字段校验报错。CLI `--env-file <file>`（可多次）直接读取原项目已有的环境文件（兼容 `KEY=VALUE` / 整行 `#` 注释 / 单双引号 / `export K=V`），不用新建配置。
 - 环境变量引用 `env:<名>`：可写在 profile 的 `baseUrl` / `headers` 值 / `storageState` / `params` 值里，以及 CLI 的 `--url` / `--header` 值 / `--param` 值 / `--storage-state`（整值，沿用 R8）；值内可嵌（如 `"Authorization": "Bearer env:SMOKE_TOKEN"`）。变量缺失时校验期报错，列出变量名与已加载的环境文件。
 - 优先级：显式 CLI 参数（`--url` / `--header` / `--param` / `--storage-state`）> profile（`smoke-env.local.json` > `smoke-env.json`）> flow；环境变量解析：进程环境变量（非空）> CLI `--env-file`（后者优先）> profile `envFiles`（后者优先）；步骤库参数：use 条目字段 > CLI `--param` > `SMOKE_PARAM_<NAME>` 环境变量 > profile `params` > 步骤库默认值 > 自动变量（本地环境仍高于 profile 默认）。
+- **`--url` 不要带 query / fragment（拼接基座净化）**：`--url` / 环境配置 `baseUrl` / flow `baseUrl` 任一带了 query 或 fragment，进 runner 时都会被剥离只留 origin+path 做拼接基座（否则与 flow 里带 query 的 `path` / `url` 拼接会拼坏，如 `http://host/?role=coding` + `/?role=coding` → `role` 值非法），stderr 打一行「已剥离」提示（只显示剥离后 URL，不回显原始 query，防值泄漏）。
 - 合并后的 headers 与 `--header` 同语义（同名大小写不敏感覆盖，CLI 胜 profile），报告 `extraHeaders` 只记头名、值 `***`；环境配置解析结果不落盘、不进报告 / 事件流 / stderr。
 
 **preflight 重试与跳过（V3 R9）**：远程线可达性预检默认有限退避重试（共 3 次，退避 500ms 起步逐次加倍）；瞬时抖动不再直接判 ENV-ERROR。失败 `envChecks[].hint` 按错误分类给修复提示（DNS 解析失败 / 连接被拒 / 连接超时 / TLS 证书问题 / 网关 5xx），并注明已重试次数。`--skip-preflight` 逃生口：跳过 preflight 正常跑功能流程，报告 `envChecks` 带跳过标注 `{ check: 'preflight', ok: true, skipped: true, hint: '--skip-preflight 已跳过预检' }`。

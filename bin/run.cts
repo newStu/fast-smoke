@@ -17,6 +17,7 @@ import { formatValidationErrors } from '../src/flowSchema.cjs'
 import { parseHeaderPair, type HeaderEntry } from '../src/lib/headers.cjs'
 import { loadEnvConfig, expandEnvRefs, wholeEnvRefName, mergeHeaderEntries } from '../src/lib/envConfig.cjs'
 import { ABSOLUTE_URL_RE, SAFE_FILE_NAME_RE } from '../src/lib/patterns.cjs'
+import { stripBaseUrlQuery } from '../src/lib/navigation.cjs'
 
 const STEPS_DIR = 'scripts/steps'
 
@@ -328,6 +329,12 @@ async function main(argv: string[]): Promise<number> {
       return 1
     }
     cliUrl = resolved
+    // --url 带了 query / fragment 会被 joinUrl 静默拼坏（role 类值非法被前端归回默认窗口），进拼接前剥掉
+    const strippedUrl = stripBaseUrlQuery(cliUrl)
+    if (strippedUrl.stripped) {
+      process.stderr.write('[smoke-run] --url 带 query/fragment，已剥离（只留 origin+path 做拼接基座）: ' + strippedUrl.url + '\n')
+      cliUrl = strippedUrl.url
+    }
   }
   const cliHeaders: HeaderEntry[] = []
   for (const header of parsed.headers) {
@@ -418,7 +425,21 @@ async function main(argv: string[]): Promise<number> {
     if (parsed.adapter) {
       adapter = loadAdapter(path.resolve(cwd, parsed.adapter))
     } else {
-      const profileBase = envConfig.baseUrl
+      let profileBase = envConfig.baseUrl
+      if (profileBase) {
+        const strippedProfile = stripBaseUrlQuery(profileBase)
+        if (strippedProfile.stripped) {
+          process.stderr.write('[smoke-run] 环境配置 baseUrl 带 query/fragment，已剥离（只留 origin+path 做拼接基座）: ' + strippedProfile.url + '\n')
+          profileBase = strippedProfile.url
+        }
+      }
+      if (flow.baseUrl) {
+        const strippedFlow = stripBaseUrlQuery(flow.baseUrl)
+        if (strippedFlow.stripped) {
+          process.stderr.write('[smoke-run] flow.baseUrl 带 query/fragment，已剥离（只留 origin+path 做拼接基座）: ' + strippedFlow.url + '\n')
+          flow.baseUrl = strippedFlow.url
+        }
+      }
       const remoteBase = cliUrl || profileBase || flow.baseUrl
       if (!remoteBase) {
         process.stderr.write('[smoke-run] 远程线需要 --url <baseUrl>、环境配置 baseUrl 或 flow 里写 baseUrl（项目适配器线用 --adapter）\n')

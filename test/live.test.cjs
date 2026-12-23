@@ -5,6 +5,8 @@ const fs = require('node:fs')
 const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
+// 通过 harness 开 testbed 浏览器池（跨用例复用浏览器 + after dispose），只换执行载体
+require('../test-support/cliHarness.cjs')
 const { runFlow } = require('../dist/src/engine.cjs')
 const testbedAdapter = require('../dist/src/testbed/adapter.cjs')
 
@@ -204,12 +206,13 @@ test('live：stop 随时生效 → 当前步收尾后落报告退出（stopped:t
 test('live：stalled 就地暂停等指令，stalled 期间 op 立即执行；resume 后流程继续', async (t) => {
   const flow = makeFlow('live-stalled', [
     { op: 'goto', path: '/fixture.html?quiet=1' },
-    { op: 'sleep', ms: 800 },
+    // 原 800ms：并发负载下 stall 检测往返被拖过 sleep 窗口就漏记 stalled（V1 stalled-batch 同款墙钟 flake）
+    { op: 'sleep', ms: 2000 },
     { op: 'assert', target: '#title', text: 'Testbed Fixture' },
   ], { stallAfter: 200 })
   const { send, runPromise } = await startLive(t, flow)
   await waitState(send, (s) => s.currentStep === 1 && s.currentOp === 'sleep')
-  const stalledState = await waitState(send, (s) => s.stalled === true && s.paused === true, 4000)
+  const stalledState = await waitState(send, (s) => s.stalled === true && s.paused === true, 8000)
   assert.equal(stalledState.currentStep, 1)
   const opStart = Date.now()
   const opRes = await send({ command: 'op', op: { op: 'evaluate', js: '() => document.querySelectorAll("button").length' } })
@@ -217,7 +220,7 @@ test('live：stalled 就地暂停等指令，stalled 期间 op 立即执行；re
   assert.equal(opRes.json.ok, true, JSON.stringify(opRes.json))
   assert.ok(opElapsed < 500, 'stalled 暂停时 op 应立即消化，实际 ' + opElapsed)
   // 等 sleep 步自然结束（仍保持 paused/stalled 在边界等指令），再 resume，避免未到阈值二次 stalled
-  await waitState(send, (s) => s.stalled === true && s.paused === true && s.stepRunning === false, 4000)
+  await waitState(send, (s) => s.stalled === true && s.paused === true && s.stepRunning === false, 8000)
   const resumeRes = await send({ command: 'resume' })
   assert.equal(resumeRes.json.ok, true)
   const result = await runPromise

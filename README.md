@@ -55,7 +55,7 @@ AI 的角色只有写和看两端（读随包 `smoke-flow` skill 或 MCP）：�
 | 重跑 / 回归 | 每遍重新烧模型、重新操作 | 0 token，一条命令重跑 |
 | 失败排查 / 稳定性 | 模型现场再点一遍，大输出塞回上下文 | 失败自动存截图 + DOM 摘要 + console 错误；`--live` 现场插 op 试探、`--trace` 回放；`--repeat 3` 机器判 flaky |
 
-**线上 / 已部署环境**：零项目文件直连测试环境——`--url` 指定地址；登录态用 `--save-state` / `--storage-state` 复用（支持 `env:<名>`）；`--header` 注入鉴权头（报告只记头名、值 `***`）；地址与凭据放 `smoke-env.json`（`env:<名>` 引用环境变量、可直接复用原项目 dotenv、报告不出现明文）；跑前自动可达性预检（退避重试 3 次，失败退 `2` 并给 hint，可 `--skip-preflight` 跳过）；`--dry-run` / `mock` / `--trace` / `--repeat` / `--report` 全可用。
+**线上 / 已部署环境**：零项目文件直连测试环境——`--url` 指定地址（**不要带 query / fragment**：带了会被剥离只留 origin+path 做拼接基座，stderr 有一行「已剥离」提示，避免与 flow 里带 query 的 `path` 拼坏）；登录态用 `--save-state` / `--storage-state` 复用（支持 `env:<名>`）；`--header` 注入鉴权头（报告只记头名、值 `***`）；地址与凭据放 `smoke-env.json`（`env:<名>` 引用环境变量、可直接复用原项目 dotenv、报告不出现明文）；跑前自动可达性预检（退避重试 3 次，失败退 `2` 并给 hint，可 `--skip-preflight` 跳过）；`--dry-run` / `mock` / `--trace` / `--repeat` / `--report` 全可用。
 
 **协作模式（开发 · 测试 · AI）**：
 
@@ -156,7 +156,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 | `... --repeat 3` | 连跑 3 遍判 flaky（验收用） |
 | `... --trace` | 产 `trace.zip`（`npx playwright show-trace` 回放） |
 | `... --live` | 交互模式：卡死时暂停、`state` / 插 `op` / `resume` |
-| `... --video --step-interval 800` | 录过程视频 `video.webm` |
+| `... --video --step-interval 800` | 录过程视频 `video.webm`（浏览器线 + Electron 线适配器；失败降级不录制） |
 | `... --url <baseUrl>` | 远程线：零项目文件直连测试环境（`--skip-preflight` 跳过预检） |
 | `... --param k=v` / `--header "K: V"` | 运行时参数 / 注入 context 请求头（报告只记头名，值 `***`） |
 | `... --env <profile>` / `--env-file <file>` / `--no-env` | 环境配置 profile / 复用原项目 dotenv / 关闭自动发现 |
@@ -175,7 +175,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 ## 给 AI 用
 
-**1. 装 skill（装包即自动）**：`npm i -D fast-smoke` 的 postinstall 按项目足迹落点——有 `.claude/` 装完整 skill 到 `.claude/skills/smoke-flow/`；有 `AGENTS.md` / `.cursor/` / Copilot / `GEMINI.md` 写指向包内 skill 的指针区块；都没检测到默认装 Claude Code。手动管理用 `npx smoke-skill`（`--target` / `--skills-dir` / `--print` / `--force`）。
+**1. 装 skill（装包即自动）**：`npm i -D fast-smoke` 的 postinstall 按项目足迹落点——有 `.claude/` 装完整 skill 到 `.claude/skills/smoke-flow/`（SKILL.md 高频主流程 + `references/` 九个按需参考：契约速查 / 步骤库 / 网络断言 / 场景配方 / 交付选项 / 远程线 / 排查 / live / MCP，AI 按任务取用不整包进上下文）；有 `AGENTS.md` / `.cursor/` / Copilot / `GEMINI.md` 写指向包内 skill 的指针区块；都没检测到默认装 Claude Code。手动管理用 `npx smoke-skill`（`--target` / `--skills-dir` / `--print` / `--force`）。
 
 **2. 接 MCP（可选，推荐）**：
 

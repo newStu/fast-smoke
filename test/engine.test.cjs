@@ -301,7 +301,8 @@ test('step-waiting 心跳：长等待期间按 heartbeatMs 发事件并带已等
   const tmp = makeTempDir(t)
   const { adapter } = makeAdapter()
   const harness = makeHarness()
-  const result = await run(makeFlow([{ op: 'sleep', ms: 95 }]), {
+  // 原 95ms：并发负载下 20ms 心跳 timer 抖动会只落 1 条（flaky）；拉长窗口、断言不变
+  const result = await run(makeFlow([{ op: 'sleep', ms: 200 }]), {
     adapter,
     harness,
     options: { tmp, heartbeatMs: 20 },

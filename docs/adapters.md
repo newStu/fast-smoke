@@ -21,7 +21,9 @@ module.exports = defineAdapter({
 
   async launch({ flow, keep, mode, video, outDir }) { // 起浏览器 / Electron，返回已连且就绪的 Playwright page
     // video:true 时浏览器线适配器给 context 加 recordVideo:{ dir:<outDir>/video-tmp, size:viewport }，
-    // close() 里 context 关闭后把最新 webm 归位为 <outDir>/video.webm；Electron 适配器忽略 video
+    // close() 里 context 关闭后把最新 webm 归位为 <outDir>/video.webm；Electron 线适配器
+    // attach src/electronVideo 的 attachElectronVideo({ page, outDir, electronApp })，
+    // close() 里 electron 关闭前 await finalize() 归位（任何失败降级 video:null 不判环境错）
     return { page, close: async () => {}, baseUrl }
   },
 
@@ -41,9 +43,19 @@ module.exports = defineAdapter({
 
 照契约改写 `launch` 即可（公共核不感知项目类型）：
 
-- **Electron**：用 `playwright-core` 的 `_electron.launch({ args: [...] })` 起应用（临时 `--user-data-dir`），等首窗就绪后返回 `page`；`close()` 里杀整棵进程树 + 清临时目录。截图优先走 `webContents.capturePage()`（CDP 截图在离屏 / 遮挡节流时可能挂死）。
+- **Electron**：用 `playwright-core` 的 `_electron.launch({ args: [...] })` 起应用（临时 `--user-data-dir`），等首窗就绪后返回 `page`；`close()` 里杀整棵进程树 + 清临时目录。截图优先走 `webContents.capturePage()`（CDP 截图在离屏 / 遮挡节流时可能挂死）。`--video` 过程录制用公共 helper `src/electronVideo.cts`（CDP screencast 主路线 + capturePage 采样兜底，见「Electron 线录屏」）。
 - **dev server**：在 `preflight()` 里探测端口 / 接口可达；`launch()` 里用 `chromium.launch({ channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge', headless: true })` 打开页面。
 - **登录态**：`launch` 里 `newContext({ storageState })` 注入、`close()` 前 `context.storageState({ path })` 存出（远程线内置适配器已支持 `--storage-state` / `--save-state`）。
+
+### Electron 线录屏（--video，src/electronVideo.cts）
+
+`recordVideo` 不适用 Electron context，过程录制由公共 helper 承接（2026-12-23，通用冒烟流程Electron线录屏方案）：
+
+- **接入**：适配器 `launch(opts)` 里 `opts.video === true` 时 `attachElectronVideo({ page, outDir: opts.outDir, electronApp })`（`electronApp` 供 capturePage 兜底）；`close()` 里 **electron 关闭前** `await video.finalize()`（stopScreencast / capturePage 要活着的 app）。
+- **路线**：主路线 CDP `Page.startScreencast`（jpeg 帧 + ack，≈20fps / ≈1MB per 10s，P1 spike 实测）；`newCDPSession` / `startScreencast` 抛错退 `webContents.capturePage()` 250ms 定时采样（`invalidate()` 排帧防陈旧画面）。
+- **帧缓冲落盘不落内存**：帧追加进 `<outDir>/.video-frames.mjpeg` 临时文件（WriteStream 背压丢帧 + 512MB 总量上限），finalize 时整文件 pipe 进 playwright 精简 ffmpeg 编 webm。该构建 `-i -` 不可用必须 `pipe:0`、输出要显式 `-f webm`（临时文件扩展名猜不出 muxer）、无 png / vp8 / libx264——帧统一 JPEG。
+- **fps**：按帧到达时间戳取平均帧率钳 [1,30]，产物时长 ≈ 真实墙钟。
+- **降级口径**：任何一步失败 `finalize()` 返回 `null`、stderr 一行提示，绝不 throw；repeat 每遍覆盖同一 `video.webm`、`--keep` 不归位（对齐浏览器线）。
 
 ## 远程线（内置适配器）
 

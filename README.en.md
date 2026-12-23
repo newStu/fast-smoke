@@ -55,7 +55,7 @@ It cannot replace testing judgment: what to test, where the edges are, what bloc
 | Re-runs / regression | Burns model tokens again every run and re-operates the UI | 0 tokens, one command |
 | Failure triage / stability | Model re-clicks in place, dumps large output back into context | Auto-saves failing-step screenshot + DOM summary + console errors; `--live` probes with ad-hoc ops, `--trace` replays; `--repeat 3` machine-judged flaky check |
 
-**Online / deployed environments**: no project files needed — point `--url` at the environment; reuse login with `--save-state` / `--storage-state` (supports `env:<NAME>`); inject auth headers via `--header` (reports record header names only, values masked as `***`); put URL and credentials in `smoke-env.json` (`env:<NAME>` references, reuse the project's existing dotenv, no plaintext in reports); reachability preflight before running (3 backoff retries, exit `2` with hints on failure, skippable via `--skip-preflight`); `--dry-run` / `mock` / `--trace` / `--repeat` / `--report` all work.
+**Online / deployed environments**: no project files needed — point `--url` at the environment (**no query / fragment in `--url`**: if present it is stripped, keeping only origin+path as the join base, with a single “stripped” notice on stderr — this avoids corrupting joins against flow `path` values that carry their own query); reuse login with `--save-state` / `--storage-state` (supports `env:<NAME>`); inject auth headers via `--header` (reports record header names only, values masked as `***`); put URL and credentials in `smoke-env.json` (`env:<NAME>` references, reuse the project's existing dotenv, no plaintext in reports); reachability preflight before running (3 backoff retries, exit `2` with hints on failure, skippable via `--skip-preflight`); `--dry-run` / `mock` / `--trace` / `--repeat` / `--report` all work.
 
 **Collaboration (dev · QA · AI)**:
 
@@ -154,7 +154,7 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 | `... --repeat 3` | Run 3 times and compare verdicts (flakiness check) |
 | `... --trace` | Write `trace.zip` (replay with `npx playwright show-trace`) |
 | `... --live` | Interactive mode: pause on stall, `state` / inject `op` / `resume` |
-| `... --video --step-interval 800` | Record `video.webm` |
+| `... --video --step-interval 800` | Record `video.webm` (browser & Electron adapters; degrades to no recording on failure) |
 | `... --url <baseUrl>` | Remote line: zero project files against a test environment (`--skip-preflight` skips the probe) |
 | `... --param k=v` / `--header "Name: value"` | Runtime params / injected context request headers (reports keep names only, values `***`) |
 | `... --env <profile>` / `--env-file <file>` / `--no-env` | Environment profile / reuse existing project dotenv / disable auto-discovery |

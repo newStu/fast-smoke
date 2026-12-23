@@ -72,7 +72,7 @@ smoke-out/<name>/stall-step<N>.png # stall screenshot
 smoke-out/<name>/state-<n>.png     # live state screenshot
 smoke-out/<name>/<shot>.png        # screenshot op
 smoke-out/<name>/trace.zip         # --trace / flow.trace
-smoke-out/<name>/video.webm        # --video (browser adapters)
+smoke-out/<name>/video.webm        # --video (browser adapters recordVideo; Electron adapters via src/electronVideo attach→finalize, degrade to video:null on failure)
 smoke-out/<name>/traffic/run-<n>/<seq>-meta.json   # network assertion traffic meta (flow with api* / paramDep ops)
 smoke-out/<name>/traffic/run-<n>/<seq>-req.body    # raw request body bytes (complete, no truncation; sensitive headers masked)
 smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # raw response body bytes (same)
@@ -90,6 +90,7 @@ smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # raw response body bytes (sa
 - Env references `env:<NAME>`: allowed in profile `baseUrl` / `headers` values / `storageState` / `params` values and in CLI `--url` / `--header` values / `--param` values / `--storage-state` (whole value, as in R8); embeddable inside a string (e.g. `"Authorization": "Bearer env:SMOKE_TOKEN"`). Missing variables fail validation with the variable name and the loaded env files listed.
 - Precedence: explicit CLI flags (`--url` / `--header` / `--param` / `--storage-state`) > profile (`smoke-env.local.json` > `smoke-env.json`) > flow; env variable resolution: process environment (non-empty) > CLI `--env-file` (later wins) > profile `envFiles` (later wins); step-library params: use-entry field > CLI `--param` > `SMOKE_PARAM_<NAME>` env > profile `params` > step default > auto vars (local environment still beats profile defaults).
 - Merged headers behave like `--header` (case-insensitive later values win; CLI beats profile); report `extraHeaders` keeps names only, values always `***`; resolved env config values are never written to disk or into reports / events / stderr.
+- **Do not put a query / fragment in `--url` (join-base sanitization)**: if `--url`, profile `baseUrl`, or flow `baseUrl` carries a query or fragment, the runner strips it on entry and keeps only origin+path as the join base (otherwise joining against a flow `path` that itself has a query corrupts values, e.g. `http://host/?role=coding` + `/?role=coding` → invalid `role`); stderr prints a single "stripped" notice (showing only the stripped URL, never echoing the raw query, to avoid leaking values).
 
 **Preflight retry & skip (V3 R9)**: the remote-line reachability preflight retries with limited backoff by default (3 attempts total, backoff starting at 500ms); transient blips no longer fail as ENV-ERROR immediately. A failing `envChecks[].hint` classifies the error with a fix hint (DNS resolution / connection refused / connect timeout / TLS certificate / gateway 5xx) and states how many attempts were made. `--skip-preflight` is the escape hatch: the functional run proceeds without preflight and the report `envChecks` carries the skip marker `{ check: 'preflight', ok: true, skipped: true, hint: '--skip-preflight 已跳过预检' }`.
 

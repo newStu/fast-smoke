@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { createCliHarness } = require('../test-support/cliHarness.cjs')
 const {
   SKILL_REL,
   MARKER_START,
@@ -19,6 +20,7 @@ const {
 
 const SKILL_BIN = path.join(__dirname, '..', 'dist', 'bin', 'install-skill.cjs')
 const INIT_BIN = path.join(__dirname, '..', 'dist', 'bin', 'init.cjs')
+const runSkill = createCliHarness(SKILL_BIN)
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-skill-target-'))
@@ -27,12 +29,7 @@ function tempDir(t) {
 }
 
 function runCli(args, cwd, extraEnv = {}) {
-  return spawnSync(process.execPath, [SKILL_BIN, ...args], {
-    cwd,
-    encoding: 'utf8',
-    timeout: 30000,
-    env: { ...process.env, ...extraEnv },
-  })
+  return runSkill(args, cwd, { env: extraEnv })
 }
 
 test('skill 落点检测：按项目现有足迹（.claude / AGENTS.md / .cursor / copilot-instructions / GEMINI.md）', (t) => {
@@ -188,8 +185,8 @@ test('--target all / 显式目标 / --skills-dir / 未知目标', (t) => {
   assert.match(bad.error, /未知的安装目标: nope/)
 })
 
-test('smoke-skill CLI：--print / 检测输出实际安装路径 / --target / 未知目标退 2', (t) => {
-  const source = spawnSync(process.execPath, [SKILL_BIN, '--print'], { encoding: 'utf8', timeout: 30000 })
+test('smoke-skill CLI：--print / 检测输出实际安装路径 / --target / 未知目标退 2', async (t) => {
+  const source = await runSkill(['--print'])
   assert.equal(source.status, 0)
   assert.equal(source.stdout.trim(), skillSource())
   assert.equal(fs.existsSync(source.stdout.trim()), true)
@@ -197,7 +194,7 @@ test('smoke-skill CLI：--print / 检测输出实际安装路径 / --target / �
   const dir = tempDir(t)
   fs.mkdirSync(path.join(dir, '.cursor'))
   fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# agents\n', 'utf8')
-  const res = runCli([], dir)
+  const res = await runCli([], dir)
   assert.equal(res.status, 0, res.stderr)
   assert.match(res.stdout, /检测到客户端足迹: agents, cursor/)
   assert.match(res.stdout, /已更新指针区块 → AGENTS\.md/)
@@ -205,27 +202,27 @@ test('smoke-skill CLI：--print / 检测输出实际安装路径 / --target / �
   assert.match(res.stdout, /安装完成：AGENTS\.md、\.cursor\/rules\/smoke-flow\.mdc/)
   assert.equal(fs.existsSync(path.join(dir, SKILL_REL)), false)
 
-  const explicit = runCli(['--target', 'claude'], dir)
+  const explicit = await runCli(['--target', 'claude'], dir)
   assert.equal(explicit.status, 0, explicit.stderr)
   assert.match(explicit.stdout, /指定目标: claude/)
   assert.match(explicit.stdout, /已安装 skill → \.claude\/skills\/smoke-flow\/SKILL\.md/)
   assert.match(explicit.stdout, /安装完成：\.claude\/skills\/smoke-flow\/SKILL\.md/)
 
-  const bad = runCli(['--target', 'nope'], dir)
+  const bad = await runCli(['--target', 'nope'], dir)
   assert.equal(bad.status, 2)
   assert.match(bad.stderr, /未知的安装目标/)
 })
 
-test('postinstall：按目标项目足迹自动安装（非 Claude 项目也能落到对应位置）', (t) => {
+test('postinstall：按目标项目足迹自动安装（非 Claude 项目也能落到对应位置）', async (t) => {
   const dir = tempDir(t)
   fs.mkdirSync(path.join(dir, '.cursor'))
   fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# 项目 agent 规范\n', 'utf8')
-  const res = runCli(['--postinstall'], path.join(__dirname, '..'), { INIT_CWD: dir })
+  const res = await runCli(['--postinstall'], path.join(__dirname, '..'), { INIT_CWD: dir })
   assert.equal(res.status, 0, res.stderr)
   assert.equal(fs.existsSync(path.join(dir, '.cursor', 'rules', 'smoke-flow.mdc')), true)
   assert.ok(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8').includes(POINTER_BLOCK))
   // 包自身 cwd 不写任何东西（postinstallTarget 返回 null）
-  const self = runCli(['--postinstall'], path.join(__dirname, '..'), { INIT_CWD: path.join(__dirname, '..') })
+  const self = await runCli(['--postinstall'], path.join(__dirname, '..'), { INIT_CWD: path.join(__dirname, '..') })
   assert.equal(self.status, 0)
   assert.equal(self.stdout, '')
 })

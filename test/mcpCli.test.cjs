@@ -5,9 +5,11 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { createCliHarness } = require('../test-support/cliHarness.cjs')
 
 const MCP_BIN = path.join(__dirname, '..', 'dist', 'bin', 'mcp.cjs')
 const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
+const runMcp = createCliHarness(MCP_BIN)
 
 function writeFile(root, rel, content) {
   const abs = path.join(root, rel)
@@ -293,15 +295,14 @@ test('bin/mcp.cjs：--cwd 钉死项目根——从别的 cwd 启动也只看 --c
   assert.deepEqual(list.flows.map((f) => f.name), ['pinned-flow'])
   assert.equal(typeof list.pageBaseUrl, 'string')
 
-  // 缺目录 / 未知参数 → 退出 1
-  const missing = await runMcpSession(elsewhere, [], ['--cwd', path.join(project, 'nope')])
-  assert.equal(missing.code, 1)
+  // 缺目录 / 未知参数 / --help：参数面不涉 stdio，走进程内 harness；stdio 会话仍保留真进程 spawn
+  const missing = await runMcp(['--cwd', path.join(project, 'nope')], elsewhere)
+  assert.equal(missing.status, 1)
   assert.match(missing.stderr, /--cwd 不是目录/)
-  const unknown = await runMcpSession(elsewhere, [], ['--nope'])
-  assert.equal(unknown.code, 1)
+  const unknown = await runMcp(['--nope'], elsewhere)
+  assert.equal(unknown.status, 1)
   assert.match(unknown.stderr, /未知参数/)
-  const { spawnSync } = require('node:child_process')
-  const help = spawnSync(process.execPath, [MCP_BIN, '--help'], { cwd: elsewhere, encoding: 'utf8' })
+  const help = await runMcp(['--help'], elsewhere)
   assert.equal(help.status, 0)
   assert.match(help.stdout, /用法: node bin\/mcp\.cjs \[--cwd <项目根>\]/)
 })

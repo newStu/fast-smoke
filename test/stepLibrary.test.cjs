@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
+const { runCliInProcess } = require('../test-support/cliHarness.cjs')
 const {
   validateStepLibrary,
   mergeStepLibraries,
@@ -12,7 +12,6 @@ const {
   describeStepLibrary,
 } = require('../dist/src/lib/stepLibrary.cjs')
 
-const RUNNER_BIN = path.join(__dirname, '..', 'dist', 'bin', 'run.cjs')
 const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
 
 function makeLibrary() {
@@ -159,7 +158,7 @@ function tempDir(t) {
 }
 
 function runCli(args, cwd) {
-  return spawnSync(process.execPath, [RUNNER_BIN, ...args], { cwd, encoding: 'utf8', timeout: 60000 })
+  return runCliInProcess(args, cwd)
 }
 
 function writeCliFixtures(dir) {
@@ -200,10 +199,10 @@ function writeCliFixtures(dir) {
   }))
 }
 
-test('CLI 步骤库：--steps + use 组合 + 默认参数 + 自动变量（lastFile / pageUrl）跑通 testbed', (t) => {
+test('CLI 步骤库：--steps + use 组合 + 默认参数 + 自动变量（lastFile / pageUrl）跑通 testbed', async (t) => {
   const tmp = tempDir(t)
   writeCliFixtures(tmp)
-  const result = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', 'flow.json'], tmp)
+  const result = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', 'flow.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /steps-upload PASS exit=0/)
   const events = result.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
@@ -213,32 +212,32 @@ test('CLI 步骤库：--steps + use 组合 + 默认参数 + 自动变量（lastF
   assert.match(logStep.detail, /url=http:\/\/127\.0\.0\.1:\d+\/fixture\.html/)
 })
 
-test('CLI 步骤库：--param 覆盖默认值（换文件 / 换表单值）', (t) => {
+test('CLI 步骤库：--param 覆盖默认值（换文件 / 换表单值）', async (t) => {
   const tmp = tempDir(t)
   writeCliFixtures(tmp)
   fs.writeFileSync(path.join(tmp, 'mine.txt'), 'my-file')
   const steps = JSON.parse(fs.readFileSync(path.join(tmp, 'steps.json'), 'utf8'))
   steps.steps['verify-uploaded'].params.file = 'mine.txt'
   fs.writeFileSync(path.join(tmp, 'steps-override.json'), JSON.stringify(steps))
-  const result = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', '--steps', 'steps-override.json', 'flow.json'], tmp)
+  const result = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', '--steps', 'steps-override.json', 'flow.json'], tmp)
   // 重名步骤在两个文件里 → 报错（预期行为）
   assert.equal(result.status, 1)
   assert.match(result.stderr, /重复定义/)
 
   // 单文件 + --param 覆盖
-  const result2 = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', '--param', 'file=mine.txt', 'flow.json'], tmp)
+  const result2 = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', '--param', 'file=mine.txt', 'flow.json'], tmp)
   assert.equal(result2.status, 0, result2.stderr)
   assert.match(result2.stdout, /uploaded:mine\.txt/)
 })
 
-test('CLI 步骤库：requires 未满足 / 缺必填参数 → 校验失败退出 1（带路径）', (t) => {
+test('CLI 步骤库：requires 未满足 / 缺必填参数 → 校验失败退出 1（带路径）', async (t) => {
   const tmp = tempDir(t)
   writeCliFixtures(tmp)
   fs.writeFileSync(path.join(tmp, 'bad-order.json'), JSON.stringify({
     kind: 'smoke-flow', version: 1, name: 'steps-bad-order', target: 'testbed',
     steps: [{ op: 'goto', path: '/fixture.html' }, { use: 'verify-uploaded' }],
   }))
-  const badOrder = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', 'bad-order.json'], tmp)
+  const badOrder = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps.json', 'bad-order.json'], tmp)
   assert.equal(badOrder.status, 1)
   assert.match(badOrder.stderr, /步骤展开失败/)
   assert.match(badOrder.stderr, /需要先执行前置步骤 "pick-file"/)
@@ -250,21 +249,21 @@ test('CLI 步骤库：requires 未满足 / 缺必填参数 → 校验失败退�
   fs.writeFileSync(path.join(tmp, 'flow-need.json'), JSON.stringify({
     kind: 'smoke-flow', version: 1, name: 'steps-need', target: 'testbed', steps: [{ use: 'need' }],
   }))
-  const missing = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps-null.json', 'flow-need.json'], tmp)
+  const missing = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'steps-null.json', 'flow-need.json'], tmp)
   assert.equal(missing.status, 1)
   assert.match(missing.stderr, /缺少参数 "file"/)
 })
 
-test('CLI 步骤库：--list-steps 列出可选项退出 0；flow 用 use 但没找到步骤库报提示', (t) => {
+test('CLI 步骤库：--list-steps 列出可选项退出 0；flow 用 use 但没找到步骤库报提示', async (t) => {
   const tmp = tempDir(t)
   writeCliFixtures(tmp)
-  const listed = runCli(['--steps', 'steps.json', '--list-steps'], tmp)
+  const listed = await runCli(['--steps', 'steps.json', '--list-steps'], tmp)
   assert.equal(listed.status, 0, listed.stderr)
   assert.match(listed.stdout, /pick-file — 上传一个文件/)
   assert.match(listed.stdout, /params: file（默认 upload-a\.txt）/)
   assert.match(listed.stdout, /requires: pick-file/)
 
-  const noSteps = runCli(['--adapter', TESTBED_ADAPTER, 'flow.json'], tmp)
+  const noSteps = await runCli(['--adapter', TESTBED_ADAPTER, 'flow.json'], tmp)
   assert.equal(noSteps.status, 1)
   assert.match(noSteps.stderr, /没找到步骤库：.*--steps <file>.*scripts\/steps/)
 })

@@ -40,6 +40,17 @@ test('install-skill：装入 .claude/skills/smoke-flow/SKILL.md，已存在默�
   assert.equal(first.installed, true)
   const dst = path.join(dir, SKILL_REL)
   assert.equal(fs.readFileSync(dst, 'utf8'), pkgSkill)
+  // SKILL.md 拆出 references/ 按需加载后，装包要把参考文件一起带上
+  const pkgRefDir = path.join(path.dirname(skillSource()), 'references')
+  const pkgRefs = fs.readdirSync(pkgRefDir).filter((f) => f.endsWith('.md'))
+  assert.ok(pkgRefs.length > 0, '包内应有 references/*.md')
+  for (const f of pkgRefs) {
+    assert.equal(
+      fs.readFileSync(path.join(dir, '.claude', 'skills', 'smoke-flow', 'references', f), 'utf8'),
+      fs.readFileSync(path.join(pkgRefDir, f), 'utf8'),
+      'references/' + f + ' 应随 SKILL.md 一起安装',
+    )
+  }
 
   fs.writeFileSync(dst, 'edited by user', 'utf8')
   const second = installSkill(dir)

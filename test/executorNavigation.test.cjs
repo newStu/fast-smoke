@@ -2,7 +2,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { defineAdapter, isAdapterShape, assertExecutorShape, EXECUTOR_METHODS } = require('../dist/src/executor.cjs')
-const { resolveGotoUrl, joinUrl, isAbsoluteUrl } = require('../dist/src/lib/navigation.cjs')
+const { resolveGotoUrl, joinUrl, isAbsoluteUrl, stripBaseUrlQuery } = require('../dist/src/lib/navigation.cjs')
 const { buildKeyCombo } = require('../dist/src/executors/playwright.cjs')
 
 test('defineAdapter：契约校验、默认 preflight、可选 castLocale / baseUrl', async () => {
@@ -57,6 +57,20 @@ test('resolveGotoUrl：绝对 URL 原样、相对 path/url 拼 base、优先级 
   assert.equal(resolveGotoUrl({ path: '/a' }, { adapterBaseUrl: 'http://adapter' }), 'http://adapter/a')
   assert.equal(resolveGotoUrl({ path: '/a' }, {}), null)
   assert.equal(resolveGotoUrl({ url: 'relative' }, {}), null)
+})
+
+test('stripBaseUrlQuery：拼接基座剥 query/fragment，干净 URL 原样返回', () => {
+  assert.deepEqual(stripBaseUrlQuery('http://host/?role=coding'), { url: 'http://host/', stripped: true })
+  assert.deepEqual(stripBaseUrlQuery('http://host?role=coding'), { url: 'http://host/', stripped: true })
+  assert.deepEqual(stripBaseUrlQuery('https://h:8443/app/#frag'), { url: 'https://h:8443/app/', stripped: true })
+  assert.deepEqual(stripBaseUrlQuery('https://h:8443/app?a=1#frag'), { url: 'https://h:8443/app', stripped: true })
+  // 无 query / fragment：原样返回，不重写、不加尾斜杠（行为零变化）
+  assert.deepEqual(stripBaseUrlQuery('http://host'), { url: 'http://host', stripped: false })
+  assert.deepEqual(stripBaseUrlQuery('http://host/'), { url: 'http://host/', stripped: false })
+  assert.deepEqual(stripBaseUrlQuery('http://host/app/page'), { url: 'http://host/app/page', stripped: false })
+  // 解析失败 / 空值：原样返回交给后续 URL 校验报错
+  assert.deepEqual(stripBaseUrlQuery('not-a-url'), { url: 'not-a-url', stripped: false })
+  assert.deepEqual(stripBaseUrlQuery(''), { url: '', stripped: false })
 })
 
 test('buildKeyCombo：modifiers 顺序 + Ctrl 归一为 Control', () => {

@@ -5,10 +5,12 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const http = require('node:http')
-const { spawn, spawnSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
+const { createCliHarness } = require('../test-support/cliHarness.cjs')
 const { parseArgs } = require('../dist/bin/report.cjs')
 
 const REPORT_BIN = path.join(__dirname, '..', 'dist', 'bin', 'report.cjs')
+const runReport = createCliHarness(REPORT_BIN)
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-report-cli-'))
@@ -82,11 +84,11 @@ test('smoke-report CLI：起本机只读报告列表服务，打印地址并能�
   assert.equal(badStatus, 403)
 })
 
-test('smoke-report CLI：--help 退出 0；非法参数退出 1', () => {
-  const help = spawnSync(process.execPath, [REPORT_BIN, '--help'], { encoding: 'utf8', timeout: 30000 })
+test('smoke-report CLI：--help 退出 0；非法参数退出 1', async () => {
+  const help = await runReport(['--help'])
   assert.equal(help.status, 0)
   assert.match(help.stdout, /用法: smoke-report/)
-  const bad = spawnSync(process.execPath, [REPORT_BIN, '--port', 'abc'], { encoding: 'utf8', timeout: 30000 })
+  const bad = await runReport(['--port', 'abc'])
   assert.equal(bad.status, 1)
   assert.match(bad.stderr, /0–65535/)
 })

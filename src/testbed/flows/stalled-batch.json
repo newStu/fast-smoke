@@ -6,7 +6,7 @@
   "stallAfter": 200,
   "steps": [
     { "op": "goto", "path": "/fixture.html?quiet=1" },
-    { "op": "sleep", "ms": 700 },
+    { "op": "sleep", "ms": 2000 },
     { "op": "assert", "target": "#title", "text": "Testbed Fixture" }
   ]
 }

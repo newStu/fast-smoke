@@ -3,6 +3,8 @@
   "version": 1,
   "name": "screenshot-settle",
   "target": "testbed",
+  "description": "截图前稳定化回归（playwright settleForScreenshot）：构造 overflow:hidden 容器滚到 300 与 200ms opacity 过渡，执行 screenshot 后验证滚动复位与过渡跑完",
+  "expected": "截图后 overflow:hidden 容器 scrollLeft 复位为 0，200ms opacity 过渡跑完（opacity≈1）",
   "steps": [
     { "op": "goto", "path": "/fixture.html?quiet=1" },
     {

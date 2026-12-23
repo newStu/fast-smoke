@@ -23,9 +23,10 @@ src/ bin/ ──(scripts/build.cjs: 拷资产 + tsc -p tsconfig.build.json)─�
 
 ```bash
 npm run build        # 构建 dist/（pretest 会自动跑）
-npm test             # node --test（201+ 项：真 Edge testbed + 协议层 + live + CLI）
+npm test             # node --test --test-concurrency=10（392+ 项：真 Edge testbed + 协议层 + live + CLI）
 npm run typecheck    # tsc -p tsconfig.json（types-test/consumer.ts 类型冒烟）
 npm pack --dry-run   # 查看发布包内容
+npm run skill:sync   # skill 契约改动后一键同步：build → npm pack → 遍历项目根装本版 tgz（--no-save）+ install-skill --target claude --force 重装已装副本（缺省 = workspace 根 + tools/ 下已装 smoke-flow 副本的兄弟项目，--roots 可覆盖；项目钉子落后只 stderr 提示、不改项目 package.json）
 ```
 
 CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm run build → npm run typecheck → npm test`（`SMOKE_RUNNER_CHANNEL=msedge`）。
@@ -37,6 +38,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | `bin/run.cts` | CLI 入口：`--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
 | `bin/init.cts` | `smoke-init` 脚手架（适配器样板 / demo / package script / .gitignore / skill） |
 | `bin/install-skill.cts` | `smoke-skill` skill 安装器（postinstall 调用；按项目足迹检测落点：`.claude` 完整 skill / AGENTS.md·Cursor·Copilot·Gemini 指针区块 / `--target`·`--skills-dir`·`--print`） |
+| `bin/skill-sync.cts` | `npm run skill:sync` 一键同步（build → pack → 各项目根装 tgz + `--force` 重装 skill 副本；根清单 / 钉子解析纯函数在 `src/lib/skillSync.cts`） |
 | `bin/feature.cts` / `bin/dashboard.cts` | 功能级报告聚合 / 数据看板聚合 CLI |
 | `bin/mcp.cts` | MCP stdio server 入口 |
 | `src/export.cts` | 程序化出口（公共 API） |
@@ -51,7 +53,8 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | `src/mcp/{protocol,paths,shared,args,readTools,execTools,tools,reportServer}.cts` | MCP 协议层 / 路径安全纯函数 / 共用小件与常量 / 公共入参校验与 CLI 组装 / 只读工具 / 执行与等待工具 / 工具目录 barrel / 本机报告页服务（按功能分块） |
 | `src/lib/*` | 纯函数：textSelector / targetSelector / network / vars / stepLibrary / dryRun / navigation / ffmpeg / processTree / reportHtml / reportFile / featureHtml / dashboardHtml |
 | `src/testbed/` | 自测适配器 + `fixture.html` + 18 份回归 flow |
-| `test/*.test.cjs` | node --test 测试（不随 npm 包分发） |
+| `test/*.test.cjs` | node --test 测试（不随 npm 包分发）；真 Edge testbed 回归按主题分四片（`testbed.core/feature/net/report`，吃文件级并行），CLI 型用例走进程内 harness（仅退出码全链路 / 看门狗 / MCP stdio / init CLI 保留真 spawn），远程线等长尾用例单独成文件吃文件级并行；共享 helper 在 `test-support/` |
+| `test-support/` | 测试共享代码（node --test 只把 `test/` 下的 js 当测试文件）；`cliHarness.cjs` 同进程直调 bin `main(argv)` 捕获 stdout/stderr 并开 testbed 池（require 后恢复 env，真 spawn 子进程不继承池化；`after()` 统一 dispose）；testbed 分片经 `testbedHelper.cjs` 开浏览器池（`SMOKE_RUNNER_TESTBED_POOL=1` + `after()` 统一回收，池化浏览器的管道会吊住事件循环，进程必须显式 dispose 才退得出） |
 | `scripts/build.cjs` / `scripts/postinstall.cjs` / `scripts/mcp-smoke.cjs` | 构建 / postinstall 包装 / MCP 全链验收脚本 |
 | `docs/` | 本套文档（中英双语） |
 
@@ -61,5 +64,6 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 
 - **新增 op**：`src/flowSchema.cts`（`OP_DEFS` + `validateOp`）→ `src/executors/playwright.cts`（执行实现）→ `src/engine/dispatch.cts`（分发）→ 更新 [契约参考](contracts.md) 的 op 表与测试。
 - **改源码后**：`npm test`（pretest 自动 build）→ 同步独立发布仓并 `npm version patch && npm publish`。
+- **改 skill 契约 / 配方后**：`npm run skill:sync` 一次同步包源 build 与各项目已装副本（含 `references/`），不再手工逐项目 `install-skill --force`。
 - **新增文档**：中英两份同步（`docs/xxx.md` + `docs/xxx.en.md`），README 文档表加链接。
 - **Windows**：进程树收尾走 `src/lib/processTree.cts`（`taskkill /T /F`）；测试用真 Edge（`msedge`）。

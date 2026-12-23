@@ -21,7 +21,9 @@ module.exports = defineAdapter({
 
   async launch({ flow, keep, mode, video, outDir }) { // start browser / Electron; return a ready Playwright page
     // with video:true, browser adapters add recordVideo:{ dir:<outDir>/video-tmp, size:viewport } to the context
-    // and move the newest webm to <outDir>/video.webm after context closes; Electron adapters ignore video
+    // and move the newest webm to <outDir>/video.webm after context closes; Electron adapters
+    // attach attachElectronVideo({ page, outDir, electronApp }) from src/electronVideo and
+    // await finalize() before electron close in close() (any failure degrades to video:null)
     return { page, close: async () => {}, baseUrl }
   },
 

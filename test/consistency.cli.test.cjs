@@ -4,12 +4,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
+const { runCliInProcess } = require('../test-support/cliHarness.cjs')
 const { parseArgs } = require('../dist/bin/run.cjs')
 const { runFlow } = require('../dist/src/engine.cjs')
 const testbedAdapter = require('../dist/src/testbed/adapter.cjs')
 
-const RUNNER_BIN = path.join(__dirname, '..', 'dist', 'bin', 'run.cjs')
 const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'adapter.cjs')
 
 function tempDir(t) {
@@ -19,12 +18,7 @@ function tempDir(t) {
 }
 
 function runCli(args, cwd, options = {}) {
-  return spawnSync(process.execPath, [RUNNER_BIN, ...args], {
-    cwd,
-    encoding: 'utf8',
-    timeout: 120000,
-    ...options,
-  })
+  return runCliInProcess(args, cwd, options)
 }
 
 function writeJson(dir, name, value) {
@@ -77,7 +71,7 @@ test('parseArgs（V3 单D）：--header 可多次（支持 = 形式与同名覆�
   assert.equal(mixed.skipPreflight, true)
 })
 
-test('R7 e2e：内联 flow 用 --param 注入变量（urlPattern / screenshot.name），缺参数校验期拒绝并提示', (t) => {
+test('R7 e2e：内联 flow 用 --param 注入变量（urlPattern / screenshot.name），缺参数校验期拒绝并提示', async (t) => {
   const tmp = tempDir(t)
   writeJson(tmp, 'param-inline.json', {
     kind: 'smoke-flow', version: 1, name: 'param-inline', target: 'testbed',
@@ -88,12 +82,12 @@ test('R7 e2e：内联 flow 用 --param 注入变量（urlPattern / screenshot.na
       { op: 'screenshot', name: '${shotName}' },
     ],
   })
-  const pass = runCli(['--adapter', TESTBED_ADAPTER, '--param', 'apiPattern=/api/echo', '--param', 'shotName=inline-shot', 'param-inline.json'], tmp)
+  const pass = await runCli(['--adapter', TESTBED_ADAPTER, '--param', 'apiPattern=/api/echo', '--param', 'shotName=inline-shot', 'param-inline.json'], tmp)
   assert.equal(pass.status, 0, pass.stderr)
   assert.ok(fs.existsSync(path.join(tmp, 'smoke-out', 'param-inline', 'inline-shot.png')), 'screenshot.name 展开后文件应落盘')
 
   // 未传参数：校验期拒绝，错误信息区分「未传参数」并提示 --param 注入
-  const missing = runCli(['--adapter', TESTBED_ADAPTER, '--param', 'shotName=only-shot', 'param-inline.json'], tmp)
+  const missing = await runCli(['--adapter', TESTBED_ADAPTER, '--param', 'shotName=only-shot', 'param-inline.json'], tmp)
   assert.equal(missing.status, 1, missing.stderr)
   assert.match(missing.stderr, /\$\{apiPattern\}/)
   assert.match(missing.stderr, /--param apiPattern=值/)
@@ -155,7 +149,7 @@ test('R8 e2e：--header 注入请求头，报告 / 事件流只记头名且值�
   assert.equal(result.liveRaw.includes('topsecret-4321'), false)
 })
 
-test('R8 e2e：--header 走 CLI 全链路（--header 可多次）', (t) => {
+test('R8 e2e：--header 走 CLI 全链路（--header 可多次）', async (t) => {
   const tmp = tempDir(t)
   writeJson(tmp, 'header-cli.json', {
     kind: 'smoke-flow', version: 1, name: 'header-cli', target: 'testbed',
@@ -165,7 +159,7 @@ test('R8 e2e：--header 走 CLI 全链路（--header 可多次）', (t) => {
       { op: 'assert', target: '#title', text: 'cli-hdr-value' },
     ],
   })
-  const result = runCli(['--adapter', TESTBED_ADAPTER, '--header', 'X-Smoke-Test: cli-hdr-value', 'header-cli.json'], tmp)
+  const result = await runCli(['--adapter', TESTBED_ADAPTER, '--header', 'X-Smoke-Test: cli-hdr-value', 'header-cli.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
   const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'header-cli.json'), 'utf8'))
   assert.deepEqual(report.extraHeaders, [{ name: 'X-Smoke-Test', value: '***' }])
@@ -229,13 +223,13 @@ test('R9 e2e：--skip-preflight 跳过预检且报告 envChecks 带跳过标注�
   // CLI 全链路：--skip-preflight 透传到 runFlow
   const tmp = tempDir(t)
   writeJson(tmp, 'skip-cli.json', flow)
-  const cli = runCli(['--adapter', TESTBED_ADAPTER, '--skip-preflight', 'skip-cli.json'], tmp)
+  const cli = await runCli(['--adapter', TESTBED_ADAPTER, '--skip-preflight', 'skip-cli.json'], tmp)
   assert.equal(cli.status, 0, cli.stderr)
   const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'skip-preflight.json'), 'utf8'))
   assert.equal(report.envChecks[0].skipped, true)
 })
 
-test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状态码（CLI --steps），校验失败信息明确', (t) => {
+test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状态码（CLI --steps），校验失败信息明确', async (t) => {
   const tmp = tempDir(t)
   fs.writeFileSync(path.join(tmp, 'mock-body.json'), JSON.stringify({ title: 'lib-title' }))
   fs.writeFileSync(path.join(tmp, 'mock-body-2.json'), JSON.stringify({ title: 'override-title' }))
@@ -260,7 +254,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
     kind: 'smoke-flow', version: 1, name: 'lib-404', target: 'testbed',
     steps: [{ use: 'mock-file', statusCode: 404 }],
   })
-  const pass = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-404.json'], tmp)
+  const pass = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-404.json'], tmp)
   assert.equal(pass.status, 0, pass.stderr)
   const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-404.json'), 'utf8'))
   assert.equal(report.pass, true)
@@ -278,7 +272,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
     kind: 'smoke-flow', version: 1, name: 'lib-200', target: 'testbed',
     steps: [{ use: 'mock-file' }],
   })
-  const passDefault = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-200.json'], tmp)
+  const passDefault = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-200.json'], tmp)
   assert.equal(passDefault.status, 0, passDefault.stderr)
 
   // 同一节点切 mock 文件 + 状态码：use 条目覆盖 bodyFile（flow 级 expectedChecks 在节点 checks 之前）
@@ -287,7 +281,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
     expectedChecks: [{ op: 'assert', target: '#mock-result', text: 'data:override-title' }],
     steps: [{ use: 'mock-file', statusCode: 201, bodyFile: 'mock-body-2.json' }],
   })
-  const override = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-override.json'], tmp)
+  const override = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-override.json'], tmp)
   assert.equal(override.status, 0, override.stderr)
   const overrideReport = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-override.json'), 'utf8'))
   assert.deepEqual(overrideReport.expectedChecks.map((c) => c.op), ['assert', 'request'])
@@ -298,7 +292,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
     kind: 'smoke-flow', version: 1, name: 'lib-bad', target: 'testbed',
     steps: [{ use: 'mock-file', statusCode: 'abc' }],
   })
-  const bad = runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-bad.json'], tmp)
+  const bad = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-bad.json'], tmp)
   assert.equal(bad.status, 1)
   assert.match(bad.stderr, /status/)
   assert.match(bad.stderr, /非负整数/)

@@ -223,12 +223,18 @@ function installSkill(root: string | null | undefined, options: InstallOptions =
   const copyFullSkill = (dstDirAbs: string, targetName: string): void => {
     const dst = path.join(dstDirAbs, SKILL_NAME, 'SKILL.md')
     const rel = relPosix(targetRoot, dst)
-    if (fs.existsSync(dst) && !force) {
+    const refSrcDir = path.join(path.dirname(src), 'references')
+    const refEntries = fs.existsSync(refSrcDir) ? fs.readdirSync(refSrcDir).filter((f) => f.toLowerCase().endsWith('.md')) : []
+    if (fs.existsSync(dst) && !force && refEntries.every((f) => fs.existsSync(path.join(dstDirAbs, SKILL_NAME, 'references', f)))) {
       results.push({ target: targetName, kind: 'skill', path: dst, rel, status: 'skipped' })
       return
     }
-    fs.mkdirSync(path.dirname(dst), { recursive: true })
+    fs.mkdirSync(path.join(dstDirAbs, SKILL_NAME, 'references'), { recursive: true })
     fs.writeFileSync(dst, skillText, 'utf8')
+    // SKILL.md 已拆 references/ 按需加载（渐进式披露），装包要把参考文件一起带上
+    for (const f of refEntries) {
+      fs.copyFileSync(path.join(refSrcDir, f), path.join(dstDirAbs, SKILL_NAME, 'references', f))
+    }
     results.push({ target: targetName, kind: 'skill', path: dst, rel, status: 'installed' })
   }
 
