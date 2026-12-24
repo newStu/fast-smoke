@@ -115,7 +115,11 @@ test('CLI：--trace 产 trace.zip 并写进报告 trace', async (t) => {
 test('CLI：--video 产 video.webm 并写进报告 video 与 done 事件', async (t) => {
   // 录制前置：Playwright 自己 revision 的 ffmpeg（browsers.json 钉版本，旧目录不算数）
   const ffmpegCheck = resolvePlaywrightFfmpeg()
-  if (!ffmpegCheck.ok) t.skip(ffmpegCheck.hint + '；跳过录制断言')
+  if (!ffmpegCheck.ok) {
+    // node:test 的 t.skip() 只打跳过标记、不终止函数体：不 return 会继续跑后面的录制断言（CI 无 ffmpeg 必红）
+    t.skip(ffmpegCheck.hint + '；跳过录制断言')
+    return
+  }
   const tmp = tempDir(t)
   const result = await runCliInProcess(['--adapter', TESTBED_ADAPTER, path.join(FLOWS_DIR, 'smoke-pass.json'), '--video'], tmp)
   assert.equal(result.status, 0, result.stderr)

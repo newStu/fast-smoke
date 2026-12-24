@@ -130,7 +130,11 @@ test('attach：CDP 抛错且无 electronApp → finalize 返回 null 不抛（�
   const outDir = tempDir(t)
   const page = { context: () => ({ newCDPSession: async () => { throw new Error('no cdp') } }) }
   const stderr = captureStderr()
-  const video = attachElectronVideo({ page, outDir, cwd: outDir, write: stderr.write })
+  // 注入 ffmpeg 就位：本用例验的是 CDP 失败降级路径，不依赖机器是否装了 playwright ffmpeg（CI 未装）
+  const video = attachElectronVideo({
+    page, outDir, cwd: outDir, write: stderr.write,
+    ffmpegCheck: { ok: true, path: 'ffmpeg-fake', hint: '' },
+  })
   const rel = await video.finalize()
   assert.equal(rel, null)
   assert.equal(fs.existsSync(path.join(outDir, 'video.webm')), false)
