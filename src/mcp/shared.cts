@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { McpToolError } from './protocol.cjs'
-import { OUT_DIR, resolveFlowFile, resolveWithinCwd } from './paths.cjs'
+import { OUT_DIR, resolveFlowFile, resolveWithinCwd, flowOutFile, toPosix } from './paths.cjs'
 
 const RUN_BIN = path.join(__dirname, '..', '..', 'bin', 'run.cjs')
 const FEATURE_BIN = path.join(__dirname, '..', '..', 'bin', 'feature.cjs')
@@ -82,7 +82,7 @@ function requireFlowParam(cwd: string, name: unknown): { abs: string; rel: strin
   const resolved = resolveFlowFile(cwd, name)
   if (!resolved.ok) throw new McpToolError(resolved.error)
   if (!fs.existsSync(resolved.abs)) {
-    throw new McpToolError('flow 不存在: ' + resolved.rel + '（flow 只认 scripts/flows/ 白名单清单）')
+    throw new McpToolError('flow 不存在: ' + resolved.rel + '（flow 只认 scripts/flows/ 白名单清单；需求子目录里的 flow 用 <组名>/<名> 两段式）')
   }
   return resolved
 }
@@ -98,9 +98,22 @@ function requireAdapterParam(cwd: string, adapterRel: unknown): { abs: string; r
   return resolved
 }
 
-/** flow 的最近报告摘要（smoke-out/<name>.json 不存在 / 解析失败 → null，不打断清单）。 */
+/**
+ * flow 的最近报告摘要（V2 起多布局链式回查，首个存在者胜）：
+ * 两段式名 → smoke-out/<组>/<flow>/<flow>.json；单段名 → smoke-out/tmp/<flow>/<flow>.json（V2 临时）
+ * → smoke-out/<flow>/<flow>.json（V1 一页一夹，只读）→ smoke-out/<flow>.json（V0 平铺，只读）。
+ * 不存在 / 解析失败 → null。
+ */
 function latestReportSummary(cwd: string, flowName: string): any {
-  const reportPath = path.join(cwd, 'smoke-out', flowName + '.json')
+  const primary = flowOutFile(cwd, flowName, '.json')
+  const candidates: string[] = []
+  if (primary.ok) candidates.push(primary.abs)
+  if (typeof flowName === 'string' && !flowName.includes('/')) {
+    // 单段名旧布局回查：V1 一页一夹 → V0 平铺（只读）
+    candidates.push(path.join(cwd, 'smoke-out', flowName, flowName + '.json'), path.join(cwd, 'smoke-out', flowName + '.json'))
+  }
+  const reportPath = candidates.find((candidate) => { try { return fs.statSync(candidate).isFile() } catch (_err) { return false } })
+  if (!reportPath) return null
   let report: any
   try {
     report = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
@@ -120,6 +133,29 @@ function latestReportSummary(cwd: string, flowName: string): any {
     pendingCount: Array.isArray(report.pending) ? report.pending.length : null,
     mtime: mtimeIso,
   }
+}
+
+/**
+ * flow 名 → 产物回查链（V2 按需求分文件夹）：两段式名只查 <outDir>/<组>/<flow>/；
+ * 单段名按 新（smoke-out/tmp/<flow>/）→ V1（smoke-out/<flow>/）→ V0 平铺（smoke-out/<flow><suffix>）
+ * 顺序找首个存在的文件；都没有 → null。读侧（read_report / read_events / wait_flow）统一走这里，
+ * 写侧（后台 run 起跑前清产物）不用——新 run 的产物恒在 V2 位置。
+ */
+function findExistingFlowOutFile(cwd: string, name: string, suffix: string): { ok: true; abs: string; rel: string } | null {
+  const primary = flowOutFile(cwd, name, suffix)
+  if (primary.ok && fs.existsSync(primary.abs)) return { ok: true, abs: primary.abs, rel: primary.rel }
+  if (typeof name === 'string' && !name.includes('/')) {
+    const candidates = [
+      path.join(cwd, 'smoke-out', name, name + suffix), // V1 一页一夹
+      path.join(cwd, 'smoke-out', name + suffix), // V0 平铺
+    ]
+    for (const abs of candidates) {
+      try {
+        if (fs.statSync(abs).isFile()) return { ok: true, abs, rel: toPosix(path.relative(path.resolve(cwd), abs)) }
+      } catch (_err) { /* 不存在继续 */ }
+    }
+  }
+  return null
 }
 
 /** 读文件尾部若干字符（日志诊断用）。 */
@@ -222,6 +258,7 @@ export {
   requireFlowParam,
   requireAdapterParam,
   latestReportSummary,
+  findExistingFlowOutFile,
   tailText,
   eventsFileHasDone,
   makeRunState,

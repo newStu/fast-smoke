@@ -147,47 +147,93 @@ function formatSize(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(1) + ' MB'
 }
 
+/** smoke-out 内相对路径 → URL 路径段编码（逐段，保留 /）。 */
+function encodeRelPosix(rel: string): string {
+  return rel.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+}
+
 /**
- * 看板 entries（MCP 报告页首页 = 报告列表）：扫 smoke-out 根目录的 smoke-report JSON，
- * 「报告↗」指向同目录 <flow>.report.html（存在才给）。复用 dashboardHtml 聚合口径。
+ * 看板 entries（MCP 报告页首页 = 报告列表）：三分扫描——smoke-out 根目录散件（V0 平铺，存量只读）、
+ * 一层 <flow>/ 子目录（V1 一页一夹，存量只读）与两层 <需求>/<flow>/ 子目录（V2 按需求分组）下的
+ * smoke-report JSON；flow 名 V2 带组前缀 `<需求>/<flow>`；「报告↗」指向同文件夹 <base>.report.html。
  */
 function collectDashboardEntries(rootAbs: string, projectName: string): any[] {
   const entries: any[] = []
   let names: string[] = []
   try { names = fs.readdirSync(rootAbs) } catch (_err) { return entries }
-  // 功能归属（scripts/flows/*.feature.json）：列表按功能分组并链到 <功能名>.feature.html
+  // 功能归属（scripts/flows/ 根目录与需求子目录下的 *.feature.json）：列表按功能分组并链到功能级报告
   const projectRoot = path.dirname(rootAbs)
   const featureMap = featureMapForProject(projectRoot, {
-    hrefFor: (_featureName, featureHtml) => (
-      fs.existsSync(path.join(rootAbs, featureHtml)) ? encodeURIComponent(featureHtml) : null
-    ),
+    hrefFor: (feature, htmlFile) => {
+      const abs = path.join(rootAbs, htmlFile.split('/').join(path.sep))
+      return fs.existsSync(abs) ? encodeRelPosix(htmlFile) : null
+    },
   })
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue
+  const addReport = (dirAbs: string, dirRel: string, name: string, flowName: string): void => {
+    let stat: fs.Stats
+    try { stat = fs.statSync(path.join(dirAbs, name)) } catch (_err) { return }
+    if (!stat.isFile()) return
+    let report: any
+    try { report = JSON.parse(fs.readFileSync(path.join(dirAbs, name), 'utf8')) } catch (_err) { return }
+    if (!report || report.kind !== 'smoke-report') return
+    const base = name.slice(0, -'.json'.length)
+    const reportFile = base + '.report.html'
+    const reportRel = dirRel ? dirRel + '/' + reportFile : reportFile
+    const reportHref = fs.existsSync(path.join(rootAbs, reportRel.split('/').join(path.sep)))
+      ? encodeRelPosix(reportRel)
+      : null
+    const feature = featureMap.get(flowName) || null
+    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow: flowName, reportHref, ...(feature ? { feature } : {}) })
+  }
+  // V2 两层：<需求>/<flow>/<flow>.json；V1 一层：<flow>/<flow>.json；V0 根平铺
+  for (const name of names.sort()) {
     const full = path.join(rootAbs, name)
     let stat: fs.Stats
     try { stat = fs.statSync(full) } catch (_err) { continue }
-    if (!stat.isFile()) continue
-    let report: any
-    try { report = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (_err) { continue }
-    if (!report || report.kind !== 'smoke-report') continue
-    const flow = name.slice(0, -'.json'.length)
-    const reportFile = flow + '.report.html'
-    const reportHref = fs.existsSync(path.join(rootAbs, reportFile)) ? encodeURIComponent(reportFile) : null
-    const feature = featureMap.get(flow) || null
-    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow, reportHref, ...(feature ? { feature } : {}) })
+    if (stat.isDirectory()) {
+      let inner: fs.Dirent[] = []
+      try { inner = fs.readdirSync(full, { withFileTypes: true }) } catch (_err) { continue }
+      for (const innerEntry of inner.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (innerEntry.isDirectory()) {
+          // V2 需求目录：<组>/<flow>/<flow>.json
+          let deepest: string[] = []
+          try { deepest = fs.readdirSync(path.join(full, innerEntry.name)) } catch (_err) { continue }
+          for (const f of deepest.sort()) {
+            if (f.endsWith('.json')) addReport(path.join(full, innerEntry.name), name + '/' + innerEntry.name, f, name + '/' + innerEntry.name.replace(/\.json$/, ''))
+          }
+          continue
+        }
+        if (innerEntry.isFile() && innerEntry.name.endsWith('.json')) addReport(full, name, innerEntry.name, name) // V1 一页一夹
+      }
+      continue
+    }
+    if (name.endsWith('.json')) addReport(rootAbs, '', name, name.replace(/\.json$/, '')) // 存量旧平铺兼容
   }
   return entries
 }
 
-/** 功能级报告入口（*.feature.html）→ extraHtml（可信 HTML；文件名与链接都已转义/编码）。 */
+/** 功能级报告入口（<feature>/<feature>.feature.html；兼容旧根平铺 *.feature.html）→ extraHtml。 */
 function buildFeatureSection(rootAbs: string): string {
   let names: string[] = []
   try { names = fs.readdirSync(rootAbs) } catch (_err) { return '' }
-  const featureFiles = names.filter((name) => name.endsWith('.feature.html')).sort()
+  const featureFiles: string[] = []
+  for (const name of names.sort()) {
+    const full = path.join(rootAbs, name)
+    let stat: fs.Stats
+    try { stat = fs.statSync(full) } catch (_err) { continue }
+    if (stat.isDirectory()) {
+      let inner: string[] = []
+      try { inner = fs.readdirSync(full) } catch (_err) { continue }
+      for (const f of inner) {
+        if (f.endsWith('.feature.html')) featureFiles.push(name + '/' + f)
+      }
+    } else if (name.endsWith('.feature.html')) {
+      featureFiles.push(name)
+    }
+  }
   if (!featureFiles.length) return ''
   const links = featureFiles
-    .map((file) => '<a href="/' + encodeURIComponent(file) + '">' + escapeHtml(file) + '</a>')
+    .map((rel) => '<a href="/' + encodeRelPosix(rel) + '">' + escapeHtml(rel) + '</a>')
     .join(' · ')
   return '<section><h2>功能级报告 <span class="note">五板块功能报告</span></h2><p>' + links + '</p></section>'
 }

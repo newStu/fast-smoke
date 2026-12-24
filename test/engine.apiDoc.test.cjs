@@ -113,6 +113,8 @@ test('apiAssert 通过：runFlow 收尾产 <base>.api.json / .api.html，结果�
   const result = await run(flow, tmp, harness.factory)
   assert.equal(result.exitCode, 0)
   assert.ok(result.apiDocFiles, '有 apiDocFiles')
+  assert.ok(result.apiDocFiles.jsonPath.endsWith(path.join('smoke-out', 'api-doc-test', 'api-doc-test.api.json')), result.apiDocFiles.jsonPath)
+  assert.ok(result.apiDocFiles.htmlPath.endsWith(path.join('smoke-out', 'api-doc-test', 'api-doc-test.api.html')), result.apiDocFiles.htmlPath)
   const doc = JSON.parse(fs.readFileSync(result.apiDocFiles.jsonPath, 'utf8'))
   assert.equal(doc.kind, 'api-contract')
   assert.equal(doc.flow, 'api-doc-test')
@@ -142,17 +144,18 @@ test('apiAssert 失败：失败也产契约文档（断言结论 ok=false + mism
 
 test('run 前清理：旧 <base>.api.json / .api.html 被删；无流量不产新文档', async (t) => {
   const tmp = makeTempDir(t)
-  const outDir = path.join(tmp, 'smoke-out')
-  fs.mkdirSync(outDir, { recursive: true })
-  fs.writeFileSync(path.join(outDir, 'api-doc-test.api.json'), '{"stale":true}', 'utf8')
-  fs.writeFileSync(path.join(outDir, 'api-doc-test.api.html'), '<p>stale</p>', 'utf8')
+  // 一页一文件夹：旧 api 文档在 <outDir>/<flow>/ 内被清
+  const flowDir = path.join(tmp, 'smoke-out', 'api-doc-test')
+  fs.mkdirSync(flowDir, { recursive: true })
+  fs.writeFileSync(path.join(flowDir, 'api-doc-test.api.json'), '{"stale":true}', 'utf8')
+  fs.writeFileSync(path.join(flowDir, 'api-doc-test.api.html'), '<p>stale</p>', 'utf8')
   const flow = makeFlow([{ op: 'apiCapture', urlPattern: '/api/echo' }])
   const harness = makeApiHarness({ exchanges: [] })
   const result = await run(flow, tmp, harness.factory)
   assert.equal(result.exitCode, 0)
   assert.equal(result.apiDocFiles, undefined, '无流量不产新文档')
-  assert.equal(fs.existsSync(path.join(outDir, 'api-doc-test.api.json')), false, '旧 api.json 已清')
-  assert.equal(fs.existsSync(path.join(outDir, 'api-doc-test.api.html')), false, '旧 api.html 已清')
+  assert.equal(fs.existsSync(path.join(flowDir, 'api-doc-test.api.json')), false, '旧 api.json 已清')
+  assert.equal(fs.existsSync(path.join(flowDir, 'api-doc-test.api.html')), false, '旧 api.html 已清')
 })
 
 test('无 api op 的旧 flow 不产契约文档、报告零 api 字段（回归不变量）', async (t) => {

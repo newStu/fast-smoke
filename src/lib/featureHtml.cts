@@ -3,7 +3,7 @@
  * 功能清单 + 各功能点运行报告 → 「A功能冒烟」五板块自包含 HTML：
  * ①冒烟的整体效果 ②冒烟验收表格（功能点 | 介绍 | 最终截图 | 流程视频 | 查看详情）
  * ③待确定项 ④冒烟遇到的问题 ⑤修复情况。
- * 「查看详情」链接到单场景报告（P5b <flow>.report.html，由 bin/feature.cjs 补产）。
+ * 「查看详情」链接到单场景报告（P5b <flow>/<flow>.report.html，由 bin/feature.cjs 补产）。
  * 纯函数：不读盘不写盘；报告内字符串一律 escapeHtml，图片只认 png data URI。
  */
 
@@ -44,14 +44,16 @@ const FEATURE_STYLE = `
 :root { --bg:#f5f7fa; --surface:#fff; --surface2:#f0f4f8; --fg:#1f2d3d; --muted:#6b7a90; --line:#e6eaf2;
   --accent:#2f6fed; --accent-soft:rgba(47,111,237,.13);
   --good:#16a34a; --good-soft:rgba(22,163,74,.14); --bad:#e5484d; --bad-soft:rgba(229,72,77,.13);
+  --warn:#b45309; --warn-soft:rgba(180,83,9,.13);
   color-scheme: light; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#101418; --surface:#161d26;
   --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5; --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16);
   --good:#3dbe7b; --good-soft:rgba(61,190,123,.15); --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15);
+  --warn:#f59e0b; --warn-soft:rgba(245,158,11,.16);
   color-scheme: dark; } }
 :root[data-theme="dark"] { --bg:#101418; --surface:#161d26; --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5;
   --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16); --good:#3dbe7b; --good-soft:rgba(61,190,123,.15);
-  --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15); color-scheme: dark; }
+  --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15); --warn:#f59e0b; --warn-soft:rgba(245,158,11,.16); color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg);
   font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
@@ -74,6 +76,7 @@ h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px;
 .badge { display:inline-block; font-size:12px; font-weight:600; padding:1px 9px; border-radius:999px; }
 .badge.good { color:var(--good); background:var(--good-soft); }
 .badge.bad { color:var(--bad); background:var(--bad-soft); }
+.badge.warn { color:var(--warn); background:var(--warn-soft); }
 section { margin-bottom:34px; }
 .tablebox { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:22px; }
 table { border-collapse:collapse; width:100%; min-width:820px; }
@@ -201,20 +204,18 @@ const POINT_SWITCH_JS = `
 })();
 `
 
-/** 功能详情「查看详情」链接：补 ?from=<当前功能详情路径>（供单报告页返回功能详情）；
-    汇聚托管（路径含 /reports/）时详情页在 ../<file>/<file>.report.html，同步改写路径。 */
+/** 功能详情「查看详情」链接：补 ?from=<当前功能详情路径>（供单报告页返回功能详情）。
+    2026-12-24 按页面分文件夹后原生与汇聚布局同形：功能详情在 <feature>/ 内，
+    详情链接本身已是 ../<flow>/<flow>.report.html，无需按 /reports/ 改写。 */
 const FROM_FEATURE_JS = `
 ;(() => {
   var here = location.pathname || ''
-  var inReports = here.indexOf('/reports/') >= 0
   var links = document.querySelectorAll('a.more[href$=".report.html"]')
   for (var i = 0; i < links.length; i += 1) {
     var a = links[i]
     var h = a.getAttribute('href')
     if (!h) continue
-    var base = h.slice(0, -'.report.html'.length)
-    var target = inReports ? ('../' + encodeURIComponent(base) + '/' + encodeURIComponent(h)) : h
-    a.setAttribute('href', target + '?from=' + encodeURIComponent(here))
+    a.setAttribute('href', h + '?from=' + encodeURIComponent(here))
   }
 })();
 `

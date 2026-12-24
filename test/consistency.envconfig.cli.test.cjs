@@ -73,8 +73,8 @@ test('R15 e2e：自动发现 smoke-env.json + envFiles 复用 .env.test + env: �
   const result = await runCli(['--adapter', TESTBED_ADAPTER, 'env-profile.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
   assert.ok(fs.existsSync(path.join(tmp, 'smoke-out', 'env-profile', 'profile-shot.png')), 'profile params 应提供 screenshot.name')
-  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-profile.json'), 'utf8')
-  const liveRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-profile.live.jsonl'), 'utf8')
+  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-profile', 'env-profile.json'), 'utf8')
+  const liveRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-profile', 'env-profile.live.jsonl'), 'utf8')
   const report = JSON.parse(reportRaw)
   assert.deepEqual(report.extraHeaders, [
     { name: 'Authorization', value: '***' },
@@ -100,7 +100,7 @@ test('R15 e2e：进程环境变量优先于 env 文件（本地环境最高）',
     SMOKE_HDR: 'hdr-from-process',
   })
   assert.equal(result.status, 0, result.stderr)
-  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-proc.json'), 'utf8')
+  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-proc', 'env-proc.json'), 'utf8')
   assert.equal(reportRaw.includes('token-from-process'), false)
   assert.equal(reportRaw.includes('hdr-from-process'), false)
   assert.deepEqual(JSON.parse(reportRaw).extraHeaders.map((h) => h.value), ['***', '***'])
@@ -186,7 +186,7 @@ test('R15 e2e：CLI --env-file + --header env: / --param env: 引用（不建 pr
   ], tmp)
   assert.equal(result.status, 0, result.stderr)
   assert.ok(fs.existsSync(path.join(tmp, 'smoke-out', 'env-cli', 'cli-env-shot.png')))
-  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-cli.json'), 'utf8')
+  const reportRaw = fs.readFileSync(path.join(tmp, 'smoke-out', 'env-cli', 'env-cli.json'), 'utf8')
   assert.equal(reportRaw.includes('token-from-cli-file'), false)
   assert.equal(reportRaw.includes('hdr-from-cli-file'), false)
 })

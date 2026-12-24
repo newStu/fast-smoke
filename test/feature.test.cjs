@@ -40,7 +40,7 @@ function seedProject(t, withVideo = false) {
       report.video = `smoke-out/${flow}/video.webm`
       fs.writeFileSync(path.join(outDir, flow, 'video.webm'), 'fakewebm')
     }
-    fs.writeFileSync(path.join(outDir, flow + '.json'), JSON.stringify(report))
+    fs.writeFileSync(path.join(outDir, flow, flow + '.json'), JSON.stringify(report))
   }
   const manifest = {
     kind: 'smoke-feature', version: 1, name: 'A功能',
@@ -58,13 +58,13 @@ test('feature.cjs：聚合出功能报告 + 各点详情页，验收表格与链
   const { root, outDir, manifestPath } = seedProject(t)
   const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /A功能 功能报告 → smoke-out\/A功能\.feature\.html/)
+  assert.match(result.stderr, /A功能 功能报告 → smoke-out\/A功能\/A功能\.feature\.html/)
 
-  const featureHtml = fs.readFileSync(path.join(outDir, 'A功能.feature.html'), 'utf8')
+  const featureHtml = fs.readFileSync(path.join(outDir, 'A功能', 'A功能.feature.html'), 'utf8')
   assert.match(featureHtml, /A功能冒烟/)
   assert.match(featureHtml, /功能点1/)
   assert.match(featureHtml, /data:image\/png;base64,/)
-  assert.match(featureHtml, /<a class="more" href="point-1\.report\.html">查看详情/)
+  assert.match(featureHtml, /<a class="more" href="\.\.\/point-1\/point-1\.report\.html">查看详情/)
   assert.match(featureHtml, /视频要不要长期录/)
   assert.match(featureHtml, /本次冒烟未发现问题/)
   assert.match(featureHtml, /冒烟问题/)
@@ -80,21 +80,21 @@ test('feature.cjs：--video 报告带 video 字段时功能行挂视频，缺视
   const { root, outDir, manifestPath } = seedProject(t, true)
   const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 0, result.stderr)
-  const html = fs.readFileSync(path.join(outDir, 'A功能.feature.html'), 'utf8')
-  assert.match(html, /<video controls src="point-1\/video\.webm">/)
-  assert.match(html, /<video controls src="point-2\/video\.webm">/)
+  const html = fs.readFileSync(path.join(outDir, 'A功能', 'A功能.feature.html'), 'utf8')
+  assert.match(html, /<video controls src="\.\.\/point-1\/video\.webm">/)
+  assert.match(html, /<video controls src="\.\.\/point-2\/video\.webm">/)
   // 详情页也补产了
-  const detail = fs.readFileSync(path.join(outDir, 'point-1.report.html'), 'utf8')
+  const detail = fs.readFileSync(path.join(outDir, 'point-1', 'point-1.report.html'), 'utf8')
   assert.match(detail, /point-1 冒烟报告/)
 })
 
 test('feature.cjs：缺报告的功能点列出并退出 1，不产功能报告', async (t) => {
   const { root, outDir, manifestPath } = seedProject(t)
-  fs.rmSync(path.join(outDir, 'point-2.json'))
+  fs.rmSync(path.join(outDir, 'point-2', 'point-2.json'))
   const result = await runFeature([manifestPath], root)
   assert.equal(result.status, 1)
   assert.match(result.stderr, /point-2/)
-  assert.equal(fs.existsSync(path.join(outDir, 'A功能.feature.html')), false)
+  assert.equal(fs.existsSync(path.join(outDir, 'A功能', 'A功能.feature.html')), false)
 })
 
 test('feature.cjs：坏清单退出 1；--help 退出 0；未知参数退出 2', async (t) => {

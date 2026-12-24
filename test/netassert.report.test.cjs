@@ -65,6 +65,96 @@ test('netChainSummary：精简时序链（GET /a 200 → GET /b 200），mock �
   assert.equal(netChainSummary({ entries: [] }), '')
 })
 
+test('annotateRequestSequence / buildRequestSequence：重复请求与错误重试标注（原始 URL 归组、方法区分、截尾保留前序）', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/list?page=1', method: 'GET', status: 200, ts: 0, finishedAt: 10 },
+      { seq: 2, url: 'http://h/api/list?page=1', method: 'GET', status: 200, ts: 11, finishedAt: 20 },
+      { seq: 3, url: 'http://h/api/save', method: 'POST', status: 0, ts: 21, finishedAt: 22 },
+      { seq: 4, url: 'http://h/api/save', method: 'POST', status: 0, ts: 30, finishedAt: 31 },
+      { seq: 5, url: 'http://h/api/save', method: 'POST', status: 200, ts: 40, finishedAt: 50 },
+      { seq: 6, url: 'http://h/api/list?page=2', method: 'GET', status: 200, ts: 51, finishedAt: 52 },
+      { seq: 7, url: 'http://h/api/err', method: 'GET', status: 500, ts: 60, finishedAt: 61 },
+      { seq: 8, url: 'http://h/api/err', method: 'GET', status: 503, ts: 70, finishedAt: 71 },
+      { seq: 9, url: 'http://h/api/err', method: 'GET', status: 200, ts: 80, finishedAt: 81 },
+    ],
+  })
+  const bySeq = Object.fromEntries(seq.entries.map((e) => [e.seq, e]))
+  assert.equal(bySeq[1].occurrence, undefined, '首次出现不带标注')
+  assert.equal(bySeq[2].duplicateOf, 1, '前次成功 → 重复')
+  assert.equal(bySeq[2].occurrence, 2)
+  assert.equal(bySeq[2].retryAttempt, undefined)
+  assert.equal(bySeq[3].retryAttempt, undefined)
+  assert.equal(bySeq[4].retryOf, 3, '前次失败（status 0）→ 重试')
+  assert.equal(bySeq[4].retryAttempt, 1)
+  assert.equal(bySeq[5].retryOf, 4, '重试再失败 → 第 2 次重试')
+  assert.equal(bySeq[5].retryAttempt, 2)
+  assert.equal(bySeq[5].occurrence, 3)
+  assert.equal(bySeq[6].duplicateOf, undefined, 'query 值不同不算重复（打码后同形也按原始 URL 判）')
+  assert.equal(bySeq[7].retryAttempt, undefined)
+  assert.equal(bySeq[8].retryAttempt, 1, '5xx 同样触发重试标注')
+  assert.equal(bySeq[9].retryAttempt, 2)
+
+  const methodDiff = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/x', method: 'GET', status: 200 },
+      { seq: 2, url: 'http://h/api/x', method: 'POST', status: 200 },
+    ],
+  })
+  assert.equal(methodDiff.entries[1].duplicateOf, undefined, '同 URL 不同方法不算重复')
+
+  const clipped = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/save', method: 'POST', status: 0 },
+      { seq: 2, url: 'http://h/api/save', method: 'POST', status: 200 },
+      { seq: 3, url: 'http://h/api/other', method: 'GET', status: 200 },
+    ],
+    limit: 2,
+  })
+  const retried = clipped.entries.find((e) => e.seq === 2)
+  assert.equal(retried.retryOf, 1, '截尾后仍保留跨 limit 的前序标注')
+  assert.equal(retried.retryAttempt, 1)
+})
+
+test('renderNetworkSectionHtml：重复 / 重试徽章 + 顶部计数 + 时序链标注', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/save', method: 'POST', status: 0, ts: 0, finishedAt: 1, mockHit: true, mockPattern: '/api/save' },
+      { seq: 2, url: 'http://h/api/save', method: 'POST', status: 0, ts: 10, finishedAt: 11, mockHit: true, mockPattern: '/api/save' },
+      { seq: 3, url: 'http://h/api/save', method: 'POST', status: 200, ts: 20, finishedAt: 21, mockHit: true, mockPattern: '/api/save' },
+      { seq: 4, url: 'http://h/api/list', method: 'GET', status: 200, ts: 30, finishedAt: 31 },
+      { seq: 5, url: 'http://h/api/list', method: 'GET', status: 200, ts: 40, finishedAt: 41 },
+    ],
+  })
+  const html = renderNetworkSectionHtml(seq)
+  assert.match(html, /重复请求：<span class="mono">1<\/span>/)
+  assert.match(html, /重试：<span class="mono">2<\/span>/)
+  assert.match(html, /data-repeat="retry"/)
+  assert.match(html, /data-repeat="duplicate"/)
+  assert.match(html, /重试 第1次/)
+  assert.match(html, /重试 第2次/)
+  assert.match(html, /重复 第2次/)
+  assert.match(html, /title="前次失败条目 #1"/)
+  assert.match(html, /title="前次同 URL 请求 #4"/)
+  assert.match(netChainSummary(seq, 5), /POST http:\/\/h\/api\/save 0（mock）（重试 第1次）/)
+  assert.match(netChainSummary(seq, 5), /GET http:\/\/h\/api\/list 200（重复 第2次）/)
+})
+
+test('renderNetworkSectionHtml：request 次数断言展示 count / atMost / not 要求', () => {
+  const seq = buildRequestSequence({
+    entries: [{ seq: 1, url: 'http://h/api/save', method: 'POST', status: 200 }],
+    checks: [
+      { op: 'request', ok: true, expected: { urlPattern: '/api/save', method: 'POST', count: 3 }, detail: 'request /api/save matched 3' },
+      { op: 'request', ok: false, expected: { urlPattern: '/api/old', atMost: 1, not: true }, actual: { matched: 2 }, detail: 'request-count-mismatch' },
+    ],
+  })
+  const html = renderNetworkSectionHtml(seq)
+  assert.match(html, /data-net-checks-table="1"/)
+  assert.match(html, /POST \/api\/save · count=3/)
+  assert.match(html, /\/api\/old · atMost=1 not=true/)
+  assert.match(html, /request-count-mismatch/)
+})
+
 test('violationMarksOf：forbid 命中 / order 违规 / paramDep 失败提炼高亮标记', () => {
   const forbid = violationMarksOf({
     op: 'forbid', ok: false, expected: { urlPattern: '/api/deprecated' },
@@ -162,6 +252,7 @@ test('renderRunReportHtml：带 requestSequence 时渲染独立网络板块 + �
   const seq = sampleSequence()
   const html = renderRunReportHtml(reportWithSequence(seq), { images: { 'smoke-out/net-demo/final.png': PNG_URI } })
   assert.match(html, /data-net-section="1"/)
+  assert.match(html, /\.badge\.warn/, '报告样式含 warn 徽章（重试标注用）')
   assert.match(html, /请求时序：GET http:\/\/h\/api\/list\?token=\*\*\* 200 → GET http:\/\/h\/api\/detail\?id=\*\*\* 200/)
   // 网络板块在场景表格之后、步骤明细之前（独立板块）
   assert.ok(html.indexOf('data-net-section="1"') > html.indexOf('<h2>冒烟场景表格'))

@@ -83,9 +83,9 @@ npm run smoke -- scripts/flows/smoke-app.json --report
 npx smoke-report
 ```
 
-Artifacts land in `smoke-out/`: report JSON, `<name>.report.html`, `final.png`, event stream `.live.jsonl`.
+Artifacts are organized **one requirement per folder** (V2): the flow's source location declares its ownership — flows under `scripts/flows/<requirement-slug>/<flow>.json` write to `smoke-out/<requirement-slug>/<flow>/`, while flows at the `scripts/flows/` root are temporary and write to `smoke-out/tmp/<flow>/`. Each flow folder keeps report JSON `<name>.json`, `<name>.report.html`, `<name>.live.jsonl`, `final.png` and screenshots / trace / video; flows using `apiCapture` / `apiAssert` also keep API contract docs `<name>.api.json` + `<name>.api.html` in the same flow folder (the output root is no longer scattered; `--report-name` only changes the base name inside the folder; legacy flat and V1 one-page-per-folder artifacts stay readable).
 
-**View the report list**: `npx smoke-report` starts the local read-only report list server (loopback `127.0.0.1` only, serving `smoke-out/`; the dashboard-style list has a "content intro" column — `description` → `expected` → first `log` / step-summary fallback — with links into single reports / screenshots / videos). Without a server, generate a static dashboard via `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` and open `dashboard.html`, or open a single `smoke-out/<name>.report.html`; in an MCP client, `pageBaseUrl` returned by any tool is the same report server.
+**View the report list**: `npx smoke-report` starts the local read-only report list server (loopback `127.0.0.1` only, serving `smoke-out/`; the dashboard-style list has a "content intro" column — `description` → `expected` → first `log` / step-summary fallback — with links into single reports / screenshots / videos). Without a server, generate a static dashboard via `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` and open `dashboard.html`, or open a single `smoke-out/<flow>/<name>.report.html`; in an MCP client, `pageBaseUrl` returned by any tool is the same report server.
 
 **No source, only a deployed test environment?** Drop a flow in any empty directory and use the remote line:
 
@@ -97,8 +97,8 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 Reports are self-contained HTML (dual theme, no external assets); `npx smoke-report` / MCP `pageBaseUrl` / static `dashboard.html` render the same pages:
 
-- **Report list**: grouped by project and by feature (flows registered in `scripts/flows/<feature>.feature.json` appear under a feature header — name, count and link to the feature report), with a content-intro column (`description` → `expected` → first `log` / step-summary fallback); click a run row for that run's step details.
-- **Feature detail** (`<feature>.feature.html`): the acceptance table shows problems / fix status / pending columns right up top (auto-extracted + manifest notes); a name/description search box and a column-visibility menu sit above the table; clicking a point row switches the steps / checks panel below it, and "View details" opens the single report whose back button returns to the feature detail.
+- **Report list**: grouped by project and by feature (flows registered in `*.feature.json` manifests — at the flows root or inside requirement subfolders — appear under a feature header — name, count and link to the feature report), with a content-intro column (`description` → `expected` → first `log` / step-summary fallback); click a run row for that run's step details.
+- **Feature detail** (V2 requirement manifest `smoke-out/<slug>/<slug>.feature.html`; V1-compatible manifests keep `smoke-out/<feature>/<feature>.feature.html`; details live in each flow's artifact folder): the acceptance table shows problems / fix status / pending columns right up top (auto-extracted + manifest notes); a name/description search box and a column-visibility menu sit above the table; clicking a point row switches the steps / checks panel below it, and "View details" opens the single report whose back button returns to the feature detail.
 - **Single-run report detail**: a fixed "check feature intro" section plus a check table with a "pass?" column (`expected` / `expectedChecks`); multiple reports of the same flow (multi-env / repeated runs) share one page with row switching; network `order` checks use a dedicated "request order requirements" table; the step details section can be collapsed / expanded (expanded by default).
 
 | ![Report list: feature grouping and content intro](docs/images/report-list.png) | ![Feature report: problems / fix status / pending columns with search and column filter](docs/images/feature-report.png) | ![Single-run report detail: check intro, pass column, collapsible step details](docs/images/report-detail.png) |
@@ -149,7 +149,8 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 | --- | --- |
 | `npm run smoke -- scripts/flows/<name>.json` | Normal run (batch) |
 | `... --dry-run` | Find targets without dispatching — fast selector check while writing flows |
-| `... --report` | Self-contained HTML report `smoke-out/<name>.report.html` |
+| `... --report` | Self-contained HTML report (inside the flow's artifact folder) |
+| `... --report-style data-table` | Smoke results data-table style: one clean table + column manager (hide / reorder / rename in-page); select-all and paste straight into online docs |
 | `... --report-name <name> --env-label <label> --out-dir <dir>` | Report name, environment label and output directory (independent reports per environment) |
 | `... --repeat 3` | Run 3 times and compare verdicts (flakiness check) |
 | `... --trace` | Write `trace.zip` (replay with `npx playwright show-trace`) |
@@ -192,7 +193,7 @@ Other clients register the same node command in their `mcpServers` config. Seven
 | `smoke_read_report` / `smoke_read_events` | Read the report / event stream (read-only) |
 | `smoke_feature_report` | Aggregate multiple flows into a feature report |
 
-**3. Concurrency**: different flows can run at the same time (each MCP `smoke_run_flow` returns its own handle, then `smoke_wait_flow` each — artifacts go to separate `smoke-out/<flow>/`); the same flow cannot run concurrently — MCP rejects it, and parallel CLI runs overwrite the same artifacts (isolate with `--report-name` / `--out-dir`).
+**3. Concurrency**: different flows can run at the same time (each MCP `smoke_run_flow` returns its own handle, then `smoke_wait_flow` each — artifacts go to separate flow folders); the same flow cannot run concurrently — MCP rejects it, and parallel CLI runs overwrite the same artifacts (isolate with `--report-name` / `--out-dir`).
 
 **4. Reading reports**: MCP tools return `pageBaseUrl` — open it in a browser for a dashboard-style list of every report under `smoke-out/`. Loopback only, no write endpoints.
 

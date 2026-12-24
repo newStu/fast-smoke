@@ -1,0 +1,11 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-duplicate",
+  "target": "testbed",
+  "expected": "页面依赖导致同一接口重复请求：连续发两次同 URL 请求，报告第 2 次标为重复（第2次，duplicateOf 指向第 1 次），request count 断言进网络板块检查表",
+  "steps": [
+    { "op": "evaluate", "js": "async () => { await fetch('/api/echo?token=dup'); await fetch('/api/echo?token=dup'); return 'ok' }" },
+    { "op": "request", "urlPattern": "/api/echo", "count": 2 }
+  ]
+}

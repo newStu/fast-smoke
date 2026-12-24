@@ -44,11 +44,11 @@ flow v1、运行模式、控制通道、输出与安全边界。
 
 ## 运行模式
 
-- **batch（默认）**：完整跑 + 报告 + 事件流 `smoke-out/<name>.live.jsonl`；`page-error` 重试 1 次；失败附 `fail-step<N>.png` + 诊断包 snapshot；结束截 `final.png`。
+- **batch（默认）**：完整跑 + 报告 + 事件流（flow 产物文件夹内 `<name>.live.jsonl`）；`page-error` 重试 1 次；失败附 `fail-step<N>.png` + 诊断包 snapshot；结束截 `final.png`。
 - **dry-run**：不派发事件 / 不跑 page JS / 不注册 mock；只读 op 照常。派发 op 报 `would <op>: found N (visible|hidden)` / `pending (loading|cascade): ... 0 matches` / `would <op>: 0 matches (suspect) for <target>`（失败 `selector-suspect`）；无目标派发报 `skipped (dry-run)`。报告 `mode:'dry-run'` + `pending[]`；`pass` 仅表示选择器校验通过。
 - **live**：控制通道（见下）；stall 默认就地暂停等指令；step-fail 默认暂停等指令；stop 随时生效（`stopped:true`、退出 1）；与 `--repeat` / `--dry-run` 互斥。
 - **stall（batch/live）**：步骤进行中超过 `stallAfter` 无进展（无网络活动 + DOM childList/characterData 无变化 + URL 不变）→ 发 `stalled` 事件 + `stall-step<N>.png` + snapshot；batch 不打断记入报告 `stalled[]`，live 额外暂停。
-- **trace**：`flow.trace:true` 或 `--trace` → `smoke-out/<name>/trace.zip`。
+- **trace**：`flow.trace:true` 或 `--trace` → flow 产物文件夹内 `trace.zip`。
 
 ### live 控制通道（仅 `--live`）
 
@@ -62,28 +62,30 @@ flow v1、运行模式、控制通道、输出与安全边界。
 
 ## 输出（默认 `<cwd>/smoke-out/`）
 
+2026-12-24 V2 起**按需求分文件夹**：flow 源码位置 = 归属声明——`scripts/flows/<需求slug>/<flow>.json` 产物落 `<outDir>/<需求slug>/<flow>/`；flows 根目录的临时 flow 落 `<outDir>/tmp/<flow>/`（`tmp` 是保留组名）；flows 之外的路径（testbed / 库调用）不分组，落 `<outDir>/<flow>/`（V1 布局）。报告 / 事件流 / HTML / 接口契约文档 / 运行日志与截图全部收在 flow 产物文件夹内，根目录不再散件。V0 根平铺与 V1 一页一夹旧产物读侧兼容只读。
+
 ```
-smoke-out/<name>.json              # smoke-report v1
-smoke-out/<name>.report.html       # --report：自包含 HTML 报告
-smoke-out/<name>.feature.html      # bin/feature.cjs：功能级报告（五板块）
-smoke-out/<name>.live.jsonl        # 事件流 JSONL（与 stdout 镜像）
-smoke-out/<name>/final.png         # 终态全页截图（无论 pass/fail）
-smoke-out/<name>/fail-step<N>.png  # 失败步截图（N = steps[].index，0 起始）
-smoke-out/<name>/stall-step<N>.png # stalled 时刻截图
-smoke-out/<name>/state-<n>.png     # live state 指令截图
-smoke-out/<name>/<shot>.png        # screenshot op
-smoke-out/<name>/trace.zip         # --trace / flow.trace
-smoke-out/<name>/video.webm        # --video（浏览器线适配器 recordVideo；Electron 线适配器经 src/electronVideo，attach→finalize 归位，失败降级 video:null）
-smoke-out/<name>/traffic/run-<n>/<seq>-meta.json   # 网络断言流量 meta（flow 含 api* / paramDep op 时）
-smoke-out/<name>/traffic/run-<n>/<seq>-req.body    # 请求体原始字节（完整落盘不截断；敏感头打码）
-smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # 响应体原始字节（同上）
+smoke-out/
+  tmp/<flow>/                                # flows 根目录临时 flow 的产物（V2）
+  <需求slug>/<flow>/                          # 需求子目录 flow 的产物（V2；需求目录 = scripts/flows/<slug>/）
+    <reportBase>.json                        # smoke-report v1（reportBase = --report-name 或 flow 名）
+    <reportBase>.report.html                 # --report：自包含 HTML 报告
+    <reportBase>.live.jsonl                  # 事件流 JSONL（与 stdout 镜像）
+    <reportBase>.api.json / .api.html        # 接口契约文档（flow 含 apiCapture / apiAssert）
+    <reportBase>.run.log                     # MCP 后台 run 的 stderr
+    final.png / fail-step<N>.png / stall-step<N>.png / state-<n>.png / <shot>.png
+    trace.zip                                # --trace / flow.trace
+    video.webm                               # --video（浏览器线 recordVideo；Electron 线经 src/electronVideo，失败降级 video:null）
+    traffic/run-<n>/…                        # 网络断言流量（meta / req.body / res.body，敏感头打码）
+  <需求slug>/<slug>.feature.html              # bin/feature.cjs：功能级报告（V2 需求清单；与 flow 文件夹同层，详情 <flow>/<flow>.report.html）
+  <flow>/<flow>.feature.html                 # V1 兼容清单的功能级报告（读侧兼容；详情 ../<flow>/<flow>.report.html）
 ```
 
 **报告列表服务（只读，`smoke-report` / MCP `pageBaseUrl` 同一实现）**：只绑 `127.0.0.1`、Host 白名单（防 DNS rebinding）、仅 `GET / HEAD`、路径防穿越、`Cache-Control: no-cache` + nosniff；挂载 `<cwd>/smoke-out/`，`/` 为看板式报告列表（含每条 flow 的「内容介绍」列：`description` → `expected` → 首条 `log` / 步骤摘要自动回退）。
 
 **报告字段**：`kind / version / flow / target / pass / env / mode / envChecks / failedStep / steps / network / consoleErrors / screenshots / trace / video / durationMs`；有 `description` 时带内容介绍；有预期结果时带 `expected / expectedChecks`；失败步带 `reason / retried? / expected? / actual? / snapshot`（snapshot 含 `frames[]`：每项 `{ url, name, main, visible, visibleCount, visibleSummary, targetMatched? }`，`targetMatched` = 失败目标的元素在该 frame 内是否命中，仅在目标类 op 失败时尝试）；dry-run 附 `pending[]`；非空 `stalled[]`；stop 附 `stopped:true`；repeat 附 `repeat:{count,consistent,runs[],steps[{index,op,minMs,maxMs}]}`；场景类型见上「场景类型」（可选 `scenarioTypes[]`）。`steps[]` 每项 `{index, op, ok, ms, detail, phase, retried?, dryRun?, stalled?, reason?...}`，`phase` 为 `setup / steps / expected`（expected 步带 flow 里声明的 `label?` / `message?`）。步骤结束后引擎等 in-flight 请求收到终态事件（上限 1s）再出 `network` 摘要。
 
-**报告环境标识（V3 R6/R13 + R8/R9）**：CLI `--env-label <标签>`（如 `test` / `pre`）→ 报告 JSON 顶层可选 `envLabel`；`--report-name <名字>`（安全文件名，默认 flow 名）改报告文件基名（`<名字>.json` + `<名字>.report.html`）并作为报告标题（JSON 可选字段 `reportName`）；`--out-dir <目录>` 改输出目录（默认 `smoke-out`）。报告另记录：`baseUrl`（实际解析的目标 URL，已打码）、`authSource`（登录态来源：`--storage-state <file>` 时为 `storage-state: <file>`，`--storage-state env:<名>` 时为 `storage-state: env:<名>`，未注入不出现）。同一 flow 以不同 `--report-name` / `--out-dir` / `--env-label` 跑多环境产出独立报告，互不覆盖。
+**报告环境标识（V3 R6/R13 + R8/R9）**：CLI `--env-label <标签>`（如 `test` / `pre`）→ 报告 JSON 顶层可选 `envLabel`；`--report-name <名字>`（安全文件名，默认 flow 名）改报告文件基名（`<名字>.json` + `<名字>.report.html`）并作为报告标题（JSON 可选字段 `reportName`）；`--out-dir <目录>` 改输出目录（默认 `smoke-out`）。报告另记录：`baseUrl`（实际解析的目标 URL，已打码）、`authSource`（登录态来源：`--storage-state <file>` 时为 `storage-state: <file>`，`--storage-state env:<名>` 时为 `storage-state: env:<名>`，未注入不出现）。同一 flow 以不同 `--report-name` / `--out-dir` / `--env-label` 跑多环境产出独立报告（同 flow 的 `<reportBase>.*` 都在该 flow 产物文件夹内），互不覆盖。
 
 **请求头注入（V3 R8）**：CLI `--header "名字: 值"`（可多次）→ 浏览器 context 级 `extraHTTPHeaders`（远程线与浏览器线适配器；同名头后值覆盖先值）。报告 JSON 可选 `extraHeaders: [{ name, value: '***' }]` —— 只记头名，值一律打码为 `***`，stderr / 事件流 / live 控制通道同样不出现明文头值。
 
@@ -97,11 +99,13 @@ smoke-out/<name>/traffic/run-<n>/<seq>-res.body    # 响应体原始字节（同
 
 **HTML 报告失败详情**：失败步骤行带可展开的 `<details>` 诊断块（现场 URL / readyState / 请求尾部 / console 错误 / `frames[]` 各 frame 的 URL、可见性与元素摘要、目标命中情况）。
 
-**网络断言板块（V3 R3/R13）**：报告 JSON 新增可选 `requestSequence` 字段：`{ total, entries: [{ seq, url, method, status, ts, finishedAt, mockHit?, mockPattern? }], mocks: [{ urlPattern, action, delayMs?, sequence?, failTimes?, hits }], checks: [{ op, ok, ...violations }], environment?: { targetUrl?, envLabel?, stepLibraryFiles? } }`（仅 flow 用了网络断言能力时出现；重复请求逐条保留不合并；`environment` 供报告网络板块顶部追溯本次运行配置）。HTML 报告对应独立「网络断言」板块：顶部环境与 mock 摘要（目标 URL、mock 规则清单与命中次数）、可展开的完整请求时间轴（URL / 方法 / 状态码 / 相对时间 / 是否命中 mock）、`order` / `forbid` / `paramDep` 违规高亮；场景表格内附精简顺序链（`GET /a 200 → GET /b 200`，最多 5 条）。feature / dashboard 聚合报告的网络信息跟随各自场景单元格展示，不堆全局大表。
+**网络断言板块（V3 R3/R13 + 重复请求 / 错误重试标注）**：报告 JSON 新增可选 `requestSequence` 字段：`{ total, entries: [{ seq, url, method, status, ts, finishedAt, mockHit?, mockPattern?, occurrence?, duplicateOf?, retryOf?, retryAttempt? }], mocks: [{ urlPattern, action, delayMs?, sequence?, failTimes?, hits }], checks: [{ op, ok, ...violations }], environment?: { targetUrl?, envLabel?, stepLibraryFiles? } }`（仅 flow 用了网络断言能力时出现；重复请求逐条保留不合并；`environment` 供报告网络板块顶部追溯本次运行配置）。**重复 / 重试标注**：按打码前原始 `method + URL` 归组（query 值不同不算同 key），同 key 再次出现时看前一条同 key 条目的状态——前次非错误（成功或未完成）标**重复**（`occurrence` 第 n 次 + `duplicateOf` 前条 seq）；前次失败（`status` 0 网络失败或 ≥400）标**重试**（`occurrence` + `retryOf` 前条 seq + `retryAttempt` 第几次重试）。HTML 报告对应独立「网络断言」板块：顶部环境与 mock 摘要（目标 URL、mock 规则清单与命中次数、`重复请求：N · 重试：M` 计数）、可展开的完整请求时间轴（URL / 方法 / 状态码 / 相对时间 / 是否命中 mock / `重复 第n次` 或 `重试 第n次` 徽章，行带 `data-repeat="duplicate|retry"`，重试用 warn 徽章）、`order` / `forbid` / `paramDep` 违规高亮；`request` 次数断言（`count` / `atMost` / `not`）结果也进 `checks`（要求列展示 `count=N` / `atMost=N` / `not=true`，与重试时间轴对照）；场景表格内附精简顺序链（`GET /a 200 → GET /b 200`，重复 / 重试条目附 `（重复 第n次）` / `（重试 第n次）`，最多 5 条）。feature / dashboard 聚合报告的网络信息跟随各自场景单元格展示，不堆全局大表。
 
 **流量落盘（V3 接口契约线）**：flow 含 `apiCapture` / `apiAssert` / `paramDep` 时，命中捕获规则的 xhr/fetch 请求完整落盘 `traffic/run-<n>/`（`--repeat` 每遍独立子目录；运行前清理旧 traffic）；meta 记 url / method / 状态 / 请求与响应头（敏感头打码）/ 体文件名 / 大小 / `large`（≥1 MiB）与 `huge`（≥100 MiB，stderr 告警，均不截断）/ 耗时 / 捕获错误。`requestfailed` 记 `status: 0` 无体文件。body 读取失败记 `captureErrors`，断言遇之报 `capture-unavailable` 不静默放行。
 
 **HTML 报告**（`--report`）判定标记：**通过**（`✓`：步骤与预期检查全部满足）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run 分诊、运行被停止）。固定「检查功能介绍」板块说明 `expected` / `expectedChecks`；有目标时「用例预期结果」表带「是否通过」列（检查项 / 说明 / 是否通过 / 详情，优先展示 `label` / `message` 可读结论，原始值折叠，失败检查展示 expected / actual 摘要）。同一 flow 多份报告（`--report-name` 多环境 / 多次运行）自动汇总进同一详情页：场景表格每份一行，点击行切换下方步骤明细与检查项面板（上限 12 份，当前报告默认选中）。功能清单 `scripts/flows/<name>.feature.json` 把 flow 归属到功能：报告列表同功能运行成组（组头含「功能报告↗」链到功能详情），功能详情页验收表格每功能点一行（`point-row[data-point-idx]`），点击行切换下方该功能点的完整详情面板（`report-panel` 同款：检查项 / 网络断言 / 步骤明细）。顶部 meta 展示环境标签 / 实际 URL / 登录态来源（有则显示）；网络断言板块的 `order` 检查单独用「请求顺序要求」表（要求链 / 是否通过 / 实际时序或违规），其它网络检查用带「是否通过」列的检查表。
+
+**报告版式与数据表导出（导出模板方案 P1，2026-12-24）**：`--report-style`（MCP `reportStyle`）切 `--report` 产物的版式——`full`（默认，完整报告）/ `data-table`（冒烟结果数据表：单张干净表格，无页头页脚装饰，同名 `<reportBase>.report.html`；全选复制可直接粘贴进在线文档，表格结构与内嵌图片保留）。`data-table` 自带**列管理器**（「列 ▾」菜单：显隐勾选 / ↑↓ 调序 / 显示名改名；状态记 localStorage `smokeExport:<reportBase>` 重开保持，复制即所见——隐藏列不进剪贴板）。行粒度 `--report-rows`（MCP `reportRows`）：`detail`（默认，expected 检查项 + 失败步，按 index 归位；无 expected 无失败回退全部步骤）/ `summary`（flow 汇总单行）。列默认集优先级：CLI `--report-columns`（逗号分隔键）> 项目 `scripts/report-export.json` > 全部可用列；配置形状 `{ kind:'smoke-export', version:1, html:{ style, rows, columns:[键名 或 {label,value,format}] } }`，`value` 非法键校验报错列出合法清单。**可用列说明**（flow 级：`flow` 用例 / `pass` 结果 / `env` 环境 / `mode` 模式 / `envLabel` 环境标签 / `failedStep` 失败步 / `durationMs` 耗时（format=seconds 显示秒）/ `stepCount` 步骤数 / `scenarioTypes` 场景类型 / `target` 目标 / `finalPng` 截图（image）/ `video` 视频 / `reportPath` 报告路径；行级（仅 detail）：`index` 序号 / `op` 操作 / `ok` 检查结果 / `ms` 步耗时 / `label` 检查点 / `message` 说明 / `detail` 明细 / `failPng` 失败截图（image））。image 列渲染内嵌缩略图（同图去重只内嵌一份，点击放大）。版式只影响 HTML 呈现，报告 JSON / 判定语义零变化。
 
 **图片查看器（lightbox，V3 R5）**：缩略图按所在单元格分组（`data-lb-group` 容器）；点击打开定位到被点图片；`‹` / `›` 按钮与 `ArrowLeft` / `ArrowRight` 在**当前单元格**图片集合内切换（不跨单元格 / 跨场景）；单图隐藏切换按钮与计数；首尾禁用对应箭头（不循环）；显示 `当前 / 总数`；切图重置缩放与拖拽偏移；保留滚轮缩放 / 拖拽平移 / 双击复位 / `Esc` 关闭。单场景报告与 feature 聚合报告同一套查看器行为（dashboard 无缩略图，不涉及）。
 

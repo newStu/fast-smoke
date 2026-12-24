@@ -134,14 +134,16 @@ const STYLE = `
 :root { --bg:#f5f7fa; --surface:#fff; --surface2:#f0f4f8; --fg:#1f2d3d; --muted:#6b7a90; --line:#e6eaf2;
   --accent:#2f6fed; --accent-soft:rgba(47,111,237,.13);
   --good:#16a34a; --good-soft:rgba(22,163,74,.14); --bad:#e5484d; --bad-soft:rgba(229,72,77,.13);
+  --warn:#b45309; --warn-soft:rgba(180,83,9,.13);
   color-scheme: light; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#101418; --surface:#161d26;
   --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5; --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16);
   --good:#3dbe7b; --good-soft:rgba(61,190,123,.15); --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15);
+  --warn:#f59e0b; --warn-soft:rgba(245,158,11,.16);
   color-scheme: dark; } }
 :root[data-theme="dark"] { --bg:#101418; --surface:#161d26; --surface2:#1d2632; --fg:#dce3ec; --muted:#8b98a5;
   --line:#2a3542; --accent:#5a8ff7; --accent-soft:rgba(90,143,247,.16); --good:#3dbe7b; --good-soft:rgba(61,190,123,.15);
-  --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15); color-scheme: dark; }
+  --bad:#e66a6a; --bad-soft:rgba(230,106,106,.15); --warn:#f59e0b; --warn-soft:rgba(245,158,11,.16); color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg);
   font:14px/1.6 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
@@ -163,6 +165,7 @@ h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px;
 .badge { display:inline-block; font-size:12px; font-weight:600; padding:1px 9px; border-radius:999px; }
 .badge.good { color:var(--good); background:var(--good-soft); }
 .badge.bad { color:var(--bad); background:var(--bad-soft); }
+.badge.warn { color:var(--warn); background:var(--warn-soft); }
 .verdict { display:flex; align-items:center; gap:10px; padding:12px 16px; margin:0 0 22px; border-radius:10px;
   border:1px solid var(--line); background:var(--surface); font-weight:700; }
 .verdict-mark { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; flex:0 0 auto;
@@ -797,6 +800,7 @@ const REPORT_DETAIL_STYLE = `
 .badge { display:inline-block; font-size:12px; font-weight:600; padding:1px 9px; border-radius:999px; }
 .badge.good { color:var(--good); background:var(--good-soft); }
 .badge.bad { color:var(--bad); background:var(--bad-soft); }
+.badge.warn { color:var(--warn); background:var(--warn-soft); }
 .verdict { display:flex; align-items:center; gap:10px; padding:12px 16px; margin:0 0 22px; border-radius:10px;
   border:1px solid var(--line); background:var(--surface); font-weight:700; }
 .verdict-mark { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; flex:0 0 auto;

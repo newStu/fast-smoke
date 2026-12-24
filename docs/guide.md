@@ -30,20 +30,23 @@ node node_modules/fast-smoke/dist/bin/run.cjs --adapter scripts/smoke-adapter.cj
 node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 ```
 
-事件流 JSONL 写 stdout，摘要写 stderr；报告 / 截图 / 事件流落 `<cwd>/smoke-out/`。
+事件流 JSONL 写 stdout，摘要写 stderr；报告 / 截图 / 事件流落 `<cwd>/smoke-out/`（按需求分文件夹：`scripts/flows/<需求slug>/<flow>.json` → `smoke-out/<需求slug>/<flow>/`；flows 根目录临时 flow → `smoke-out/tmp/<flow>/`，下同）。
 
 | 选项 | 说明 |
 | --- | --- |
-| `--report` | 产自包含 HTML 报告 `smoke-out/<name>.report.html`（截图内嵌、点图放大、单元格内 ‹/› 切图）；未带时结束会提示 |
-| `--report-name <名>` | 报告文件基名与标题（默认 flow 名）；同 flow 多环境跑时用它产出独立报告不互相覆盖 |
+| `--report` | 产自包含 HTML 报告（落该 flow 的产物文件夹；未带时结束会提示） |
+| `--report-style <名>` | 报告版式：`full`（默认完整报告）/ `data-table`（冒烟结果数据表：单张干净表格 + 列管理器，全选复制可直接粘贴进在线文档） |
+| `--report-columns <a,b>` | data-table 默认列集（逗号分隔可用列键；缺省全部列；页面上仍可用「列」菜单显隐 / 调序 / 改名） |
+| `--report-rows <粒度>` | data-table 行粒度：`detail`（检查项 + 失败步，默认）/ `summary`（flow 汇总单行） |
+| `--report-name <名>` | 报告文件基名与标题（默认 flow 名）；同 flow 多环境跑时在产物文件夹内产出独立报告不互相覆盖 |
 | `--out-dir <目录>` | 输出目录（默认 `smoke-out`） |
 | `--env-label <标签>` | 环境标签（如 test / pre），进报告 JSON `envLabel` 与 HTML 顶部（含实际 URL / 登录态来源） |
 | `--dry-run` | 只找不点：选择器分诊 + 0 matches 三分判据（pending / suspect） |
 | `--repeat N` | 连跑 N 遍（每遍完整重启环境，只比结论 pass/failedStep/exitCode；live 不支持） |
 | `--live` | 交互模式：本机回环控制通道（127.0.0.1 + `x-smoke-token` 头） |
 | `--control-port N` | live 控制端口（缺省 39800 起后扫；0 = 随机） |
-| `--trace` | Playwright tracing → `smoke-out/<name>/trace.zip` |
-| `--video` | recordVideo → `smoke-out/<name>/video.webm`（仅浏览器线；需 Playwright ffmpeg，缺时降级不录制） |
+| `--trace` | Playwright tracing → 产物文件夹内 `trace.zip` |
+| `--video` | recordVideo → 产物文件夹内 `video.webm`（仅浏览器线；需 Playwright ffmpeg，缺时降级不录制） |
 | `--step-interval <ms>` | 每步结束后停留 N ms（默认 0；配合 `--video` 让画面看得清） |
 | `--keep` | 跑完保留浏览器 / Electron 进程供排查 |
 | `--storage-state <file>` | 注入已有登录态（Playwright storageState JSON；也支持 `env:<变量名>` 从环境变量读 JSON，`authSource` 记 `storage-state: env:<名>`） |
@@ -109,7 +112,7 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 
 **用例预期结果**：flow 顶层 `expected`（人可读预期文本，可模糊）+ `expectedChecks`（只读检查 op：`assert` / `evaluate` / `request` + 网络检查 `order` / `forbid` / `paramDep`）；steps 跑完后自动执行，全部通过才 `pass:true`。只写 `expected` 不写 `expectedChecks` 也合法（仅作说明展示）。检查条目可带可选 `label`（短结论）/ `message`（说明），报告优先展示可读结论、原始值折叠（V3 R10）。flow 顶层可选 `description` 写内容介绍（进报告 `description`，列表「内容介绍」列与详情页展示；缺省回退 `expected` → 首条 `log` 文案 → 步骤摘要）。报告详情页有固定「检查功能介绍」与带「是否通过」列的检查表；同 flow 多份报告同页按场景表格行切换步骤明细；网络断言的 `order` 检查单独用「请求顺序要求」表。
 
-**网络断言（独立板块，V3 R2/R4）**：请求时序 / 禁止请求 / 参数依赖 / 契约断言一套独立 op 组，不写负向 `evaluate`、不靠 `sleep` 猜时序。语义是**数据依赖序**而非时间轴：`order` 锚点 = 前者响应完成 → 后者请求发起，链式 `urls` 逐对展开，多发默认不失败；`forbid` 禁止请求出现即失败；`paramDep` 断言 B 请求携带 A 响应字段值（`in: query.<名> | body.<路径> | body`）；`strict: true` 显式开全序。`request` 次数断言 `count` / `atLeast` / `atMost` / `not`；`mock` 支持 `delayMs` / `sequence` / `failTimes`。`apiCapture` + `apiAssert` 对真实流量做 JSON 两档（`subset` 默认 / `exact`）与头 / 文本断言，完整流量落 `smoke-out/<name>/traffic/run-<n>/`（敏感头打码，体不截断）。报告 JSON 带 `requestSequence`、HTML 报告独立「网络断言」板块（mock 摘要 / 检查结果 / 可展开时间轴 / 违规高亮）；feature / dashboard 聚合时时序链跟随各自场景行。
+**网络断言（独立板块，V3 R2/R4）**：请求时序 / 禁止请求 / 参数依赖 / 契约断言一套独立 op 组，不写负向 `evaluate`、不靠 `sleep` 猜时序。语义是**数据依赖序**而非时间轴：`order` 锚点 = 前者响应完成 → 后者请求发起，链式 `urls` 逐对展开，多发默认不失败；`forbid` 禁止请求出现即失败；`paramDep` 断言 B 请求携带 A 响应字段值（`in: query.<名> | body.<路径> | body`）；`strict: true` 显式开全序。`request` 次数断言 `count` / `atLeast` / `atMost` / `not`；`mock` 支持 `delayMs` / `sequence` / `failTimes`。`apiCapture` + `apiAssert` 对真实流量做 JSON 两档（`subset` 默认 / `exact`）与头 / 文本断言，完整流量落 flow 产物文件夹内 `traffic/run-<n>/`（敏感头打码，体不截断）。报告 JSON 带 `requestSequence`、HTML 报告独立「网络断言」板块（mock 摘要 / 检查结果 / 可展开时间轴 / 违规高亮）；重复请求与错误重试在时间轴与场景行时序链上直接标注（`重复 第n次` / `重试 第n次`，顶部计数 `重复请求 / 重试`，`request` 次数断言进网络检查表）；feature / dashboard 聚合时时序链跟随各自场景行。
 
 ```json
 {
@@ -216,17 +219,33 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 ## 多条 flow 聚合
 
 ```bash
-# 功能级报告：读 <feature>.feature.json 清单 → 五板块 HTML（整体效果/验收表格/待确定项/问题/修复）
-node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<feature>.feature.json
+# 功能级报告：读 <slug>.feature.json 清单 → 五板块 HTML（整体效果/验收表格/待确定项/问题/修复）
+# V2：清单放需求子目录 scripts/flows/<slug>/<slug>.feature.json → 报告产 smoke-out/<slug>/<slug>.feature.html
+# V1 兼容：清单在 flows 根目录 scripts/flows/<feature>.feature.json → 报告产 smoke-out/<feature>/<feature>.feature.html
+node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<slug>/<slug>.feature.json
 # 看板：聚合项目全部 smoke-out → dashboard.html
 node node_modules/fast-smoke/dist/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
+# 存量迁移：按 flows 根目录 *.feature.json 清单把清单与被引用 flow 挪进需求子目录（缺省 dry-run，--apply 执行）
+node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 ```
 
-功能清单格式：`{ "kind":"smoke-feature", "version":1, "name":"A功能", "description":"本功能冒烟验证什么（显示在功能详情标题下）", "points":[ { "file":"<flow名>", "title":"功能点", "desc":"测什么 / 验证点（写清楚，报告表直接展示）", "fix":"标注修复", "pending":"待确认项" } ], "pending":[], "issues":[], "fixes":[] }`（`description` 与功能点 `fix` / `pending` 为可选字段）。产出 `smoke-out/<name>.feature.html`：验收表格列含「冒烟问题 / 修复情况 / 待确定项」（自动提取 + 清单注记，不用滚到底部板块），点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进单报告页并带 `?from=` 返回本功能详情。**冒烟详情必须说清楚**：flow 顶层写 `description`（测哪个页面/功能 + 操作 + 验证什么），有目标写 `expected` + 多条 `expectedChecks`，功能清单写 `description` 与各 `points[].desc`。
+功能清单格式：`{ "kind":"smoke-feature", "version":1, "name":"A功能", "description":"本功能冒烟验证什么（显示在功能详情标题下）", "points":[ { "file":"<flow名>", "title":"功能点", "desc":"测什么 / 验证点（写清楚，报告表直接展示）", "fix":"标注修复", "pending":"待确认项" } ], "pending":[], "issues":[] , "fixes":[] }`（`description` 与功能点 `fix` / `pending` 为可选字段）。**需求归属 = flows 目录结构**：清单与它的 flow 放同一个需求子目录 `scripts/flows/<slug>/`（slug 用英文，`name` 用中文作报告标题），功能报告产 `smoke-out/<slug>/<slug>.feature.html` 并与各 flow 产物文件夹同层（详情链接同层相对路径）；flows 根目录 flow = 临时冒烟（产物落 `smoke-out/tmp/`）。验收表格列含「冒烟问题 / 修复情况 / 待确定项」（自动提取 + 清单注记，不用滚到底部板块），点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进单报告页并带 `?from=` 返回本功能详情。**冒烟详情必须说清楚**：flow 顶层写 `description`（测哪个页面/功能 + 操作 + 验证什么），有目标写 `expected` + 多条 `expectedChecks`，功能清单写 `description` 与各 `points[].desc`。
 
 **报告列表服务**：`npx smoke-report [--cwd <项目根>] [--port N]` 起只绑 `127.0.0.1` 的只读静态服务挂载 `<cwd>/smoke-out/`，打印地址后浏览器打开就是看板式报告列表（`/`，含每条 flow 的 `expected` 用例说明与单份报告 / 截图 / 视频链接）；Ctrl+C 退出。与 MCP 的 `pageBaseUrl` 共用同一实现（`src/mcp/reportServer.cts`）。
 
-看板 `--roots` 缺省聚合 cwd；`--out` 缺省包目录下 `report-out/`（建议显式指定）。产出 `dashboard.html` + `dashboard.json`，并把报告产物汇聚到 `<out>/reports/<项目>/<flow>/`。运行明细在 flow 名下展示报告的 `expected` 用例说明（旧报告无该字段不渲染，最多两行、悬停看全文）；看板本机报告页（MCP `pageBaseUrl`）同款。
+**数据表导出（交付 / 汇总）**：`npm run smoke -- <flow> --report --report-style data-table` 产单张干净数据表（同名 `.report.html`）——列管理器（「列 ▾」：显隐 / ↑↓ 调序 / 显示名改名，状态记忆重开保持）→ 浏览器全选复制即可粘贴进腾讯在线文档等（表格 + 截图保留，隐藏列不进剪贴板）。行粒度 `--report-rows detail|summary`；列默认集 `--report-columns flow,pass,durationMs` 或项目 `scripts/report-export.json`：
+
+```json
+{ "kind": "smoke-export", "version": 1, "html": {
+  "style": "data-table",
+  "rows": "detail",
+  "columns": [ { "label": "用例名", "value": "flow" }, "pass", { "label": "耗时(s)", "value": "durationMs", "format": "seconds" } ]
+} }
+```
+
+可用列键（flow 级）：`flow / pass / env / mode / envLabel / failedStep / durationMs / stepCount / scenarioTypes / target / finalPng(图) / video / reportPath`；行级（仅 detail）：`index / op / ok / ms / label / message / detail / failPng(图)`。`value` 非法键报错并给出合法清单；完整契约见 contracts「报告版式与数据表导出」。
+
+看板 `--roots` 缺省聚合 cwd；`--out` 缺省包目录下 `report-out/`（建议显式指定）。产出 `dashboard.html` + `dashboard.json`，并把报告产物按 smoke-out 内相对结构汇聚到 `<out>/reports/<项目>/`（V2 需求两层 / V1 一页一夹 / V0 平铺都保持原形汇聚）。运行明细在 flow 名下展示报告的 `expected` 用例说明（旧报告无该字段不渲染，最多两行、悬停看全文）；看板本机报告页（MCP `pageBaseUrl`）同款。
 
 ## MCP 接入
 
@@ -261,7 +280,7 @@ claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <你
 
 - **`smoke_run_flow` / `smoke_dry_run` 公共入参**（V3 补齐，与 CLI 新能力对齐）：`params`（`--param`，对象）、`headers`（`--header`，对象，值可写 `env:<名>`）、`url`（`--url` 远程线，支持 `env:<名>`，与 `adapter` 互斥）、`envLabel`、`envProfile`（`--env`）、`envFiles`（`--env-file` 数组）、`skipPreflight`、`storageState`（cwd 内相对路径或 `env:<名>`）；`smoke_run_flow` 另支持 `reportName`（`--report-name`，改报告 / 事件流基名，按 flow 名读事件流与报告时仍通过 tracked run 回查）。
 - **本机报告页首页**：MCP 工具返回 `pageBaseUrl` = MCP 进程内按需起的只读报告页服务（只绑 `127.0.0.1`；Host 校验 / 路径防穿越 / 无缓存 / Range），浏览器打开 `/` 就是 `smoke-out/` 全部冒烟报告的看板式列表，单份报告 HTML 用 `reportHtml` 地址。产物地址对象 `{ path, absPath, fileUrl, url }`：`fileUrl` 恒有，`url` 需报告页服务已启且产物在 `smoke-out/` 下。只读工具（`smoke_list_flows` / `smoke_read_report` / `smoke_read_events` / `smoke_wait_flow`）带 MCP `annotations.readOnlyHint: true`；`smoke_run_flow` / `smoke_dry_run` 标 `openWorldHint: true`。
-- **并发**：不同 flow 可同时跑（多个 `smoke_run_flow` 各拿 handle 再分别 `smoke_wait_flow`，或 CLI 各起进程；各自写 `smoke-out/<flow>/`，互不干扰）；同一 flow 已有存活 run 时拒绝并发（CLI 同 flow 并行会互相覆盖同名产物）；同 flow 要多份产物用 `--report-name` / `--out-dir` 隔离。起跑前清同名旧产物；`done` 先于报告落盘，`smoke_wait_flow` / `smoke_read_report` 会等子进程退出（≤5s）。
+- **并发**：不同 flow 可同时跑（多个 `smoke_run_flow` 各拿 handle 再分别 `smoke_wait_flow`，或 CLI 各起进程；各自写各自的产物文件夹，互不干扰）；同一 flow 已有存活 run 时拒绝并发（CLI 同 flow 并行会互相覆盖同名产物）；同 flow 要多份产物用 `--report-name` / `--out-dir` 隔离。起跑前清同名旧产物；`done` 先于报告落盘，`smoke_wait_flow` / `smoke_read_report` 会等子进程退出（≤5s）。
 - 安全边界：路径参数必须在 cwd 内；flow / feature 只认 `scripts/flows/` 白名单；`flow` 与 `path` 互斥。
 - live 模式不暴露（继续用 CLI + curl 直连控制通道）。
 - MCP 是拉模式（server 不能主动推消息给模型）：跑完用 `smoke_wait_flow({ flow })` 一次等到 `done` 并取报告摘要，不要自己死循环轮询 `smoke_read_events`。

@@ -28,7 +28,7 @@
 | `apiCapture` | `urlPattern?`、`method?` | 网络断言板块：在 op 位置注册流量捕获规则（省略 pattern = 捕获全部 xhr/fetch；其后响应完整落 `traffic/run-<n>/`） |
 | `apiAssert` | `urlPattern`、`method?`、`status?`、`atLeast?`（默认 1）、`timeout?`、`mode?:'subset'(默认)/'exact'`、`responseJson?`/`requestJson?`、`responseContains?`/`requestContains?`、`headers?`/`requestHeaders?` | 网络断言板块：对真实流量做契约断言（不主动发请求；失败 `api-request-missing` / `api-assert-mismatch`） |
 | `sleep` | `ms` | 显式等（少用；时序演示/live 窗口可用） |
-| `screenshot` | `name`（安全文件名；允许 `${var}` 占位，展开后必须是安全文件名，否则步骤失败 `invalid-screenshot-name`） | 关键步截图到 `smoke-out/<name>/<name>.png` |
+| `screenshot` | `name`（安全文件名；允许 `${var}` 占位，展开后必须是安全文件名，否则步骤失败 `invalid-screenshot-name`） | 关键步截图到 `smoke-out/<需求|tmp>/<flow>/<name>.png` |
 | `setViewport` | `width`、`height` | 改视口 |
 | `log` | `message` | 报告备注 |
 

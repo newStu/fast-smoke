@@ -10,7 +10,7 @@
 2. **取控制入口**：读 `stderr.log` 的
    `[smoke-run] live control ready: http://127.0.0.1:<port>/command token=<token> header=x-smoke-token`
    （token 只在 stderr；不要放进 URL query，必须 `x-smoke-token` 自定义头；只绑 127.0.0.1 且 Host 需本机）。
-3. **盯事件流**：跟踪 `out/events.jsonl` 或 `smoke-out/<name>.live.jsonl` 的 `step-start/step-ok/step-fail`；卡住时会自己发 `stalled`（带全量 snapshot）并**就地暂停**。
+3. **盯事件流**：跟踪 `out/events.jsonl` 或 `smoke-out/<需求|tmp>/<flow>/<name>.live.jsonl` 的 `step-start/step-ok/step-fail`；卡住时会自己发 `stalled`（带全量 snapshot）并**就地暂停**。
 4. **发指令**（同步 JSON 响应，同时镜像成 `control` 事件进事件流）：
    ```bash
    curl -s -X POST http://127.0.0.1:<port>/command \

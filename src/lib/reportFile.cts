@@ -1,10 +1,11 @@
 /**
  * 单场景 HTML 运行报告的落盘胶水（P5b 定义、P6 上收共用）。2026-12-21 BC3 迁 TS（行为零变化）。
- * 读报告 screenshots 引用的产物 → base64 data URI → renderRunReportHtml → 写 <outDir>/<flow>.report.html。
+ * 读报告 screenshots 引用的产物 → base64 data URI → renderRunReportHtml → 写 <outDir>/<base>.report.html
+ * （outDir = 报告目录；2026-12-24 按页面分文件夹后为 <根>/<flow>/，同目录即同 flow 多报告）。
  * engine.runFlow（--report）与 bin/feature.cjs（功能聚合补产详情）共用这一份。
  * 失败由调用方决定语义（engine 吞掉不影响结论；feature.cjs 照常收集），本模块只抛错。
  *
- * 多报告同页（2026-12-22）：扫描 outDir 内同一 flow 的其它 smoke-report JSON（多环境 / 多次运行），
+ * 多报告同页（2026-12-22）：扫描 outDir（flow 文件夹）内同一 flow 的其它 smoke-report JSON（多环境 / 多次运行），
  * 一并渲染进详情页（场景表格一页一行，点行切换步骤明细）；当前报告始终在列并默认选中。
  */
 

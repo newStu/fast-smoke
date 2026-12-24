@@ -7,11 +7,12 @@
 
 | 选项 | 影响 | 推荐用法 |
 | --- | --- | --- |
-| `--report` | 产自包含 `smoke-out/<name>.report.html`（截图内嵌、点图放大） | **交付 / 验收必带**（MCP：`report: true`）；中间迭代可不带（未带时结束 stderr 会提示） |
-| `--video` | 录全过程 `smoke-out/<name>/video.webm`（浏览器线 + Electron 线适配器都支持，2026-12-23 起；缺 ffmpeg 或录制失败自动降级 `video:null`）；文件大、略增耗时 | 只在用户要过程录屏、验证动画 / 闪烁 / 滚动问题、或功能级报告要挂视频时开（MCP：`video: true`）；普通结构验收别开 |
-| `--trace` | 产 `smoke-out/<name>/trace.zip`（Playwright trace，体积大） | 排查失败 / 卡死 / 时序问题时开；验收交付不需要（MCP：`trace: true`） |
+| `--report` | 产自包含 `smoke-out/<需求|tmp>/<flow>/<name>.report.html`（截图内嵌、点图放大） | **交付 / 验收必带**（MCP：`report: true`）；中间迭代可不带（未带时结束 stderr 会提示） |
+| `--report-style data-table` | 报告版式切数据表：单张干净表格 + 列管理器（「列 ▾」显隐 / ↑↓ 调序 / 显示名改名，localStorage 记忆），无页头页脚 | 用户要「结果汇总表 / 贴在线文档」时开：浏览器全选复制 → 粘贴腾讯在线文档（表格 + 截图保留，隐藏列不进剪贴板）；配合 `--report-rows detail|summary`（检查项行 / flow 汇总行）与 `--report-columns`（列默认集，或项目 `scripts/report-export.json`）；可用列清单见 contracts「报告版式与数据表导出」 |
+| `--video` | 录全过程 `smoke-out/<需求|tmp>/<flow>/video.webm`（浏览器线 + Electron 线适配器都支持，2026-12-23 起；缺 ffmpeg 或录制失败自动降级 `video:null`）；文件大、略增耗时 | 只在用户要过程录屏、验证动画 / 闪烁 / 滚动问题、或功能级报告要挂视频时开（MCP：`video: true`）；普通结构验收别开 |
+| `--trace` | 产 `smoke-out/<需求|tmp>/<flow>/trace.zip`（Playwright trace，体积大） | 排查失败 / 卡死 / 时序问题时开；验收交付不需要（MCP：`trace: true`） |
 | `--step-interval <ms>` | 每步执行结束后停留 N ms 再走下一步（最后一步也停留；默认 0） | **配合 `--video` 必开**（建议 500–1200ms，按流程步数控制总时长），保证视频里每一步结果看得清；不录屏时保持 0 不拖慢验收 |
-| flow 内 `screenshot` 步骤 | 每步额外截 `smoke-out/<name>/<shot>.png` 并嵌入 HTML 报告 | **关键节点 / 每阶段各一张**（派发后、弹窗打开、筛选 / 搜索、空态、终态）；不要每步都加，报告臃肿且跑得慢 |
+| flow 内 `screenshot` 步骤 | 每步额外截 `smoke-out/<需求|tmp>/<flow>/<shot>.png` 并嵌入 HTML 报告 | **关键节点 / 每阶段各一张**（派发后、弹窗打开、筛选 / 搜索、空态、终态）；不要每步都加，报告臃肿且跑得慢 |
 | 自动截图（无需配置） | 每次运行必截 `final.png`（成败都截）；失败另截 `fail-step<N>.png` 并附诊断包 snapshot | 没有关闭开关；收尾判图先看 `final.png` / `fail-step*.png`，它们也是 HTML 报告的主要图像 |
 | `--repeat 3` | 连跑 3 遍、每遍完整重启（约 3× 时间） | **验收 / 归档前**才跑（MCP：`repeat: 3`）；日常迭代跑 1 遍 |
 | `--dry-run` | 只找不点，不派发 click / input 等；依赖前序点击才出现的 wait 会如实挂起 | 写 flow 时秒级验选择器；**不能当功能验收**，验收跑 batch |

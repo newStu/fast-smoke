@@ -28,14 +28,15 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 - **flow 文件按代码对待**：`evaluate` 可执行任意页面 JS，跑别人给的 flow 前先读一遍。
 - **只碰临时数据**：适配器负责临时 profile / 临时资料根 / 临时 userData，用完即删；不要指向用户真实数据目录。
 - **不改存量手写冒烟**（`scripts/*-smoke.cjs`、`ui-smoke.cjs` 等继续有效）；新冒烟写 flow。
-- 产物（报告 / 截图 / `.live.jsonl` / `trace.zip`）落 `<cwd>/smoke-out/`，仅本机，**不进库**。
+- 产物（报告 / 截图 / `.live.jsonl` / `trace.zip` / `.api.*`）**按需求分文件夹**（V2）：`scripts/flows/<需求slug>/<flow>.json` 落 `<cwd>/smoke-out/<需求slug>/<flow>/`，flows 根目录临时 flow 落 `smoke-out/tmp/<flow>/`（需求归属 = 目录结构，功能报告 `<需求slug>/<slug>.feature.html` 与 flow 文件夹同层），仅本机，**不进库**。
 - `evaluate` / control 通道是工具合法的逃生舱；不要为了一个选择器大量改业务组件（打点 `data-testid` 仅限高频/图标类锚点，且一个打点当轮要被 flow 消费）。
 
 ## 开工前先向用户确认交付选项（调用本 skill 即提醒）
 
 动笔 / 开跑前用一句话向用户确认这次要开哪些（用户没特别要求就按**默认组合**）：
 
-- **HTML 报告 `--report`**：默认**必带**（交付 / 验收都交 `smoke-out/<name>.report.html`；MCP `report: true`）。
+- **HTML 报告 `--report`**：默认**必带**（交付 / 验收都交 `smoke-out/<需求|tmp>/<flow>/<name>.report.html`；MCP `report: true`）。
+- **数据表版式 `--report-style data-table`**：默认**关**（默认 `full` 完整报告）——用户要「冒烟结果表 / 汇总表 / 贴在线文档」时开：单张干净数据表 + 列管理器（页面里显隐 / 调序 / 改名列，记忆保持），浏览器全选复制可直接粘贴进腾讯在线文档；行粒度 `--report-rows detail|summary`，列默认集 `--report-columns` 或项目 `scripts/report-export.json`（可用列清单见 contracts「可用列说明」）。
 - **关键节点截图**：默认**开**——在 flow 关键阶段写 `screenshot` 步骤（派发、弹窗打开、筛选 / 搜索、空态、终态各一张，不要每步都截）；`final.png` / `fail-step<N>.png` 自动必截、无开关。
 - **过程录屏 `--video`**：默认**关**——只在用户要录屏 / 验证动画、闪烁、滚动类问题时开（浏览器线 + Electron 线都支持，2026-12-23 起；Electron 线 CDP screencast 主路线、失败自动降级不录制）。
 - **`--trace`**：默认**关**——只在排查失败 / 卡死时开，体积大。
@@ -97,7 +98,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 3. **最终断言走内容级**：截图前用 evaluate/组合断言页面文本包含业务特征（如列头「文件名」+ 文件行 `.wav`/`.md`），不是只等某个元素 visible。
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
 5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。**新建 / 扩充步骤库前先提醒用户**：列出建议的步骤名 / 参数 / `requires` / 落点文件，用户确认后再写，不静默新建。
-6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<name>.report.html` 连同 `smoke-out/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。HTML 报告在场景表格前有判定标记：**通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run、stopped），场景详情不复述「通过」。
+6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<需求|tmp>/<flow>/<name>.report.html` 连同 `smoke-out/<需求|tmp>/<flow>/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。HTML 报告在场景表格前有判定标记：**通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run、stopped），场景详情不复述「通过」。
 7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果（**可以是测试给的模糊原文**，不要求精确文案），`expectedChecks` 写只读检查 op 数组——`assert`（内容级 `exists/hidden/text/contains/count`）、`evaluate`（自定义谓词，不满足 throw）、`request`（接口检查）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**。只写 `expected` 不给 `expectedChecks` 合法（仅预期说明，判定按 steps，HTML 标「未提供 expectedChecks」）。模糊预期处理：优先拆成具体可判定的内容级 `assert`（能从前端源码提取的文案/结构）；写法/状态类不确定的用 `evaluate` 或 `request`；仍无法落成检查的先和测试确认或记入待确定点，**不要硬编造精确文案**。报告 JSON 带 `description`（有写时）/ `expected` / `expectedChecks`，HTML 报告固定有「检查功能介绍」板块 + 带「是否通过」列的「用例预期结果」表（满足 / 未满足 + 逐条检查），无目标时提示在 flow 顶层补写。**有目标就拆多条 `expectedChecks`**（每条带 `label` / `message` 可读结论，多个检查项分条写，不要只写一条 `expected` 文本）；同时写 `description` 让报告列表「内容介绍」列说清这条在测什么（未写时回退 `expected` → 首条 `log` → 步骤摘要）。
 
 ## 工作流：从源码生成一份 flow
@@ -105,11 +106,11 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 1. **读源码定步骤与选择器**：读目标组件模板（class / 结构层级）、store 动作、触发的 API 路由。
    - 选择器阶梯：`text=` / `text*=`（用户可见语义，首选；innerText trim + 空白折叠 + 大小写敏感）→ `data-testid` 高频锚点 → 稳定容器 CSS class。
    - 没把握的选择器先 `--dry-run` 验，或按 `references/live.md` 用 live `op` 现场探。
-2. **按契约写 flow JSON** 到 `<项目>/scripts/flows/<name>.json`（命名 `[A-Za-z0-9._-]`）。
-3. **跑项目入口**：`npm run smoke -- scripts/flows/<name>.json --report`（验收 `--repeat 3` 同带 `--report`；每遍完整重启环境，只比结论 pass/failedStep/exitCode；`--report` 产 `smoke-out/<name>.report.html` 交付报告）。
+2. **按契约写 flow JSON** 到 `<项目>/scripts/flows/`（命名 `[A-Za-z0-9._-]`；正式冒烟放需求子目录 `scripts/flows/<需求slug>/<name>.json`——产物随目录归组；根目录 = 临时冒烟，产物落 `smoke-out/tmp/`）。
+3. **跑项目入口**：`npm run smoke -- scripts/flows/<需求slug>/<name>.json --report`（验收 `--repeat 3` 同带 `--report`；每遍完整重启环境，只比结论 pass/failedStep/exitCode；`--report` 产 `smoke-out/<需求slug|tmp>/<flow>/<name>.report.html` 交付报告）。
 4. **读报告与事件**：
-   - 报告 `smoke-out/<name>.json`：`pass` / `env` / `mode` / `failedStep` / `steps[]` / `network` / `consoleErrors` / `screenshots` / `trace`；dry-run 另有 `pending[]`；卡死有 `stalled[]`；live stop 有 `stopped:true`。
-   - 事件流 `smoke-out/<name>.live.jsonl`（与 stdout 镜像）：`started` / `step-start` / `step-waiting` / `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。
+   - 报告 `smoke-out/<需求|tmp>/<flow>/<name>.json`：`pass` / `env` / `mode` / `failedStep` / `steps[]` / `network` / `consoleErrors` / `screenshots` / `trace`；dry-run 另有 `pending[]`；卡死有 `stalled[]`；live stop 有 `stopped:true`。
+   - 事件流 `smoke-out/<需求|tmp>/<flow>/<name>.live.jsonl`（与 stdout 镜像）：`started` / `step-start` / `step-waiting` / `step-ok` / `step-fail` / `stalled` / `console-error` / `request`（仅 5xx 或失败）/ `control` / `done`。
    - 失败看 `step-fail` 的 `reason` + `detail` + `expected`/`actual` + `snapshot`（DOM 摘要 / 请求尾部 / readyState / 截图路径）；对照 `fail-step<N>.png`。
 5. **修流程或报 bug**：选择器/等待写错改 flow；源码行为不符才是功能 bug（报告带证据）。
 
@@ -128,7 +129,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 
 - **截图稳定化**：`screenshot` / `final.png` / `fail-step` 截前自动等字体与有限 CSS 动画/过渡（上限 1.5s）、复位 `overflow:hidden` 容器被 click 自动滚动带偏的位移，并以 `animations:'disabled'` 截图；页面有更长动画时在 flow 里显式 `wait` 业务状态。看板 / 本机报告页运行明细在 flow 名下展示报告的 `expected` 用例说明。
 
-flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`；失败步另有 `fail-step<N>.png`（dry-run suspect 也是），stalled 有 `stall-step<N>.png`。
+flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<需求|tmp>/<flow>/final.png`；失败步另有 `fail-step<N>.png`（dry-run suspect 也是），stalled 有 `stall-step<N>.png`。
 用 Read 工具直接看 PNG，与结构断言**合议**：
 
 - **结构断言全过 + 图对** → 出账（pass）。
@@ -152,4 +153,4 @@ flow 结束无论 pass/fail/stalled 都会截全页 `smoke-out/<name>/final.png`
 - **`:hover` 展开的菜单**：用 `move` 到触发元素再 `click`，不要直接点隐藏项。
 - **Electron 场景**：截图优先走 Electron 原生 `webContents.capturePage()`（CDP `page.screenshot` 在离屏 / 遮挡节流时可能等不到新帧而挂死）；`stalled` 检测看 DOM / 状态变化，不观察 attribute（Playwright 截图会临时改元素 style）。
 - **headless 截图没有滚动条**：Playwright headless 默认 `--hide-scrollbars`，截图里看不到滚动条 ≠ 页面没有滚动条；滚动条观感是验收点（双层滚动 / 占位宽度 / 布局塌陷）时，先在 flow 里 `evaluate` 注入 `::-webkit-scrollbar` 样式再截图——截图应呈现真实用户看到的页面（配方见 `references/recipes.md`）。
-- `--control-port` 仅 `--live` 用（缺省 39800 起扫，0=随机）；控制通道只接受 `POST /command` + `Host` 本机 + `x-smoke-token` 头，token 进 query 无效。
+- `--control-port` 仅 `--live` 用（缺省 39800 起扫，0=随机）；控制通道只接受 `POST /command` + `Host` 本机 + `x-smoke-token` 头，token 进 query 无效。

@@ -12,7 +12,7 @@
  *   安全面 isError 断言（../flows/x.json 穿越拒绝 + 非法 flow 名拒绝）→
  *   smoke_run_flow 拿句柄（pid / 报告 / 事件流 / fileUrl 地址）→
  *   smoke_read_events 增量轮询至 done（断言 done.pass）→ run 退出 exitCode=0 →
- *   smoke_read_report 与磁盘 smoke-out/<flow>.json deepEqual（同构）且 pass=true。
+ *   smoke_read_report 与磁盘 smoke-out/<flow>/<flow>.json deepEqual（同构）且 pass=true。
  *
  * 任一断言失败：exit 1（输出 [mcp-smoke] FAILED: 原因）；全过：输出 [mcp-smoke] PASSED，exit 0。
  * 零依赖（node 内置模块），node >= 18。
@@ -199,8 +199,8 @@ async function main() {
   const handle = run.data
   assert(handle.runId, '句柄缺 runId')
   assert(Number(handle.pid) > 0, '句柄缺 pid')
-  assert(handle.reportPath === 'smoke-out/' + flow + '.json', '句柄 reportPath 异常: ' + handle.reportPath)
-  assert(handle.eventsPath === 'smoke-out/' + flow + '.live.jsonl', '句柄 eventsPath 异常: ' + handle.eventsPath)
+  assert(handle.reportPath === 'smoke-out/' + flow + '/' + flow + '.json', '句柄 reportPath 异常: ' + handle.reportPath)
+  assert(handle.eventsPath === 'smoke-out/' + flow + '/' + flow + '.live.jsonl', '句柄 eventsPath 异常: ' + handle.eventsPath)
   assert(typeof handle.fileUrl === 'string' && handle.fileUrl.indexOf('file://') === 0, '句柄 fileUrl 异常: ' + handle.fileUrl)
   console.log('[mcp-smoke] smoke_run_flow ok runId=' + handle.runId + ' pid=' + handle.pid + ' fileUrl=' + handle.fileUrl)
 
@@ -244,9 +244,9 @@ async function main() {
   const rep = await callTool('smoke_read_report', { flow }, 30000)
   assert(!rep.isError, 'smoke_read_report isError: ' + JSON.stringify(rep.raw.content))
   assert(rep.data && rep.data.report && rep.data.report.pass === true, 'smoke_read_report report.pass != true')
-  const diskText = fs.readFileSync(path.join(projectRoot, 'smoke-out', flow + '.json'), 'utf8')
+  const diskText = fs.readFileSync(path.join(projectRoot, 'smoke-out', flow, flow + '.json'), 'utf8')
   const diskReport = JSON.parse(diskText)
-  assert.deepStrictEqual(rep.data.report, diskReport, 'MCP 返回报告与磁盘 smoke-out/' + flow + '.json 不同构')
+  assert.deepStrictEqual(rep.data.report, diskReport, 'MCP 返回报告与磁盘 smoke-out/' + flow + '/' + flow + '.json 不同构')
   console.log('[mcp-smoke] smoke_read_report ok pass=true 与磁盘报告 deepEqual（steps=' + (diskReport.steps || []).length + '）')
 
   console.log('[mcp-smoke] 全链耗时 ' + (Date.now() - t0) + 'ms')

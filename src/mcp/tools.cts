@@ -44,18 +44,18 @@ function defineMcpTools(ctx: any): any {
   const tools: any[] = [
     {
       name: 'smoke_list_flows',
-      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时 / 场景类型）；同时返回 stepLibraries（scripts/steps/*.steps.json 的步骤库与可用步骤名/参数/requires，写 flow 前先看有哪些可复用节点）。写 flow 前先定场景类型（flow 顶层 scenarioType，如 request-order / api-assert / content / interaction / navigation / error-empty / condition / visual / parameterized），报告按类型渲染对应字段。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
+      description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature；V2 需求子目录 <组名>/ 里的条目 file 名带 <组名>/ 前缀），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时 / 场景类型）；同时返回 stepLibraries（scripts/steps/*.steps.json 的步骤库与可用步骤名/参数/requires，写 flow 前先看有哪些可复用节点）。写 flow 前先定场景类型（flow 顶层 scenarioType，如 request-order / api-assert / content / interaction / navigation / error-empty / condition / visual / parameterized），报告按类型渲染对应字段。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: (args: any, c: any) => listFlows(args, c, reportState),
     },
     {
       name: 'smoke_dry_run',
-      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON 与报告地址（address: path/absPath/fileUrl/url）。flow 名只认 scripts/flows/ 白名单；秒级同步返回，不产生浏览器之外的长任务。步骤库缺省自动发现 scripts/steps/*.steps.json，可用 steps 显式指定。支持与 smoke_run_flow 相同的 params / headers / url（远程线）/ envLabel / envProfile / envFiles / skipPreflight / storageState；dry-run 报告固定落 smoke-out/<flow>.json（不支持 reportName）。',
+      description: '对一条 flow 跑 dry-run（只找不点的选择器分诊，秒级）：起环境但不派发事件，返回带 pending 清单的完整报告 JSON 与报告地址（address: path/absPath/fileUrl/url）。flow 名只认 scripts/flows/ 白名单（需求子目录 flow 用 <组名>/<名> 两段式）；秒级同步返回，不产生浏览器之外的长任务。步骤库缺省自动发现 scripts/steps/*.steps.json，可用 steps 显式指定。支持与 smoke_run_flow 相同的 params / headers / url（远程线）/ envLabel / envProfile / envFiles / skipPreflight / storageState；dry-run 报告固定落 <outDir>/<组名|tmp>/<flow>/<flow>.json（不支持 reportName）。',
       inputSchema: {
         type: 'object',
         properties: {
-          flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
+          flow: { type: 'string', description: 'flow 名（<名> = flows 根目录临时 flow；<组名>/<名> = 需求子目录 flow）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs（给 url 时不要传）' },
           timeoutMs: { type: 'integer', description: '可选：子进程超时毫秒，缺省 120000' },
           steps: { type: 'array', items: { type: 'string' }, description: '可选：显式指定步骤库文件（cwd 内相对路径，*.steps.json，可多个；只加载这些库，避免加载无关库 / 解决重名隔离）' },
@@ -70,11 +70,11 @@ function defineMcpTools(ctx: any): any {
     },
     {
       name: 'smoke_read_report',
-      description: '读一条 flow 的冒烟报告 JSON（smoke-out/<flow>.json），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。返回 address（path/absPath/fileUrl/url）、reportHtml（同名 .report.html 存在时给可打开地址；仅当以 report:true / --report 跑过才有）、reportHtmlHint（reportHtml 为 null 时给补产方式）、pageBaseUrl。',
+      description: '读一条 flow 的冒烟报告 JSON（<outDir>/<组名|tmp>/<flow>/<flow>.json；V1 一页一夹 / V0 平铺旧产物自动兼容回查），或按 cwd 内相对 path 读其他报告文件。smoke_run_flow 跑完（事件流出现 done）后用它取最终报告；若该 flow 是本 server 起的后台 run 且已有 done，会等子进程落完报告再读。返回 address（path/absPath/fileUrl/url）、reportHtml（同名 .report.html 存在时给可打开地址；仅当以 report:true / --report 跑过才有）、reportHtmlHint（reportHtml 为 null 时给补产方式）、pageBaseUrl。',
       inputSchema: {
         type: 'object',
         properties: {
-          flow: { type: 'string', description: 'flow 名 → smoke-out/<flow>.json' },
+          flow: { type: 'string', description: 'flow 名（<名> 或 <组名>/<名>）→ 对应产物文件夹内的 <名>.json' },
           path: { type: 'string', description: '或：cwd 内相对路径（拒绝 .. 与绝对路径）' },
         },
         additionalProperties: false,
@@ -84,11 +84,11 @@ function defineMcpTools(ctx: any): any {
     },
     {
       name: 'smoke_read_events',
-      description: '增量读一条 flow 的事件流 JSONL（smoke-out/<flow>.live.jsonl）：传上次返回的 nextOffset 作 offset 轮询进度；返回事件数组 + nextOffset + hasDone（见到 done 即终态，随后用 smoke_read_report 取报告）。batch 与 smoke_run_flow 后台跑都写这个文件；smoke_run_flow 起的 run 会附 run 状态（pid / alive / exitCode）。',
+      description: '增量读一条 flow 的事件流 JSONL（<outDir>/<组名|tmp>/<flow>/<flow>.live.jsonl）：传上次返回的 nextOffset 作 offset 轮询进度；返回事件数组 + nextOffset + hasDone（见到 done 即终态，随后用 smoke_read_report 取报告）。batch 与 smoke_run_flow 后台跑都写这个文件；smoke_run_flow 起的 run 会附 run 状态（pid / alive / exitCode）。',
       inputSchema: {
         type: 'object',
         properties: {
-          flow: { type: 'string', description: 'flow 名 → smoke-out/<flow>.live.jsonl' },
+          flow: { type: 'string', description: 'flow 名（<名> 或 <组名>/<名>）→ 对应产物文件夹内的 <名>.live.jsonl' },
           path: { type: 'string', description: '或：cwd 内相对路径（拒绝 .. 与绝对路径）' },
           offset: { type: 'integer', description: '字节游标（上次返回的 nextOffset），缺省 0' },
           limit: { type: 'integer', description: '回传事件条数上限，缺省 200' },
@@ -104,12 +104,15 @@ function defineMcpTools(ctx: any): any {
       inputSchema: {
         type: 'object',
         properties: {
-          flow: { type: 'string', description: 'flow 名（scripts/flows/<flow>.json）' },
+          flow: { type: 'string', description: 'flow 名（<名> = flows 根目录临时 flow，产物落 smoke-out/tmp/；<组名>/<名> = 需求子目录 flow，产物落 smoke-out/<组名>/）' },
           adapter: { type: 'string', description: '可选：适配器相对路径，缺省 scripts/smoke-adapter.cjs（给 url 时不要传）' },
           steps: { type: 'array', items: { type: 'string' }, description: '可选：显式指定步骤库文件（cwd 内相对路径，*.steps.json，可多个；只加载这些库，避免加载无关库 / 解决重名隔离）' },
-          report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 smoke-out/<reportName或flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
-          reportName: { type: 'string', description: '可选：报告 / 事件流基名与报告标题（--report-name；安全文件名 [A-Za-z0-9][A-Za-z0-9._-]*；缺省 flow 名）' },
-          video: { type: 'boolean', description: '可选：--video，录 smoke-out/<flow>/video.webm（浏览器线 + Electron 线适配器都支持；失败自动降级 video:null）' },
+          report: { type: 'boolean', description: '交付 / 验收需要 HTML 报告时必须传 true（--report）：跑完产 <outDir>/<组名|tmp>/<flow>/<reportName或flow>.report.html（截图内嵌、点图放大）；漏传不产 HTML，句柄 hint 会提醒' },
+          reportStyle: { type: 'string', description: '可选：报告版式（--report-style）。full = 完整报告（默认）；data-table = 冒烟结果数据表（单张干净表格 + 列管理器：页面里显隐 / 调序 / 改名列，全选复制可直接粘贴进在线文档）' },
+          reportColumns: { type: 'array', items: { type: 'string' }, description: '可选：data-table 默认列键数组（--report-columns；覆盖项目 scripts/report-export.json；缺省全部列）。可用列键见 contracts「可用列说明」' },
+          reportRows: { type: 'string', description: '可选：data-table 行粒度（--report-rows）。detail = 检查项 + 失败步（默认）；summary = flow 汇总单行' },
+          reportName: { type: 'string', description: '可选：报告 / 事件流基名与报告标题（--report-name；落在该 flow 的产物文件夹内；安全文件名 [A-Za-z0-9][A-Za-z0-9._-]*；缺省 flow 名）' },
+          video: { type: 'boolean', description: '可选：--video，录该 flow 产物文件夹内的 video.webm（浏览器线 + Electron 线适配器都支持；失败自动降级 video:null）' },
           stepInterval: { type: 'integer', description: '可选：--step-interval <ms>，每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 video 让过程画面看得清）' },
           requireSteps: { type: 'boolean', description: '可选：--require-steps 测试场景护栏：必须有步骤库（scripts/steps/*.steps.json 或 --steps）且 flow 只允许步骤库节点 use + screenshot/log，不允许裸 op' },
           trace: { type: 'boolean', description: '可选：--trace，产 trace.zip' },
@@ -141,11 +144,11 @@ function defineMcpTools(ctx: any): any {
     },
     {
       name: 'smoke_feature_report',
-      description: '聚合功能级冒烟报告（bin/feature.cjs）：读 scripts/flows/<feature>.feature.json 清单与各功能点 smoke-out 报告，产五板块 smoke-out/<name>.feature.html 并为每个功能点补产单场景 .report.html。返回 htmlAddress（htmlPath/absPath/fileUrl/url）。功能点缺报告时 exitCode=1 且 stderr 列出缺失 flow。',
+      description: '聚合功能级冒烟报告（bin/feature.cjs）：读 scripts/flows/<slug>/<slug>.feature.json 需求清单（或 flows 根目录旧布局清单）与各功能点报告，产五板块 <outDir>/<slug>/<slug>.feature.html（旧布局 <outDir>/<功能名>/）并为每个功能点补产单场景 .report.html（查看详情同层相对链接）。返回 htmlAddress（htmlPath/absPath/fileUrl/url）。功能点缺报告时 exitCode=1 且 stderr 列出缺失 flow。',
       inputSchema: {
         type: 'object',
         properties: {
-          feature: { type: 'string', description: '功能清单名（scripts/flows/<feature>.feature.json）' },
+          feature: { type: 'string', description: '功能清单 slug（scripts/flows/<slug>/<slug>.feature.json 或 flows 根目录 <slug>.feature.json）' },
           out: { type: 'string', description: '可选：输出目录（cwd 内相对路径，缺省 smoke-out）' },
         },
         required: ['feature'],

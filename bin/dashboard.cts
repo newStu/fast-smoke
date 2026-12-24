@@ -3,12 +3,12 @@
  * 冒烟数据看板聚合 CLI。2026-12-21 BC10 迁 TS（行为零变化）：
  *   node node_modules/fast-smoke/bin/dashboard.cjs [--roots <项目根...>] [--out <dir>]
  * 不带 --roots：cwd 下有 smoke-out/ 时聚合 cwd 一个项目；否则需用 --roots 给项目根清单。
- * 逐项目读 <root>/smoke-out/*.json（kind: smoke-report v1），聚合出
+ * 逐项目读 <root>/smoke-out/ 下报告 JSON（kind: smoke-report v1；V2 需求两层 / V1 一页一夹 / V0 平铺兼容），聚合出
  * <out>/dashboard.html（版式由 src/lib/dashboardHtml.cjs 渲染，按项目分组）。
- * 聚合时把各项目 smoke-out/ 的报告产物汇聚拷入 <out>/reports/<项目>/<flow>/：
- *   <flow>.json / <flow>.report.html / <flow>.feature.html + <flow>/ 下 png·webm 等
+ * 聚合时把各项目 smoke-out/ 的报告产物按相对结构汇聚拷入 <out>/reports/<项目>/：
+ *   <flow>.json / <flow>.report.html / *.feature.html + 同夹 png·webm 等
  *   （跳过 trace.zip / .live.jsonl 等排查件；每次重建 reports/，删源后不会残留）。
- * 看板「报告↗」链接指向汇聚路径 reports/<项目>/<flow>/<flow>.report.html。
+ * 看板「报告↗」链接指向汇聚路径 reports/<项目>/<...>/…report.html。
  * 退出码：0 成功（含零报告空态）/ 1 项目根不存在或 cwd 无 smoke-out / 2 用法错误。
  */
 
@@ -38,19 +38,45 @@ function parseArgs(argv: string[]): any {
   return parsed
 }
 
-/** 报告产物目录里只搬运看板/报告要用的媒体件（trace.zip、live.jsonl 等排查件不搬）。 */
+/** 报告产物目录里只搬运看板/报告要用的媒体件（不再单用；深目录递归由 copyPageFolder 统一处理）。 */
 const ARTIFACT_DIR_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.webm', '.mp4'])
 
-function copyDirArtifacts(srcDir: string, destDir: string): number {
+/**
+ * 汇聚：各项目 smoke-out 的报告产物 → <out>/reports/<项目>/（保留 smoke-out 内相对结构）。
+ * V2 布局：<需求>/<flow>/ 内收 report JSON / .report.html / media，<需求>/<需求slug>.feature.html；
+ * V1：<flow>/ 一页一夹；V0：根平铺散件（存量只读）。目录整体按同规则递归（V2 需求目录套 flow 目录）；
+ * trace.zip / .live.jsonl 等排查件不搬；traffic/ 等深层目录只搬媒体件。
+ * reports/ 每次重建（删源后 rebuild 不残留旧报告）；项目名作顶层分段防重名。
+ */
+function copyPageFolder(srcDir: string, destDir: string): number {
   let count = 0
-  let names: fs.Dirent[]
-  try { names = fs.readdirSync(srcDir, { withFileTypes: true }) } catch (_err) { return 0 }
-  for (const item of names) {
+  let entries: fs.Dirent[]
+  try { entries = fs.readdirSync(srcDir, { withFileTypes: true }) } catch (_err) { return 0 }
+  for (const item of entries) {
     const src = path.join(srcDir, item.name)
     const dest = path.join(destDir, item.name)
     if (item.isDirectory()) {
-      count += copyDirArtifacts(src, dest)
-    } else if (item.isFile() && ARTIFACT_DIR_EXTS.has(path.extname(item.name).toLowerCase())) {
+      // 子目录（V2 flow 目录 / traffic/ 等）递归：报告件按规则收，深层非报告件只搬媒体
+      count += copyPageFolder(src, dest)
+      continue
+    }
+    if (!item.isFile()) continue
+    if (ARTIFACT_DIR_EXTS.has(path.extname(item.name).toLowerCase())) {
+      fs.mkdirSync(destDir, { recursive: true })
+      fs.copyFileSync(src, dest)
+      count += 1
+      continue
+    }
+    if (item.name.endsWith('.report.html') || item.name.endsWith('.feature.html')) {
+      fs.mkdirSync(destDir, { recursive: true })
+      fs.copyFileSync(src, dest)
+      count += 1
+      continue
+    }
+    if (item.name.endsWith('.json')) {
+      let report: any
+      try { report = JSON.parse(fs.readFileSync(src, 'utf8')) } catch (_err) { continue }
+      if (!report || report.kind !== 'smoke-report') continue
       fs.mkdirSync(destDir, { recursive: true })
       fs.copyFileSync(src, dest)
       count += 1
@@ -59,10 +85,6 @@ function copyDirArtifacts(srcDir: string, destDir: string): number {
   return count
 }
 
-/**
- * 汇聚：各项目 smoke-out 的报告产物 → <out>/reports/<项目>/<flow>/。
- * reports/ 每次重建（删源后 rebuild 不残留旧报告）；项目名作顶层分段防重名。
- */
 function convergeArtifacts(roots: string[], outDir: string): number {
   const reportsRoot = path.join(outDir, 'reports')
   fs.rmSync(reportsRoot, { recursive: true, force: true })
@@ -77,16 +99,16 @@ function convergeArtifacts(roots: string[], outDir: string): number {
     for (const item of items) {
       const src = path.join(smokeOut, item.name)
       if (item.isDirectory()) {
-        // <flow>/ 产物目录（final.png / fail-step*.png / video.webm …）
-        copied += copyDirArtifacts(src, path.join(reportsRoot, project, item.name))
+        // 新布局页面文件夹：整页（报告 JSON / HTML / 媒体）汇聚到 reports/<项目>/<文件夹>/
+        copied += copyPageFolder(src, path.join(reportsRoot, project, item.name))
         continue
       }
       if (!item.isFile()) continue
+      // 旧平铺兼容（存量散件）
       const m = /^(.+?)\.(json|report\.html|feature\.html)$/.exec(item.name)
       if (!m) continue
       const base = m[1]
       if (m[2] === 'json') {
-        // 只收 smoke-report 报告 JSON，其余 json 忽略
         let report: any
         try { report = JSON.parse(fs.readFileSync(src, 'utf8')) } catch (_err) { continue }
         if (!report || report.kind !== 'smoke-report') continue
@@ -100,12 +122,12 @@ function convergeArtifacts(roots: string[], outDir: string): number {
   return copied
 }
 
-/** 汇聚路径（报告根相对 POSIX）：reports/<项目>/<flow>/<文件>。 */
+/** 汇聚路径（报告根相对 POSIX）：reports/<项目>/<页面文件夹>/<文件>。 */
 function convergedHref(project: string, flow: string, file: string): string {
   return ['reports', project, flow, file].map((seg) => encodeURIComponent(seg)).join('/')
 }
 
-/** 扫一个项目根的 smoke-out 报告（kind: smoke-report），返回条目数组；按 scripts/flows/*.feature.json 附功能归属。 */
+/** 扫一个项目根的 smoke-out 报告（V2 需求两层 + V1 一页一夹 + V0 平铺兼容），按 *.feature.json 附功能归属。 */
 function collectEntries(root: string): any[] {
   const projectRoot = path.resolve(root)
   const project = path.basename(projectRoot)
@@ -118,29 +140,52 @@ function collectEntries(root: string): any[] {
     return entries // 无 smoke-out = 该项目没跑过，聚合零条
   }
   const featureMap = featureMapForProject(projectRoot, {
-    hrefFor: (featureName, featureHtml) => (
-      fs.existsSync(path.join(smokeOut, featureHtml))
-        ? convergedHref(project, featureName, featureHtml)
+    hrefFor: (feature, htmlFile) => {
+      const nested = path.join(smokeOut, htmlFile.split('/').join(path.sep))
+      const flat = path.join(smokeOut, feature.name, feature.name + '.feature.html')
+      return fs.existsSync(nested) || fs.existsSync(flat)
+        ? convergedHref(project, htmlFile.replace(/\.feature\.html$/, ''), htmlFile)
         : null
-    ),
+    },
   })
-  for (const file of files) {
-    if (!file.endsWith('.json')) continue
-    const full = path.join(smokeOut, file)
+  const addFrom = (dirAbs: string, dirRel: string, file: string, flowName: string): void => {
+    const full = path.join(dirAbs, file)
+    let stat: fs.Stats
+    try { stat = fs.statSync(full) } catch (_err) { return }
+    if (!stat.isFile()) return
+    let report: any
+    try { report = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (_err) { return }
+    if (!report || report.kind !== 'smoke-report') return
+    const segment = dirRel || flowName
+    const htmlFile = flowName.replace(/^.*\//, '') + '.report.html'
+    const reportHref = fs.existsSync(path.join(dirAbs, htmlFile))
+      ? convergedHref(project, segment, htmlFile)
+      : null
+    const feature = featureMap.get(flowName) || null
+    entries.push({ project, report, mtimeMs: stat.mtimeMs, flow: flowName, reportHref, ...(feature ? { feature } : {}) })
+  }
+  // V2 两层：<需求>/<flow>/<flow>.json；V1 一层：<flow>/<flow>.json；V0 根平铺
+  for (const name of files.sort()) {
+    const full = path.join(smokeOut, name)
     let stat: fs.Stats
     try { stat = fs.statSync(full) } catch (_err) { continue }
-    if (!stat.isFile()) continue
-    let report: any
-    try { report = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (_err) { continue }
-    if (!report || report.kind !== 'smoke-report') continue
-    const flow = file.replace(/\.json$/, '')
-    // 详情链接（P2）：汇聚后有 .report.html 才给，指向汇聚路径（与看板同源静态托管）
-    let reportHref: string | null = null
-    if (fs.existsSync(path.join(smokeOut, flow + '.report.html'))) {
-      reportHref = convergedHref(project, flow, flow + '.report.html')
+    if (stat.isDirectory()) {
+      let inner: fs.Dirent[] = []
+      try { inner = fs.readdirSync(full, { withFileTypes: true }) } catch (_err) { continue }
+      for (const innerEntry of inner.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (innerEntry.isDirectory()) {
+          let deepest: string[] = []
+          try { deepest = fs.readdirSync(path.join(full, innerEntry.name)) } catch (_err) { continue }
+          for (const f of deepest.sort()) {
+            if (f.endsWith('.json')) addFrom(path.join(full, innerEntry.name), name + '/' + innerEntry.name, f, name + '/' + innerEntry.name.replace(/\.json$/, ''))
+          }
+          continue
+        }
+        if (innerEntry.isFile() && innerEntry.name.endsWith('.json')) addFrom(full, name, innerEntry.name, name)
+      }
+      continue
     }
-    const feature = featureMap.get(flow) || null
-    entries.push({ project, report, mtimeMs: stat.mtimeMs, flow, reportHref, ...(feature ? { feature } : {}) })
+    if (name.endsWith('.json') && stat.isFile()) addFrom(smokeOut, '', name, name.replace(/\.json$/, ''))
   }
   return entries
 }

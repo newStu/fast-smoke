@@ -15,7 +15,10 @@ import {
   toPosix,
   resolveWithinCwd,
   flowOutFile,
+  canonicalFlowName,
+  canonicalFlowNameFromRel,
 } from './paths.cjs'
+import { groupOfFlowPath } from '../lib/flowGroup.cjs'
 import {
   RUN_BIN,
   FEATURE_BIN,
@@ -32,6 +35,7 @@ import {
   eventsFileHasDone,
   runStatusOf,
   waitForRunExit,
+  findExistingFlowOutFile,
 } from './shared.cjs'
 import { readBoolArg, readReportNameArg, readStepsArg, buildRunCliArgs } from './args.cjs'
 import { readEvents } from './readTools.cjs'
@@ -105,6 +109,11 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
     target = resolveWithinCwd(cwd, args.path)
     if (!target.ok) throw new McpToolError(target.error)
   }
+  if (!trackedRun && args.flow !== undefined && !fs.existsSync(target.abs)) {
+    // 旧布局兼容链：V1 一页一夹 → V0 平铺（只读）
+    const legacy = findExistingFlowOutFile(cwd, String(args.flow), '.live.jsonl')
+    if (legacy) target = legacy
+  }
   if (!trackedRun && !fs.existsSync(target.abs)) {
     throw new McpToolError('事件流不存在: ' + target.rel + '（还没跑过？batch/live 都会写这个文件）')
   }
@@ -158,7 +167,11 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
       reportRel = target.rel.slice(0, -'.live.jsonl'.length) + '.json'
     }
     if (reportRel) {
-      const resolved = resolveWithinCwd(cwd, reportRel)
+      let resolved = resolveWithinCwd(cwd, reportRel)
+      if (resolved.ok && !fs.existsSync(resolved.abs) && args.flow !== undefined) {
+        const legacy = findExistingFlowOutFile(cwd, String(args.flow), '.json')
+        if (legacy) resolved = legacy
+      }
       if (resolved.ok && fs.existsSync(resolved.abs)) {
         try {
           const full = readJsonFile(resolved.abs, '报告')
@@ -208,8 +221,8 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
 }
 
 /**
- * 后台跑一条 flow：spawn bin/run.cjs（detached，events 自己落 smoke-out/<flow>.live.jsonl，
- * stderr 重定向到 smoke-out/<flow>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
+ * 后台跑一条 flow：spawn bin/run.cjs（detached，events 自己落 <outDir>/<组名|tmp>/<flow>/<base>.live.jsonl，
+ * stderr 重定向到同文件夹 <base>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
  * done，再用 smoke_read_report 取报告。同一 flow 已有存活的 run 时拒绝（共用同一组 smoke-out 产物）。
  */
 async function startRun(args: any, ctx: any, runState: any, reportState: any): Promise<any> {
@@ -220,6 +233,26 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   const trace = readBoolArg(args.trace, 'trace')
   const video = readBoolArg(args.video, 'video')
   const requireSteps = readBoolArg(args.requireSteps, 'requireSteps')
+  // 导出模板方案 P1：版式 / 列默认集 / 行粒度（校验在 bin/run.cjs，这里只做透传前的形状检查）
+  let reportStyle: string | null = null
+  if (args.reportStyle !== undefined && args.reportStyle !== null && args.reportStyle !== '') {
+    if (typeof args.reportStyle !== 'string') throw new McpToolError('reportStyle 需要字符串（full / data-table）')
+    reportStyle = args.reportStyle
+  }
+  let reportColumns: string[] | null = null
+  if (args.reportColumns !== undefined && args.reportColumns !== null) {
+    if (!Array.isArray(args.reportColumns) || args.reportColumns.some((item: any) => typeof item !== 'string' || !item.trim())) {
+      throw new McpToolError('reportColumns 需要列键字符串数组（如 ["flow","pass","durationMs"]）')
+    }
+    reportColumns = (args.reportColumns as string[]).map((item) => item.trim())
+  }
+  let reportRows: string | null = null
+  if (args.reportRows !== undefined && args.reportRows !== null && args.reportRows !== '') {
+    if (args.reportRows !== 'detail' && args.reportRows !== 'summary') {
+      throw new McpToolError('reportRows 只支持 detail / summary: ' + String(args.reportRows))
+    }
+    reportRows = args.reportRows
+  }
   const stepFiles = readStepsArg(args.steps, cwd)
   let stepInterval: number | null = null
   if (args.stepInterval !== undefined) {
@@ -233,34 +266,43 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
     repeat = Number(args.repeat)
     if (!Number.isInteger(repeat) || repeat < 1) throw new McpToolError('repeat 需要 ≥1 的整数')
   }
+  // V2 需求分组：组与 CLI 同源推导（flow 源位置 = 归属声明）；带组名作为 tracked run 键与展示名
+  const groupOf = groupOfFlowPath(flow.rel)
+  if (!groupOf.ok) throw new McpToolError(groupOf.error)
   const flowName = path.basename(flow.abs, '.json')
+  const flowKey = canonicalFlowNameFromRel(flow.rel)
   // V3 补齐：reportName（--report-name）改报告 / 事件流基名；缺省沿用 flow 名
   const reportBase = reportName || flowName
-  const previous = runState.latestByFlow.get(flowName)
+  const previous = runState.latestByFlow.get(flowKey)
   if (previous && previous.alive) {
     throw new McpToolError(
-      '该 flow 已有后台 run 在跑: ' + flowName + '（pid=' + previous.pid + '，runId=' + previous.runId + '）；'
+      '该 flow 已有后台 run 在跑: ' + flowKey + '（pid=' + previous.pid + '，runId=' + previous.runId + '）；'
       + '先轮询 smoke_read_events 等 done，或等它结束再发起',
     )
   }
 
+  // 按需求分文件夹：报告 / 事件流 / 日志 / 截图全落 <outDir>/<组名|tmp>/<flow>/
   const outAbs = path.join(cwd, 'smoke-out')
-  fs.mkdirSync(outAbs, { recursive: true })
+  const flowOutAbs = groupOf.group ? path.join(outAbs, groupOf.group, flowName) : path.join(outAbs, flowName)
+  fs.mkdirSync(flowOutAbs, { recursive: true })
   // 清掉上一次 run 的同名产物：新 run 的引擎要启动后才打开 .live.jsonl（'w' 截断）与写报告，
   // 中间窗口里旧 done 事件 / 旧报告还在盘上，轮询会误读成「本次已完成」（真机验收实测踩到）。
   // 新 run 会重新生成这些文件；删不掉（被外部进程占用）时静默跳过。
   for (const stale of [
-    path.join(outAbs, reportBase + '.live.jsonl'),
-    path.join(outAbs, reportBase + '.json'),
-    path.join(outAbs, reportBase + '.report.html'),
+    path.join(flowOutAbs, reportBase + '.live.jsonl'),
+    path.join(flowOutAbs, reportBase + '.json'),
+    path.join(flowOutAbs, reportBase + '.report.html'),
   ]) {
     try { fs.rmSync(stale, { force: true }) } catch (_err) { /* 被占用则跳过 */ }
   }
-  const logAbs = path.join(outAbs, reportBase + '.run.log')
+  const logAbs = path.join(flowOutAbs, reportBase + '.run.log')
   const logPath = toPosix(path.relative(cwd, logAbs))
   const cliArgs = [RUN_BIN, ...targetArgs]
   if (reportName) cliArgs.push('--report-name', reportName)
   if (report) cliArgs.push('--report')
+  if (reportStyle) cliArgs.push('--report-style', reportStyle)
+  for (const col of reportColumns || []) cliArgs.push('--report-columns', col)
+  if (reportRows) cliArgs.push('--report-rows', reportRows)
   if (trace) cliArgs.push('--trace')
   if (video) cliArgs.push('--video')
   if (requireSteps) cliArgs.push('--require-steps')
@@ -282,10 +324,11 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   }
   let resolveExit: (value: any) => void = () => {}
   const exitPromise = new Promise((resolve) => { resolveExit = resolve })
-  const runId = 'run-' + flowName + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+  const runId = 'run-' + flowKey.replace('/', '-') + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
   const record: any = {
     runId,
-    flow: flowName,
+    flow: flowKey,
+    group: groupOf.group,
     reportBase,
     pid: child.pid,
     alive: true,
@@ -308,13 +351,14 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   })
   child.unref()
   runState.runs.set(runId, record)
-  runState.latestByFlow.set(flowName, record)
+  runState.latestByFlow.set(flowKey, record)
 
   if (reportState) await reportState.ensure()
-  const reportRel = OUT_DIR + '/' + reportBase + '.json'
-  const eventsRel = OUT_DIR + '/' + reportBase + '.live.jsonl'
-  const logRel = OUT_DIR + '/' + reportBase + '.run.log'
-  const htmlRel = OUT_DIR + '/' + reportBase + '.report.html'
+  const outPrefix = groupOf.group ? OUT_DIR + '/' + groupOf.group : OUT_DIR
+  const reportRel = outPrefix + '/' + flowName + '/' + reportBase + '.json'
+  const eventsRel = outPrefix + '/' + flowName + '/' + reportBase + '.live.jsonl'
+  const logRel = outPrefix + '/' + flowName + '/' + reportBase + '.run.log'
+  const htmlRel = outPrefix + '/' + flowName + '/' + reportBase + '.report.html'
   record.reportRel = reportRel
   record.eventsRel = eventsRel
   record.htmlRel = htmlRel
@@ -326,7 +370,8 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   }
   return {
     runId,
-    flow: flowName,
+    flow: flowKey,
+    group: groupOf.group,
     reportName: reportName || null,
     reportBase,
     envLabel: common.envLabel,
@@ -342,23 +387,32 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
     command: [process.execPath, ...maskCommandForDisplay(cliArgs)].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' '),
     hint: report
       ? null
-      : '未启用 report：本次不会生成 HTML 报告；交付 / 验收需要 HTML 报告时必须传 report: true（产 smoke-out/'
-        + reportBase + '.report.html）',
+      : '未启用 report：本次不会生成 HTML 报告；交付 / 验收需要 HTML 报告时必须传 report: true（产 '
+        + outPrefix + '/' + flowName + '/' + reportBase + '.report.html）',
     next: '后台运行中；用 smoke_wait_flow({ flow }) 一次等到 done 并取报告摘要（含可打开地址），或轮询 smoke_read_events({ flow, offset }) 到 hasDone 再 smoke_read_report({ flow })',
   }
 }
 
-/** 功能级报告聚合（P6 bin/feature.cjs）：同步子进程，读 smoke-out 各功能点报告 → 五板块 feature.html。 */
+/** 功能级报告聚合（P6 bin/feature.cjs）：同步子进程。feature 名 = 清单 slug：先找需求子目录
+ * scripts/flows/<slug>/<slug>.feature.json（V2，聚合落 smoke-out/<slug>/），再回退 flows 根目录
+ * <slug>.feature.json（V1 兼容，聚合落 smoke-out/<功能名>/）。 */
 async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<any> {
   const cwd = ctx.cwd
   if (typeof args.feature !== 'string' || !isSafeFlowName(args.feature)) {
     throw new McpToolError('feature 名只允许 [A-Za-z0-9._-] 且不以 . 开头: ' + String(args.feature))
   }
-  const manifest = resolveWithinCwd(cwd, FLOWS_DIR + '/' + args.feature + '.feature.json')
-  if (!manifest.ok) throw new McpToolError(manifest.error)
+  if (args.feature === 'tmp') throw new McpToolError('feature 名不能叫 tmp（临时产物保留名）')
+  const grouped = resolveWithinCwd(cwd, FLOWS_DIR + '/' + args.feature + '/' + args.feature + '.feature.json')
+  const flat = resolveWithinCwd(cwd, FLOWS_DIR + '/' + args.feature + '.feature.json')
+  const groupedError = grouped.ok ? null : grouped.error
+  const flatError = flat.ok ? null : flat.error
+  if (!grouped.ok || !flat.ok) throw new McpToolError(groupedError || flatError || '功能清单路径非法')
+  const groupedManifest = fs.existsSync(grouped.abs)
+  const manifest: { ok: true; abs: string; rel: string } = groupedManifest ? grouped : flat
   if (!fs.existsSync(manifest.abs)) {
-    throw new McpToolError('功能清单不存在: ' + manifest.rel + '（功能清单放 scripts/flows/<feature>.feature.json）')
+    throw new McpToolError('功能清单不存在: ' + manifest.rel + '（功能清单放 scripts/flows/<需求slug>/<slug>.feature.json）')
   }
+  const manifestGroup = groupedManifest ? args.feature : null
   let feature: any
   try {
     feature = JSON.parse(fs.readFileSync(manifest.abs, 'utf8'))
@@ -388,9 +442,11 @@ async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<
   if (result.signal) {
     throw new McpToolError('feature 聚合超过 ' + FEATURE_DEFAULT_TIMEOUT_MS + 'ms 被终止（signal=' + result.signal + '）')
   }
-  const htmlName = (feature.name || 'feature') + '.feature.html'
-  const htmlAbs = path.join(cwd, outDirRel, htmlName)
-  const htmlRel = fs.existsSync(htmlAbs) ? toPosix(path.join(outDirRel, htmlName)) : null
+  const featureName = feature.name || 'feature'
+  // V2 需求清单聚合报告落 <outDir>/<slug>/<slug>.feature.html；V1 兼容清单落 <outDir>/<功能名>/
+  const featureDirName = manifestGroup || featureName
+  const htmlAbs = path.join(cwd, outDirRel, featureDirName, featureDirName + '.feature.html')
+  const htmlRel = fs.existsSync(htmlAbs) ? toPosix(path.join(outDirRel, featureDirName, featureDirName + '.feature.html')) : null
   if (reportState) await reportState.ensure()
   return {
     exitCode: result.status === null ? 1 : result.status,

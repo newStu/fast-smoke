@@ -25,7 +25,7 @@ test('report-scenario：声明 scenarioTypes 进报告，expected 步带 label/m
   assert.equal(report.envLabel, 'test')
   assert.match(report.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
   // HTML 报告（reportName 命名）渲染标题 / 环境标签 / chips / 可读结论 / 折叠原始值
-  const htmlPath = path.join(tmp, 'smoke-out', 'login-prod.report.html')
+  const htmlPath = path.join(tmp, 'smoke-out', 'report-scenario', 'login-prod.report.html')
   const html = fs.readFileSync(htmlPath, 'utf8')
   assert.match(html, /<title>login-prod 冒烟报告<\/title>/)
   assert.match(html, /环境标签：<span class="mono">test<\/span>/)

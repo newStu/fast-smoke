@@ -18,6 +18,7 @@ import { parseHeaderPair, type HeaderEntry } from '../src/lib/headers.cjs'
 import { loadEnvConfig, expandEnvRefs, wholeEnvRefName, mergeHeaderEntries } from '../src/lib/envConfig.cjs'
 import { ABSOLUTE_URL_RE, SAFE_FILE_NAME_RE } from '../src/lib/patterns.cjs'
 import { stripBaseUrlQuery } from '../src/lib/navigation.cjs'
+import { groupOfFlowPath } from '../src/lib/flowGroup.cjs'
 
 const STEPS_DIR = 'scripts/steps'
 
@@ -73,11 +74,16 @@ const USAGE = [
   '  --dry-run              只找不点：选择器校验 + 0 matches 三分判据（pending / suspect）',
   '  --live                 交互模式：起本机回环控制通道（127.0.0.1 + x-smoke-token 头）',
   '  --control-port <N>     live 控制端口（缺省 39800 起后扫；0 = 随机）',
-  '  --trace                用 Playwright tracing 产 smoke-out/<name>/trace.zip',
-  '  --video                用 Playwright recordVideo 产 smoke-out/<name>/video.webm（仅浏览器线适配器；Electron 线忽略）',
+  '  --trace                用 Playwright tracing 产 trace.zip（落 flow 的产物文件夹，见下方产物布局）',
+  '  --video                用 Playwright recordVideo 产 video.webm（仅浏览器线适配器；Electron 线忽略）',
   '  --step-interval <ms>   每步执行结束后停留 N 毫秒再进入下一步（默认 0；配合 --video 让过程画面看得清，最后一步也停留）',
-  '  --report               跑完产自包含 HTML 报告 smoke-out/<name>.report.html（截图内嵌、点图放大；单元格内 ‹/› 切换）',
-  '  --report-name <名>     报告文件基名与标题（默认 flow 名；同 flow 多环境跑时用它产出独立报告不互相覆盖）',
+  '  --report               跑完产自包含 HTML 报告（与截图同文件夹；单元格内 ‹/› 切换）',
+  '                        产物布局（V2 按需求分文件夹）：scripts/flows/<需求>/<flow>.json → smoke-out/<需求>/<flow>/；',
+  '                        flows 根目录的临时 flow → smoke-out/tmp/<flow>/；--report-name 只改夹内基名',
+  '  --report-style <名>    报告版式：full（默认，完整报告）/ data-table（冒烟结果数据表：单张干净表格 + 列管理器，全选可复制进在线文档）',
+  '  --report-columns <a,b> data-table 默认列集（逗号分隔可用列键，覆盖 scripts/report-export.json；缺省全部列；页面上仍可用「列」菜单显隐 / 调序 / 改名）',
+  '  --report-rows <粒度>   data-table 行粒度：detail（检查项 + 失败步，默认）/ summary（flow 汇总单行）',
+  '  --report-name <名>     报告文件基名与标题（默认 flow 名；同 flow 多环境跑时在 <flow>/ 内产出独立报告不互相覆盖）',
   '  --out-dir <目录>       输出目录（默认 smoke-out）',
   '  --env-label <标签>     环境标签（如 test / pre），进报告 JSON envLabel 与 HTML 顶部，报告直接看出运行环境',
   '  --help                 显示本帮助',
@@ -108,6 +114,9 @@ function parseArgs(argv: string[]): any {
     requireSteps: false,
     report: false,
     reportName: null,
+    reportStyle: null,
+    reportColumns: null,
+    reportRows: null,
     outDir: null,
     envLabel: null,
     controlPort: undefined,
@@ -155,6 +164,25 @@ function parseArgs(argv: string[]): any {
       continue
     }
     if (arg === '--report') { parsed.report = true; continue }
+    if (arg === '--report-style' || arg.startsWith('--report-style=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--report-style 需要版式名（full / data-table）' }
+      parsed.reportStyle = value
+      continue
+    }
+    if (arg === '--report-columns' || arg.startsWith('--report-columns=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--report-columns 需要逗号分隔的列键（如 flow,pass,durationMs）' }
+      parsed.reportColumns = value.split(',').map((part) => part.trim()).filter(Boolean)
+      if (!parsed.reportColumns.length) return { error: '--report-columns 需要至少一个列键' }
+      continue
+    }
+    if (arg === '--report-rows' || arg.startsWith('--report-rows=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (value !== 'detail' && value !== 'summary') return { error: '--report-rows 只支持 detail / summary: ' + value }
+      parsed.reportRows = value
+      continue
+    }
     if (arg === '--report-name' || arg.startsWith('--report-name=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       if (!value || !SAFE_FILE_NAME_RE.test(value)) {
@@ -289,6 +317,14 @@ async function main(argv: string[]): Promise<number> {
     return 0
   }
   const flowPath = path.resolve(cwd, parsed.flow)
+  // V2 需求分组：flow 源码位置 = 归属声明（flowGroup.cts 单源）——scripts/flows/<需求>/<flow>.json 落
+  // smoke-out/<需求>/<flow>/，flows 根目录的临时 flow 落 smoke-out/tmp/<flow>/，flows 之外不分组（V1 布局）。
+  const flowRel = path.relative(cwd, flowPath).split(path.sep).join('/')
+  const groupOf = groupOfFlowPath(flowRel)
+  if (!groupOf.ok) {
+    process.stderr.write('[smoke-run] ' + groupOf.error + '\n')
+    return 1
+  }
   let flow: any
   try {
     flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'))
@@ -461,6 +497,43 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write('[smoke-run] ' + (err && err.message ? err.message : String(err)) + '\n')
     return 1
   }
+  // 导出模板方案 P1：报告版式与列默认值（优先级 CLI > scripts/report-export.json > 缺省）
+  let reportStyle = parsed.reportStyle
+  let exportConfigColumns: string[] | any[] | null = null
+  let reportRows = parsed.reportRows
+  const configPath = path.join(cwd, 'scripts', 'report-export.json')
+  if (fs.existsSync(configPath)) {
+    let data: any
+    try {
+      data = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    } catch (err: any) {
+      process.stderr.write('[smoke-run] 读取 scripts/report-export.json 失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+      return 1
+    }
+    const { validateExportConfig } = require('../src/lib/reportExport.cjs')
+    const checked = validateExportConfig(data)
+    if (!checked.ok) {
+      process.stderr.write('[smoke-run] scripts/report-export.json 校验失败: ' + checked.error + '\n')
+      return 1
+    }
+    if (!reportStyle && checked.config.style) reportStyle = checked.config.style
+    if (!exportConfigColumns && checked.config.columns) exportConfigColumns = checked.config.columns
+    if (!reportRows && checked.config.rows) reportRows = checked.config.rows
+  }
+  if (reportStyle && reportStyle !== 'full' && reportStyle !== 'data-table') {
+    process.stderr.write('[smoke-run] --report-style 目前只支持 full / data-table（brief 与自定义模板文件为 P2）: ' + reportStyle + '\n')
+    return 1
+  }
+  // 列键合法性的正式校验在渲染处（resolveColumns，报错带合法清单）；这里先快速验 --report-columns 键存在性给更早的反馈
+  if (parsed.reportColumns) {
+    const { resolveColumns } = require('../src/lib/reportExport.cjs')
+    const rowMode = reportRows === 'summary' ? 'summary' : 'detail'
+    const probe = resolveColumns(parsed.reportColumns, rowMode)
+    if (!probe.ok) {
+      process.stderr.write('[smoke-run] --report-columns: ' + probe.error + '\n')
+      return 1
+    }
+  }
   let result: any
   const mode = parsed.live ? 'live' : (parsed.dryRun ? 'dry-run' : 'batch')
   try {
@@ -468,6 +541,7 @@ async function main(argv: string[]): Promise<number> {
       adapter,
       cwd,
       outDir: parsed.outDir ? path.resolve(cwd, parsed.outDir) : undefined,
+      group: groupOf.group,
       reportName: parsed.reportName || undefined,
       envLabel: parsed.envLabel || undefined,
       keep: parsed.keep,
@@ -479,6 +553,10 @@ async function main(argv: string[]): Promise<number> {
       storageState: effectiveStorageState ? (effectiveStorageState.startsWith('env:') ? effectiveStorageState : path.resolve(cwd, effectiveStorageState)) : undefined,
       saveState: parsed.saveState ? path.resolve(cwd, parsed.saveState) : undefined,
       reportHtml: parsed.report,
+      reportStyle: reportStyle || undefined,
+      reportColumns: parsed.reportColumns || undefined,
+      reportRows: reportRows || undefined,
+      exportConfigColumns: exportConfigColumns || undefined,
       controlPort: parsed.controlPort,
       // V3 R7/R15：运行时参数（CLI --param > profile params），对 inline flow 的 ${var} 插值同样生效
       params: effectiveParams,
@@ -523,7 +601,7 @@ async function main(argv: string[]): Promise<number> {
     )
   }
   if (!parsed.report) {
-    const reportDir = path.relative(cwd, parsed.outDir ? path.resolve(cwd, parsed.outDir) : path.join(cwd, 'smoke-out')).split(path.sep).join('/') || '.'
+    const reportDir = path.relative(cwd, path.dirname(reportPath)).split(path.sep).join('/') || '.'
     process.stderr.write(
       '[smoke-run] 未生成 HTML 报告：需要交付 HTML 报告时加 --report（产 ' + reportDir + '/'
       + (parsed.reportName || report.flow) + '.report.html）\n',

@@ -53,7 +53,7 @@ test('R15 e2e 远程线：profile baseUrl（env 引用）覆盖 flow.baseUrl；-
   const fromProfile = await runCli(['remote-a.json'], tmp)
   assert.equal(fromProfile.status, 0, fromProfile.stderr)
   assert.match(fromProfile.stderr, /环境配置 baseUrl 覆盖 flow\.baseUrl/)
-  const reportA = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-a.json'), 'utf8'))
+  const reportA = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-a', 'remote-a.json'), 'utf8'))
   assert.equal(reportA.baseUrl, baseA)
 
   // CLI --url 覆盖 profile baseUrl

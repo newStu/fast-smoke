@@ -49,7 +49,7 @@ test('CLI 远程线：--url 直连测试环境跑通（无 --adapter，退出 0�
   const result = await runCliInProcess(['--url', base, 'flow.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /remote-pass PASS exit=0/)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-pass.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-pass', 'remote-pass.json'), 'utf8'))
   assert.equal(report.pass, true)
   assert.equal(report.env, false)
 })
@@ -100,7 +100,7 @@ test('CLI 远程线：--url / flow.baseUrl 带 query 被剥离，goto 不被拼�
   const result = await runCliInProcess(['--url', base + '/?role=coding', 'flow.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /--url 带 query\/fragment，已剥离/)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-url-query.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-url-query', 'remote-url-query.json'), 'utf8'))
   assert.equal(report.pass, true)
 
   // flow.baseUrl 带 query：同样剥离（回退源走同一处理）
@@ -112,7 +112,7 @@ test('CLI 远程线：--url / flow.baseUrl 带 query 被剥离，goto 不被拼�
   const result2 = await runCliInProcess(['flow.json'], tmp2)
   assert.equal(result2.status, 0, result2.stderr)
   assert.match(result2.stderr, /flow\.baseUrl 带 query\/fragment，已剥离/)
-  const report2 = JSON.parse(fs.readFileSync(path.join(tmp2, 'smoke-out', 'remote-flowbase-query.json'), 'utf8'))
+  const report2 = JSON.parse(fs.readFileSync(path.join(tmp2, 'smoke-out', 'remote-flowbase-query', 'remote-flowbase-query.json'), 'utf8'))
   assert.equal(report2.pass, true)
 })
 
@@ -129,7 +129,7 @@ test('CLI 远程线：环境不可达退出 2（remote.reachable envChecks）', 
   const result = await runCliInProcess(['--url', 'http://127.0.0.1:' + deadPort, 'flow.json'], tmp)
   assert.equal(result.status, 2, result.stderr)
   assert.match(result.stderr, /remote-env-fail ENV-ERROR exit=2/)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-env-fail.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'remote-env-fail', 'remote-env-fail.json'), 'utf8'))
   assert.equal(report.env, true)
   assert.equal(report.pass, false)
   assert.equal(report.envChecks[0].check, 'remote.reachable')

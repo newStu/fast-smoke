@@ -12,7 +12,7 @@ function writeJson(file, data) {
   fs.writeFileSync(file, JSON.stringify(data), 'utf8')
 }
 
-test('featureMeta：扫 scripts/flows/*.feature.json → flow 归功能；坏清单跳过；hrefFor 决定功能报告链接', (t) => {
+test('featureMeta：扫 flows 根目录与需求子目录 *.feature.json → flow 归功能（V2 两段式键）；坏清单跳过；hrefFor 决定功能报告链接', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-feature-meta-'))
   t.after(() => { try { fs.rmSync(root, { recursive: true, force: true }) } catch (_err) { /* ignore */ } })
   const flowsDir = path.join(root, 'scripts', 'flows')
@@ -20,13 +20,22 @@ test('featureMeta：扫 scripts/flows/*.feature.json → flow 归功能；坏清
     kind: 'smoke-feature', version: 1, name: 'MCP管理页',
     points: [{ file: 'mcp-view', title: '服务器视图' }, { file: 'mcp-registry', title: '注册目录' }],
   })
+  // V2 需求子目录清单：功能点键带组前缀
+  writeJson(path.join(flowsDir, 'dispatch', 'dispatch.feature.json'), {
+    kind: 'smoke-feature', version: 1, name: '派发框',
+    points: [{ file: 'composer', title: '派发框交互' }],
+  })
   writeJson(path.join(flowsDir, 'other.feature.json'), { kind: 'other', name: '坏清单', points: [{ file: 'x' }] })
   writeJson(path.join(flowsDir, 'empty.feature.json'), { kind: 'smoke-feature', name: '空清单', points: [] })
   fs.writeFileSync(path.join(flowsDir, 'broken.feature.json'), '{ not json', 'utf8')
 
-  assert.deepEqual(scanFeatureManifests(root), [{ name: 'MCP管理页', flows: ['mcp-view', 'mcp-registry'] }])
-  const withHref = featureMapForProject(root, { hrefFor: (name, html) => html })
+  assert.deepEqual(scanFeatureManifests(root), [
+    { name: 'MCP管理页', slug: 'mcp', group: null, flows: ['mcp-view', 'mcp-registry'] },
+    { name: '派发框', slug: 'dispatch', group: 'dispatch', flows: ['dispatch/composer'] },
+  ])
+  const withHref = featureMapForProject(root, { hrefFor: (feature, html) => html })
   assert.deepEqual(withHref.get('mcp-view'), { name: 'MCP管理页', href: 'MCP管理页.feature.html' })
+  assert.deepEqual(withHref.get('dispatch/composer'), { name: '派发框', href: 'dispatch/dispatch.feature.html' })
   const noHref = featureMapForProject(root)
   assert.deepEqual(noHref.get('mcp-registry'), { name: 'MCP管理页', href: null })
 

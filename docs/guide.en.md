@@ -30,20 +30,23 @@ node node_modules/fast-smoke/dist/bin/run.cjs --adapter scripts/smoke-adapter.cj
 node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 ```
 
-Event stream JSONL goes to stdout, summary to stderr; reports / screenshots / events land in `<cwd>/smoke-out/`.
+Event stream JSONL goes to stdout, summary to stderr; reports / screenshots / events land in `<cwd>/smoke-out/` (one requirement per folder: `scripts/flows/<requirement-slug>/<flow>.json` → `smoke-out/<requirement-slug>/<flow>/`; flows at the flows root are temporary → `smoke-out/tmp/<flow>/`, same below).
 
 | Option | Description |
 | --- | --- |
-| `--report` | Self-contained HTML report `smoke-out/<name>.report.html` (embedded screenshots, click-to-zoom, in-cell ‹/› browsing) |
-| `--report-name <name>` | Report file base name and title (defaults to flow name); use it to keep reports from multiple environments apart |
+| `--report` | Self-contained HTML report (inside the flow's artifact folder; the CLI reminds when missing) |
+| `--report-style <name>` | Report style: `full` (default, full report) / `data-table` (smoke results data table: one clean table + column manager; select-all and paste straight into online docs) |
+| `--report-columns <a,b>` | data-table default columns (comma-separated column keys; all columns by default; the in-page "columns" menu can still hide / reorder / rename) |
+| `--report-rows <mode>` | data-table row mode: `detail` (expected checks + failed step, default) / `summary` (single flow summary row) |
+| `--report-name <name>` | Report file base name and title (defaults to flow name); keeps multiple-environment reports apart inside the artifact folder |
 | `--out-dir <dir>` | Output directory (default `smoke-out`) |
 | `--env-label <label>` | Environment label (e.g. test / pre), recorded in report JSON `envLabel` and the HTML top meta (with actual URL / login-state origin) |
 | `--dry-run` | Find targets without dispatching — selector triage with 0-matches pending/suspect rules |
 | `--repeat N` | Run N times (full environment restart each run, compare verdict only; not for live) |
 | `--live` | Interactive mode: loopback control channel (127.0.0.1 + `x-smoke-token` header) |
 | `--control-port N` | Live control port (scans from 39800; 0 = random) |
-| `--trace` | Playwright tracing → `smoke-out/<name>/trace.zip` |
-| `--video` | recordVideo → `smoke-out/<name>/video.webm` (browser adapters; needs Playwright ffmpeg, degrades if missing) |
+| `--trace` | Playwright tracing → `trace.zip` inside the artifact folder |
+| `--video` | recordVideo → `video.webm` inside the artifact folder (browser adapters; needs Playwright ffmpeg, degrades if missing) |
 | `--step-interval <ms>` | Pause after each step (default 0; pairs with `--video`) |
 | `--keep` | Keep browser / Electron process after run for debugging |
 | `--storage-state <file>` | Inject a saved login state (Playwright storageState JSON; also `env:<NAME>` to read the JSON from an environment variable, `authSource` records `storage-state: env:<NAME>`) |
@@ -109,7 +112,7 @@ Omitting `frame` keeps main-frame behavior unchanged; failure diagnostics carry 
 
 **Expected result**: flow top-level `expected` (human-readable, may be vague) + `expectedChecks` (read-only ops: `assert` / `evaluate` / `request` plus network checks `order` / `forbid` / `paramDep`); executed after steps; `pass:true` requires all to pass. `expected` alone is valid (informational only). Check entries may carry optional `label` (short conclusion) / `message` (explanation) — the report prefers the readable conclusion and folds raw values (V3 R10). Optional top-level `description` is the content intro (report `description`, shown in the list's content-intro column and the detail page; falls back to `expected` → first `log` message → step summary). The report detail page has a fixed "check feature intro" section and a check table with a "pass?" column; multiple reports of the same flow share one page and switch step details by clicking scenario-table rows; `order` network checks get a dedicated "request order requirements" table.
 
-**Network assertions (standalone section, V3 R2/R4)**: a dedicated op group for request order / forbidden requests / parameter dependencies / contract assertions — never write negative `evaluate`s or guess order with `sleep`. Semantics assert **data-dependency order**, not wall-clock timelines: `order` anchors = former response completion → latter request start, chains expand pairwise, extra requests never fail by default; `forbid` fails on any hit; `paramDep` asserts B's request carries a field value from A's response (`in: query.<name> | body.<path> | body`); `strict: true` opts into full-order checking. `request` count assertions `count` / `atLeast` / `atMost` / `not`; `mock` supports `delayMs` / `sequence` / `failTimes`. `apiCapture` + `apiAssert` assert JSON in two modes (`subset` default / `exact`) plus header / text assertions; full traffic is written to `smoke-out/<name>/traffic/run-<n>/` (sensitive headers masked, bodies never truncated). The report JSON carries `requestSequence`; the HTML report renders a standalone "Network assertions" section (mock summary / check results / expandable timeline / violation highlights); feature / dashboard aggregates show the compact chain on each scenario row.
+**Network assertions (standalone section, V3 R2/R4)**: a dedicated op group for request order / forbidden requests / parameter dependencies / contract assertions — never write negative `evaluate`s or guess order with `sleep`. Semantics assert **data-dependency order**, not wall-clock timelines: `order` anchors = former response completion → latter request start, chains expand pairwise, extra requests never fail by default; `forbid` fails on any hit; `paramDep` asserts B's request carries a field value from A's response (`in: query.<name> | body.<path> | body`); `strict: true` opts into full-order checking. `request` count assertions `count` / `atLeast` / `atMost` / `not`; `mock` supports `delayMs` / `sequence` / `failTimes`. `apiCapture` + `apiAssert` assert JSON in two modes (`subset` default / `exact`) plus header / text assertions; full traffic is written to `traffic/run-<n>/` inside the flow's artifact folder (sensitive headers masked, bodies never truncated). The report JSON carries `requestSequence`; the HTML report renders a standalone "Network assertions" section (mock summary / check results / expandable timeline / violation highlights); duplicate requests and error retries are annotated directly on the timeline and scenario-row chain (`重复 第n次` / `重试 第n次`, top summary counts `重复请求 / 重试`, and `request` count assertions enter the network checks table); feature / dashboard aggregates show the compact chain on each scenario row.
 
 ```json
 {
@@ -214,17 +217,33 @@ When you don't want addresses / tokens on the command line or handed to an AI, a
 ## Aggregating flows
 
 ```bash
-# Feature report: reads <feature>.feature.json → 5-section HTML
-node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<feature>.feature.json
+# Feature report: reads <slug>.feature.json → 5-section HTML
+# V2: manifest inside the requirement subfolder scripts/flows/<slug>/<slug>.feature.json → report at smoke-out/<slug>/<slug>.feature.html
+# V1-compatible: manifest at the flows root scripts/flows/<feature>.feature.json → report at smoke-out/<feature>/<feature>.feature.html
+node node_modules/fast-smoke/dist/bin/feature.cjs scripts/flows/<slug>/<slug>.feature.json
 # Dashboard: aggregates every smoke-out → dashboard.html
 node node_modules/fast-smoke/dist/bin/dashboard.cjs [--roots <project roots...>] [--out <dir>]
+# Legacy migration: moves root manifests and their referenced flows into requirement subfolders (dry-run by default, --apply to execute)
+node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 ```
 
-Feature manifest: `{ "kind":"smoke-feature", "version":1, "name":"Feature", "description":"what this feature smoke verifies (shown under the feature title)", "points":[ { "file":"<flow>", "title":"Point", "desc":"what is tested / verified (shown in the table)", "fix":"fix note", "pending":"pending item" } ], "pending":[], "issues":[], "fixes":[] }` (`description` and per-point `fix` / `pending` are optional). Produces `smoke-out/<name>.feature.html`: the acceptance table has "problems / fix status / pending" columns (auto-extracted + manifest notes, no need to scroll to the bottom sections), clicking a point row switches the steps / checks panel below it, and "View details" opens the single report with `?from=` so its back button returns to this feature detail. **Always spell out the smoke details**: flow `description` (which page/feature + actions + what is verified), `expected` + multiple `expectedChecks` when a goal exists, and feature `description` / point `desc`.
+Feature manifest: `{ "kind":"smoke-feature", "version":1, "name":"Feature", "description":"what this feature smoke verifies (shown under the feature title)", "points":[ { "file":"<flow>", "title":"Point", "desc":"what is tested / verified (shown in the table)", "fix":"fix note", "pending":"pending item" } ], "pending":[], "issues":[], "fixes":[] }` (`description` and per-point `fix` / `pending` are optional). **Requirement ownership = flows directory structure**: keep the manifest and its flows in one requirement subfolder `scripts/flows/<slug>/` (English slug; Chinese `name` becomes the report title) — the feature report is written to `smoke-out/<slug>/<slug>.feature.html` at the same level as the flow folders (same-level relative detail links); flows at the flows root are temporary smokes (artifacts under `smoke-out/tmp/`). The acceptance table has "problems / fix status / pending" columns (auto-extracted + manifest notes, no need to scroll to the bottom sections), clicking a point row switches the steps / checks panel below it, and "View details" opens the single report with `?from=` so its back button returns to this feature detail. **Always spell out the smoke details**: flow `description` (which page/feature + actions + what is verified), `expected` + multiple `expectedChecks` when a goal exists, and feature `description` / point `desc`.
 
 **Report list server**: `npx smoke-report [--cwd <project-root>] [--port N]` starts a read-only loopback static server over `<cwd>/smoke-out/`; open the printed URL in a browser for the dashboard-style report list (`/`, with each flow's `expected` description and links to single reports / screenshots / videos); Ctrl+C to stop. Shares the same implementation as the MCP `pageBaseUrl` (`src/mcp/reportServer.cts`).
 
-Dashboard `--roots` defaults to cwd; `--out` defaults to `report-out/` inside the package (pass your own). Produces `dashboard.html` + `dashboard.json` and converges report artifacts into `<out>/reports/<project>/<flow>/`. Run rows show the report's `expected` description under the flow name (omitted for legacy reports without it; clamped to two lines with full text on hover); the MCP local report page uses the same renderer.
+**Data-table export (delivery / summary)**: `npm run smoke -- <flow> --report --report-style data-table` produces one clean data table (same `.report.html`) — column manager ("columns" menu: hide / reorder / rename; state remembered across opens), then select-all in the browser and paste into Tencent Docs etc. (table + screenshots preserved; hidden columns are not copied). Row mode `--report-rows detail|summary`; default columns via `--report-columns flow,pass,durationMs` or the project `scripts/report-export.json`:
+
+```json
+{ "kind": "smoke-export", "version": 1, "html": {
+  "style": "data-table",
+  "rows": "detail",
+  "columns": [ { "label": "Case", "value": "flow" }, "pass", { "label": "Sec", "value": "durationMs", "format": "seconds" } ]
+} }
+```
+
+Column keys (flow level): `flow / pass / env / mode / envLabel / failedStep / durationMs / stepCount / scenarioTypes / target / finalPng(image) / video / reportPath`; row level (detail only): `index / op / ok / ms / label / message / detail / failPng(image)`. Unknown keys fail validation with the legal list; full contract in contracts "Report styles and data-table export".
+
+Dashboard `--roots` defaults to cwd; `--out` defaults to `report-out/` inside the package (pass your own). Produces `dashboard.html` + `dashboard.json` and converges report artifacts into `<out>/reports/<project>/` preserving the smoke-out relative structure (V2 requirement two-level / V1 one-folder-per-flow / V0 flat all converge in their original shape). Run rows show the report's `expected` description under the flow name (omitted for legacy reports without it; clamped to two lines with full text on hover); the MCP local report page uses the same renderer.
 
 ## MCP integration
 
@@ -259,7 +278,7 @@ Other MCP-capable clients (Cursor / Codex etc.) register the same stdio command 
 
 - **Common args of `smoke_run_flow` / `smoke_dry_run`** (V3 parity with CLI): `params` (`--param`, object), `headers` (`--header`, object; values may use `env:<NAME>`), `url` (`--url` remote line; `env:<NAME>` allowed; mutually exclusive with `adapter`), `envLabel`, `envProfile` (`--env`), `envFiles` (`--env-file` array), `skipPreflight`, `storageState` (cwd-relative path or `env:<NAME>`); `smoke_run_flow` also takes `reportName` (`--report-name`, changes report / event-stream base name; reading by flow name still resolves via the tracked run).
 - **Local report page home**: MCP tools return `pageBaseUrl` = a read-only report server lazily started by the MCP process (loopback only; Host check / path traversal guard / no-cache / Range); opening `/` in a browser shows a dashboard-style list of every smoke report under `smoke-out/`, and single-report HTML is served at the `reportHtml` address. Artifact address `{ path, absPath, fileUrl, url }`: `fileUrl` always available; `url` requires the report server to be started and the artifact under `smoke-out/`. Read-only tools (`smoke_list_flows` / `smoke_read_report` / `smoke_read_events` / `smoke_wait_flow`) carry MCP `annotations.readOnlyHint: true`; `smoke_run_flow` / `smoke_dry_run` set `openWorldHint: true`.
-- **Concurrency**: different flows can run at the same time (multiple `smoke_run_flow` calls each return a handle, then `smoke_wait_flow` each; or separate CLI processes — each writes its own `smoke-out/<flow>/`); concurrent runs of the same flow are rejected (parallel CLI runs of one flow overwrite the same artifacts); use `--report-name` / `--out-dir` to isolate multiple runs of one flow. Stale artifacts are cleared before a new run; `done` precedes the report write, `smoke_wait_flow` / `smoke_read_report` wait for process exit (≤5s).
+- **Concurrency**: different flows can run at the same time (multiple `smoke_run_flow` calls each return a handle, then `smoke_wait_flow` each; or separate CLI processes — each writes its own artifact folder); concurrent runs of the same flow are rejected (parallel CLI runs of one flow overwrite the same artifacts); use `--report-name` / `--out-dir` to isolate multiple runs of one flow. Stale artifacts are cleared before a new run; `done` precedes the report write, `smoke_wait_flow` / `smoke_read_report` wait for process exit (≤5s).
 - Security: path arguments must stay within cwd; flows / features only from the `scripts/flows/` whitelist; `flow` and `path` are mutually exclusive.
 - Live mode is not exposed over MCP (use CLI + curl on the control channel).
 - MCP is pull-based (the server cannot push messages to the model): after `smoke_run_flow`, call `smoke_wait_flow({ flow })` once to wait for `done` and get the report summary instead of spinning on `smoke_read_events`.

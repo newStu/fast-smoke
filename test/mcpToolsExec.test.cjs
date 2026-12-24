@@ -101,9 +101,9 @@ test('mcp tools：V3 e2e——run_flow 带 params / headers / envFiles / envLabe
   assert.equal(handle.reportBase, 'mcp-run-named')
   assert.equal(handle.reportName, 'mcp-run-named')
   assert.equal(handle.envLabel, 'mcp-env')
-  assert.equal(handle.reportPath, 'smoke-out/mcp-run-named.json')
-  assert.equal(handle.eventsPath, 'smoke-out/mcp-run-named.live.jsonl')
-  assert.equal(handle.reportHtmlPath, 'smoke-out/mcp-run-named.report.html')
+  assert.equal(handle.reportPath, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.json')
+  assert.equal(handle.eventsPath, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.live.jsonl')
+  assert.equal(handle.reportHtmlPath, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.report.html')
   assert.match(handle.command, /--param apiPattern=\/api\/echo/)
   assert.match(handle.command, /--env-label mcp-env/)
   assert.match(handle.command, /--report-name mcp-run-named/)
@@ -121,13 +121,13 @@ test('mcp tools：V3 e2e——run_flow 带 params / headers / envFiles / envLabe
   assert.equal(waited.report.pass, true)
   assert.equal(waited.report.env, false)
   assert.equal(waited.report.failedStep, null)
-  assert.equal(waited.report.reportPath, 'smoke-out/mcp-run-named.json')
-  assert.equal(waited.report.reportHtml.path, 'smoke-out/mcp-run-named.report.html')
+  assert.equal(waited.report.reportPath, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.json')
+  assert.equal(waited.report.reportHtml.path, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.report.html')
   assert.equal(waited.report.reportHtmlHint, null)
   assert.ok(Array.isArray(waited.events) && waited.events.some((e) => e.type === 'step-start'))
-  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'mcp-gap-flow', 'mcp-param-shot.png')), 'params 注入的 screenshot.name 应落盘')
+  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'tmp', 'mcp-gap-flow', 'mcp-param-shot.png')), 'params 注入的 screenshot.name 应落盘')
 
-  const reportRaw = fs.readFileSync(path.join(cwd, 'smoke-out', 'mcp-run-named.json'), 'utf8')
+  const reportRaw = fs.readFileSync(path.join(cwd, 'smoke-out', 'tmp', 'mcp-gap-flow', 'mcp-run-named.json'), 'utf8')
   const report = JSON.parse(reportRaw)
   assert.equal(report.reportName, 'mcp-run-named')
   assert.equal(report.envLabel, 'mcp-env')
@@ -138,15 +138,15 @@ test('mcp tools：V3 e2e——run_flow 带 params / headers / envFiles / envLabe
   for (const secret of ['mcp-token-abc', 'mcp-hdr']) {
     assert.equal(reportRaw.includes(secret), false, '报告不得出现明文 ' + secret)
   }
-  const liveRaw = fs.readFileSync(path.join(cwd, 'smoke-out', 'mcp-run-named.live.jsonl'), 'utf8')
+  const liveRaw = fs.readFileSync(path.join(cwd, 'smoke-out', 'tmp', 'mcp-gap-flow', 'mcp-run-named.live.jsonl'), 'utf8')
   assert.equal(liveRaw.includes('mcp-token-abc'), false)
 
   // reportName 改基名后，按 flow 名读事件流 / 报告仍能通过 tracked run 回查
   const eventsByFlow = readEvents({ flow: 'mcp-gap-flow' }, { cwd }, state)
-  assert.equal(eventsByFlow.path, 'smoke-out/mcp-run-named.live.jsonl')
+  assert.equal(eventsByFlow.path, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.live.jsonl')
   assert.equal(eventsByFlow.hasDone, true)
   const reportByFlow = await readReport({ flow: 'mcp-gap-flow' }, { cwd }, state)
-  assert.equal(reportByFlow.path, 'smoke-out/mcp-run-named.json')
+  assert.equal(reportByFlow.path, 'smoke-out/tmp/mcp-gap-flow/mcp-run-named.json')
   assert.equal(reportByFlow.report.pass, true)
 })
 
@@ -155,7 +155,8 @@ test('mcp tools：smoke_wait_flow 超时返回 timedOut + nextOffset，可续等
   writeFile(cwd, 'scripts/smoke-adapter.cjs', 'module.exports = require(' + JSON.stringify(TESTBED_ADAPTER) + ')\n')
   writeFile(cwd, 'scripts/flows/slow-wait.json', {
     kind: 'smoke-flow', version: 1, name: 'slow-wait', target: 'testbed',
-    steps: [{ op: 'goto', path: '/fixture.html?quiet=1' }, { op: 'sleep', ms: 1200 }],
+    // sleep 2000ms 与首个 waitFlow timeout 1000ms 拉开距离（全量并发负载下 1200ms 曾出现 timedOut=false 假失败；V1 stalled-batch 同款稳定化）
+    steps: [{ op: 'goto', path: '/fixture.html?quiet=1' }, { op: 'sleep', ms: 2000 }],
   })
   const state = makeRunState()
   await startRun({ flow: 'slow-wait' }, { cwd }, state)
@@ -163,13 +164,13 @@ test('mcp tools：smoke_wait_flow 超时返回 timedOut + nextOffset，可续等
   assert.equal(first.timedOut, true)
   assert.equal(first.hasDone, false)
   assert.match(first.next, /offset=/)
-  const second = await waitFlow({ flow: 'slow-wait', offset: first.nextOffset, timeoutMs: 10000, pollIntervalMs: 100 }, { cwd }, state)
+  const second = await waitFlow({ flow: 'slow-wait', offset: first.nextOffset, timeoutMs: 15000, pollIntervalMs: 100 }, { cwd }, state)
   assert.equal(second.hasDone, true)
   assert.equal(second.timedOut, false)
   assert.equal(second.report.pass, true)
   assert.ok(second.nextOffset >= first.nextOffset)
 
-  // 无 tracked run：已有事件流文件也能等（外部 CLI 写入场景）
+  // 无 tracked run：已有事件流文件也能等（外部 CLI 写入场景；此处保留旧平铺路径，兼验存量兼容）
   const cwd2 = tempDir(t)
   writeFile(cwd2, 'smoke-out/ext-flow.live.jsonl', JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'ext-flow', ts: 1, type: 'started' }) + '\n' + JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'ext-flow', ts: 2, type: 'done', pass: false, env: false, failedStep: 0, durationMs: 5 }) + '\n')
   writeFile(cwd2, 'smoke-out/ext-flow.json', { kind: 'smoke-report', version: 1, pass: false, env: false, failedStep: 0, durationMs: 5 })
@@ -236,8 +237,8 @@ test('mcp tools：smoke_wait_flow 事件超上限被截断时仍从事件流尾�
     many.push(JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'many-events', ts: i, type: 'step-start', stepIndex: i, totalSteps: 5001, op: 'log', phase: 'steps' }))
   }
   many.push(JSON.stringify({ kind: 'smoke-event', version: 1, flow: 'many-events', ts: 9999, type: 'done', pass: true, env: false, failedStep: null, durationMs: 12 }))
-  writeFile(cwd, 'smoke-out/many-events.live.jsonl', many.join('\n') + '\n')
-  writeFile(cwd, 'smoke-out/many-events.json', { kind: 'smoke-report', version: 1, pass: true, env: false, failedStep: null, durationMs: 12 })
+  writeFile(cwd, 'smoke-out/tmp/many-events/many-events.live.jsonl', many.join('\n') + '\n')
+  writeFile(cwd, 'smoke-out/tmp/many-events/many-events.json', { kind: 'smoke-report', version: 1, pass: true, env: false, failedStep: null, durationMs: 12 })
   const res = await waitFlow({ flow: 'many-events', pollIntervalMs: 50 }, { cwd }, makeRunState())
   assert.equal(res.hasDone, true)
   assert.equal(res.events.length, 5000)
@@ -261,8 +262,8 @@ test('mcp tools：不同 flow 可同时后台跑（各自句柄与产物互不�
   const handleA = await startRun({ flow: 'par-a' }, { cwd }, state)
   const handleB = await startRun({ flow: 'par-b' }, { cwd }, state)
   assert.notEqual(handleA.runId, handleB.runId)
-  assert.equal(handleA.eventsPath, 'smoke-out/par-a.live.jsonl')
-  assert.equal(handleB.eventsPath, 'smoke-out/par-b.live.jsonl')
+  assert.equal(handleA.eventsPath, 'smoke-out/tmp/par-a/par-a.live.jsonl')
+  assert.equal(handleB.eventsPath, 'smoke-out/tmp/par-b/par-b.live.jsonl')
   assert.equal(state.latestByFlow.get('par-a').alive, true, 'A 在 B 启动时仍应存活（真并行）')
   assert.equal(state.latestByFlow.get('par-b').alive, true)
   // 同一 flow 并发被拒
@@ -278,8 +279,8 @@ test('mcp tools：不同 flow 可同时后台跑（各自句柄与产物互不�
   assert.equal(resB.hasDone, true)
   assert.equal(resA.report.pass, true)
   assert.equal(resB.report.pass, true)
-  assert.equal(resA.report.reportPath, 'smoke-out/par-a.json')
-  assert.equal(resB.report.reportPath, 'smoke-out/par-b.json')
-  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'par-a.json')))
-  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'par-b.json')))
+  assert.equal(resA.report.reportPath, 'smoke-out/tmp/par-a/par-a.json')
+  assert.equal(resB.report.reportPath, 'smoke-out/tmp/par-b/par-b.json')
+  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'tmp', 'par-a', 'par-a.json')))
+  assert.ok(fs.existsSync(path.join(cwd, 'smoke-out', 'tmp', 'par-b', 'par-b.json')))
 })

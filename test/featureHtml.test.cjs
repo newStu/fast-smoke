@@ -41,8 +41,8 @@ test('renderFeatureReportHtml：五板块齐全 + 验收表格行内容', () => 
       report: passReport('point-1'),
       shotRel: 'smoke-out/point-1/final.png',
       images: { 'smoke-out/point-1/final.png': PNG_URI },
-      videoSrc: 'point-1/video.webm',
-      detailHref: 'point-1.report.html',
+      videoSrc: '../point-1/video.webm',
+      detailHref: '../point-1/point-1.report.html',
     }],
     { generatedAt: '2026-12-19T08:00:00.000Z' },
   )
@@ -56,9 +56,9 @@ test('renderFeatureReportHtml：五板块齐全 + 验收表格行内容', () => 
   assert.match(html, /功能点1/)
   assert.match(html, /验证主链路/)
   assert.match(html, new RegExp('src="' + PNG_URI.replace(/[+]/g, '\\+') + '"'))
-  assert.match(html, /<video controls src="point-1\/video.webm">/)
+  assert.match(html, /<video controls src="\.\.\/point-1\/video.webm">/)
   assert.match(html, /playbackRate = 0\.5/) // 变速条默认 0.5×
-  assert.match(html, /<a class="more" href="point-1\.report\.html">查看详情/)
+  assert.match(html, /<a class="more" href="\.\.\/point-1\/point-1\.report\.html">查看详情/)
   assert.match(html, /要不要补视频/)
   assert.match(html, /已修复断言/)
   assert.match(html, /2026-12-19 08:00/)
@@ -163,10 +163,10 @@ test('功能详情：验收表格两行可点选 + 下方两套功能点面板�
   assert.match(html, /table\.feature-table/)
   assert.match(html, /emptyRow\.hidden = !\(q && shown === 0\)/)
   assert.match(html, /td\.colSpan = Math\.max\(1, visible - 1\)/)
-  // 「查看详情」链接补 from（返回功能详情）并在汇聚路径下改写到 ../<flow>/<flow>.report.html
+  // 「查看详情」链接本身已是 ../<flow>/<flow>.report.html，脚本只补 ?from（返回功能详情），不再按 /reports/ 改写
   assert.match(html, /a\.more\[href\$="\.report\.html"\]/)
   assert.match(html, /\?from=' \+ encodeURIComponent\(here\)/)
-  assert.match(html, /\.\.\/' \+ encodeURIComponent\(base\)/)
+  assert.doesNotMatch(html, /inReports/)
   // 内联脚本全部可解析（POINT_SWITCH_JS 与 lightbox 拼接不产生语法错误）
   const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1])
   assert.ok(scripts.length >= 2)

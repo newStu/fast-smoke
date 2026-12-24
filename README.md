@@ -83,11 +83,11 @@ npm run smoke -- scripts/flows/smoke-app.json --report
 npx smoke-report
 ```
 
-产物落在 `smoke-out/`：报告 JSON、`<name>.report.html`、`final.png`、事件流 `.live.jsonl`；flow 里用了 `apiCapture` / `apiAssert` 时另有接口契约文档 `<name>.api.json` + 彩色 `<name>.api.html`。
+产物**按需求分文件夹**（V2）：flow 源码位置 = 归属声明——`scripts/flows/<需求slug>/<flow>.json` 的产物落 `smoke-out/<需求slug>/<flow>/`，flows 根目录的临时 flow（无归属）落 `smoke-out/tmp/<flow>/`；flow 文件夹内收报告 JSON `<name>.json`、`<name>.report.html`、`<name>.live.jsonl`、`final.png` 与截图 / trace / video，flow 里用了 `apiCapture` / `apiAssert` 时另有接口契约文档 `<name>.api.json` + 彩色 `<name>.api.html`（`smoke-out/` 根不再散件；`--report-name` 只改文件夹内基名；V0 平铺 / V1 一页一夹旧产物读侧兼容只读）。
 
-**接口契约文档（apiCapture / apiAssert flow 自动产出，失败也产）**：把第一遍的真实流量汇总成「前端发了什么 / 后端返回什么」的自包含页面——每个字段按 🟢 已断言 / 🟠 未断言 / 🔴 不符 / ⚪ 非 JSON·二进制 着色（着色口径是「断言是否覆盖」，不代表前端是否消费），头部表敏感头打码，小 body（≤1 MiB）内嵌 JSON 树、大 body 只给大小 / 类型并链接到 `<name>/traffic/run-<n>/` 原始文件（≥100 MiB 另标 huge）。`<name>.api.json` 是同内容的机器可读版，AI 排查契约失败先读它再读 traffic 原文；报告列表服务 / MCP `pageBaseUrl` 静态托管 `smoke-out/`，HTML 直接点开。
+**接口契约文档（apiCapture / apiAssert flow 自动产出，失败也产）**：把第一遍的真实流量汇总成「前端发了什么 / 后端返回什么」的自包含页面——每个字段按 🟢 已断言 / 🟠 未断言 / 🔴 不符 / ⚪ 非 JSON·二进制 着色（着色口径是「断言是否覆盖」，不代表前端是否消费），头部表敏感头打码，小 body（≤1 MiB）内嵌 JSON 树、大 body 只给大小 / 类型并链接到 flow 产物文件夹内 `traffic/run-<n>/` 原始文件（≥100 MiB 另标 huge）。`<name>.api.json` 是同内容的机器可读版（同在产物文件夹），AI 排查契约失败先读它再读 traffic 原文；报告列表服务 / MCP `pageBaseUrl` 静态托管 `smoke-out/`，HTML 直接点开。
 
-**看报告列表**：`npx smoke-report` 起本机只读报告列表服务（只绑 `127.0.0.1`，挂载 `smoke-out/`，看板式列表有「内容介绍」列——`description` → `expected` → 首条 `log` / 步骤摘要自动回退，并可点进单份报告 / 截图 / 视频）；不想起服务时用静态看板 `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` 后直接打开 `dashboard.html`，或单份 `smoke-out/<name>.report.html`；MCP 客户端里任一工具返回的 `pageBaseUrl` 就是同一个报告页服务。
+**看报告列表**：`npx smoke-report` 起本机只读报告列表服务（只绑 `127.0.0.1`，挂载 `smoke-out/`，看板式列表有「内容介绍」列——`description` → `expected` → 首条 `log` / 步骤摘要自动回退，并可点进单份报告 / 截图 / 视频）；不想起服务时用静态看板 `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` 后直接打开 `dashboard.html`，或单份 `smoke-out/<flow>/<name>.report.html`；MCP 客户端里任一工具返回的 `pageBaseUrl` 就是同一个报告页服务。
 
 **没有源码、只有测试环境？** 任意空目录放 flow，远程线直连：
 
@@ -99,9 +99,9 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 报告是自包含 HTML（双主题、无外部依赖）；`npx smoke-report` / MCP `pageBaseUrl` / 静态 `dashboard.html` 共用同一套页面：
 
-- **报告列表**：按项目、按功能分组（`scripts/flows/<功能>.feature.json` 登记的功能点归到「功能：xxx · N 条 · 功能报告↗」组头），列出「内容介绍」列（flow `description` → `expected` → 首条 `log` / 步骤摘要自动回退）；点运行行看该任务的步骤明细。
-- **功能详情**（`<功能>.feature.html`）：验收表格直出「冒烟问题 / 修复情况 / 待确定项」列（自动提取 + 清单注记，不用滚到底部板块）；表格上方带名称 / 介绍搜索和「列显示」筛选；点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进入单报告后返回按钮回到功能详情。
-- **单份报告详情**：固定「检查功能介绍」+ 带「是否通过」列的检查项表（`expected` / `expectedChecks`）；同 flow 多份报告（多环境 / 多次运行）同页展示、点场景行切换；网络断言 `order` 用独立的「请求顺序要求」表；步骤明细可展开 / 收起（默认展开）。
+- **报告列表**：按项目、按功能分组（`scripts/flows/` 根目录与需求子目录 `*.feature.json` 登记的功能点归到「功能：xxx · N 条 · 功能报告↗」组头），列出「内容介绍」列（flow `description` → `expected` → 首条 `log` / 步骤摘要自动回退）；点运行行看该任务的步骤明细。
+- **功能详情**（V2 需求清单 `smoke-out/<slug>/<slug>.feature.html`；V1 兼容清单 `smoke-out/<功能>/<功能>.feature.html`；详情在各自 flow 产物文件夹）：验收表格直出「冒烟问题 / 修复情况 / 待确定项」列（自动提取 + 清单注记，不用滚到底部板块）；表格上方带名称 / 介绍搜索和「列显示」筛选；点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进入单报告后返回按钮回到功能详情。
+- **单份报告详情**：固定「检查功能介绍」+ 带「是否通过」列的检查项表（`expected` / `expectedChecks`）；同 flow 多份报告（多环境 / 多次运行）同页展示、点场景行切换；网络断言 `order` 用独立的「请求顺序要求」表；网络时间轴标注重复请求与错误重试（`重复 第n次` / `重试 第n次` + 顶部计数，`request` 次数断言进网络检查表）；步骤明细可展开 / 收起（默认展开）。
 
 | ![报告列表：功能分组与内容介绍](docs/images/report-list.png) | ![功能级报告：冒烟问题 / 修复情况 / 待确定项列 + 搜索与列显示](docs/images/feature-report.png) | ![单报告详情：检查功能介绍、是否通过列、可折叠步骤明细](docs/images/report-detail.png) |
 | --- | --- | --- |
@@ -151,7 +151,8 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 | --- | --- |
 | `npm run smoke -- scripts/flows/<name>.json` | 正式跑（batch） |
 | `... --dry-run` | 只找不点：写 flow 时秒级验选择器 |
-| `... --report` | 产自包含 HTML 报告 `smoke-out/<name>.report.html` |
+| `... --report` | 产自包含 HTML 报告（该 flow 产物文件夹内 `<name>.report.html`） |
+| `... --report-style data-table` | 冒烟结果数据表版式：单张干净表格 + 列管理器（页面里显隐 / 调序 / 改名列），全选复制可直接粘贴进在线文档 |
 | `... --report-name <名> --env-label <标签> --out-dir <目录>` | 报告署名、环境标签与输出目录（多环境独立报告） |
 | `... --repeat 3` | 连跑 3 遍判 flaky（验收用） |
 | `... --trace` | 产 `trace.zip`（`npx playwright show-trace` 回放） |
@@ -194,7 +195,7 @@ claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <项
 | `smoke_read_report` / `smoke_read_events` | 读报告 / 事件流（只读） |
 | `smoke_feature_report` | 多条 flow 聚合功能报告 |
 
-**3. 并发约束**：不同 flow 可同时跑（MCP 各拿句柄再分别 `smoke_wait_flow`，产物写各自 `smoke-out/<flow>/`）；同一 flow 不能并发——MCP 直接拒绝，CLI 并行会互相覆盖同名产物（多份用 `--report-name` / `--out-dir` 隔离）。
+**3. 并发约束**：不同 flow 可同时跑（MCP 各拿句柄再分别 `smoke_wait_flow`，产物写各自产物文件夹）；同一 flow 不能并发——MCP 直接拒绝，CLI 并行会互相覆盖同名产物（多份用 `--report-name` / `--out-dir` 隔离）。
 
 **4. 看报告**：MCP 工具返回 `pageBaseUrl`，浏览器打开就是 `smoke-out/` 全部报告的看板列表；只绑 `127.0.0.1`、无写接口。
 

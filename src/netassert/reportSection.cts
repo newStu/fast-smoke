@@ -1,6 +1,7 @@
 /**
  * 网络断言板块 · 报告纯函数（V3 R3/R13，独立板块不与其他场景类型混排）。
  * - buildRequestSequence：从执行器请求 / mock 清单 / 网络检查步骤组装报告 JSON 字段 requestSequence；
+ * - annotateRequestSequence：重复请求 / 错误重试标注（同 method+url 前次非错误 → 重复；前次错误状态 → 重试）；
  * - netChainSummary：场景行 / 聚合行里的精简时序链（GET /a 200 → GET /b 200，最多 N 条）；
  * - violationMarksOf / renderNetworkSectionHtml：可展开完整时间轴 + 违规高亮 + 顶部环境 / mock 摘要。
  * 纯函数，node --test 直测；字符串一律 escapeHtml；url 一律打码（redactUrl）。
@@ -21,6 +22,14 @@ export interface RequestSequenceEntry {
   finishedAt: number | null
   mockHit?: boolean
   mockPattern?: string | null
+  /** 同 method+url 第几次出现（≥2 才带；重复与重试都有） */
+  occurrence?: number
+  /** 重复请求：前一条同 key 成功 / 未完成条目的 seq */
+  duplicateOf?: number
+  /** 重试请求：前一条同 key 失败条目的 seq */
+  retryOf?: number
+  /** 重试序号（1 起始） */
+  retryAttempt?: number
 }
 
 export interface RequestSequenceMock {
@@ -69,11 +78,59 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;')
 }
 
+/** 错误响应判定：网络失败（abort / 请求失败记 0）或 HTTP ≥ 400。 */
+function isFailedStatus(status: unknown): boolean {
+  return status === 0 || (typeof status === 'number' && status >= 400)
+}
+
+interface AnnotateState {
+  seq: number
+  status: unknown
+  count: number
+  retryCount: number
+}
+
+/**
+ * 重复 / 重试标注（纯函数）：按原始（打码前）method + url 归组，按时间轴顺序逐条看前一条同 key 条目——
+ * 前次失败（status 0 或 ≥400）→ 当前条标为重试（retryOf / retryAttempt）；否则 → 标为重复（duplicateOf / occurrence）。
+ * 用原始 URL 做 key，避免 query 打码后不同参数的请求被误判重复。
+ */
+function annotateRequestSequence(entries: unknown): any[] {
+  const list = (Array.isArray(entries) ? entries : []) as any[]
+  const seen = new Map<string, AnnotateState>()
+  return list.map((entry, i) => {
+    const out = { ...(entry && typeof entry === 'object' ? entry : {}) }
+    const seq = typeof out.seq === 'number' ? out.seq : i + 1
+    const method = String(out.method || 'GET').toUpperCase()
+    const key = method + ' ' + String(out.url == null ? '' : out.url)
+    const prev = seen.get(key)
+    if (!prev) {
+      seen.set(key, { seq, status: out.status, count: 1, retryCount: 0 })
+      return out
+    }
+    const occurrence = prev.count + 1
+    if (isFailedStatus(prev.status)) {
+      const retryAttempt = prev.retryCount + 1
+      out.occurrence = occurrence
+      out.retryOf = prev.seq
+      out.retryAttempt = retryAttempt
+      seen.set(key, { seq, status: out.status, count: occurrence, retryCount: retryAttempt })
+    } else {
+      out.occurrence = occurrence
+      out.duplicateOf = prev.seq
+      seen.set(key, { seq, status: out.status, count: occurrence, retryCount: prev.retryCount })
+    }
+    return out
+  })
+}
+
 /** 由执行器原始请求条目 / mock 摘要 / 网络检查步骤组装 requestSequence（纯函数）。 */
 function buildRequestSequence(input: { entries?: any[]; mocks?: any[]; checks?: any[]; environment?: any; limit?: number } = {}): RequestSequence {
   const rawEntries = Array.isArray(input.entries) ? input.entries : []
   const limit = typeof input.limit === 'number' && input.limit > 0 ? input.limit : C.REQUEST_SEQUENCE_LIMIT
-  const clipped = rawEntries.length > limit ? rawEntries.slice(rawEntries.length - limit) : rawEntries
+  // 标注先在完整时间轴上算（跨 limit 的前序也参与），再截尾输出
+  const annotated = annotateRequestSequence(rawEntries)
+  const clipped = annotated.length > limit ? annotated.slice(annotated.length - limit) : annotated
   const offset = rawEntries.length - clipped.length
   const entries: RequestSequenceEntry[] = clipped.map((entry: any, i: number) => ({
     seq: typeof entry.seq === 'number' ? entry.seq : offset + i + 1,
@@ -83,6 +140,10 @@ function buildRequestSequence(input: { entries?: any[]; mocks?: any[]; checks?: 
     ts: typeof entry.ts === 'number' ? entry.ts : null,
     finishedAt: typeof entry.finishedAt === 'number' ? entry.finishedAt : null,
     ...(entry.mockHit ? { mockHit: true, mockPattern: entry.mockPattern || null } : {}),
+    ...(typeof entry.occurrence === 'number' ? { occurrence: entry.occurrence } : {}),
+    ...(typeof entry.duplicateOf === 'number' ? { duplicateOf: entry.duplicateOf } : {}),
+    ...(typeof entry.retryOf === 'number' ? { retryOf: entry.retryOf } : {}),
+    ...(typeof entry.retryAttempt === 'number' ? { retryAttempt: entry.retryAttempt } : {}),
   }))
   const mocks: RequestSequenceMock[] = (Array.isArray(input.mocks) ? input.mocks : []).map((m: any) => ({
     urlPattern: String(m.urlPattern || ''),
@@ -188,14 +249,17 @@ function entryMarked(entry: RequestSequenceEntry, marks: ViolationMark[]): Viola
   return null
 }
 
-/** 场景行精简时序链：`GET /a 200 → GET /b 200`（最多 limit 条，超出加 `… +N`）。 */
+/** 场景行精简时序链：`GET /a 200 → GET /b 200`（最多 limit 条，超出加 `… +N`；重复 / 重试附标注）。 */
 function netChainSummary(sequence: RequestSequence | null | undefined, limit = 5): string {
   if (!sequence || !Array.isArray(sequence.entries) || !sequence.entries.length) return ''
   const max = limit > 0 ? limit : 5
   const shown = sequence.entries.slice(0, max).map((entry) => {
     const status = entry.status == null ? '…' : String(entry.status)
     const mockFlag = entry.mockHit ? '（mock）' : ''
-    return entry.method + ' ' + entry.url + ' ' + status + mockFlag
+    const annFlag = typeof entry.retryAttempt === 'number'
+      ? '（重试 第' + entry.retryAttempt + '次）'
+      : typeof entry.duplicateOf === 'number' ? '（重复 第' + entry.occurrence + '次）' : ''
+    return entry.method + ' ' + entry.url + ' ' + status + mockFlag + annFlag
   })
   const more = sequence.entries.length > max ? ' … +' + (sequence.entries.length - max) : ''
   return shown.join(ARROW) + more
@@ -233,11 +297,15 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
   const targetUrl = opts.targetUrl ? String(opts.targetUrl) : (env.targetUrl ? String(env.targetUrl) : '')
   const envLabel = opts.envLabel ? String(opts.envLabel) : (env.envLabel ? String(env.envLabel) : '')
   const stepFiles: string[] = Array.isArray(env.stepLibraryFiles) ? env.stepLibraryFiles.map(String) : []
+  const duplicateCount = entries.filter((e) => typeof e.duplicateOf === 'number').length
+  const retryCount = entries.filter((e) => typeof e.retryAttempt === 'number').length
   const summaryBits = [
     targetUrl ? '目标 URL：<span class="mono">' + escapeHtml(targetUrl) + '</span>' : '',
     envLabel ? '环境标签：<span class="mono">' + escapeHtml(envLabel) + '</span>' : '',
     stepFiles.length ? '步骤库：<span class="mono">' + escapeHtml(stepFiles.join('、')) + '</span>' : '',
     '请求总数：<span class="mono">' + escapeHtml(sequence.total) + '</span>',
+    '重复请求：<span class="mono">' + escapeHtml(duplicateCount) + '</span>',
+    '重试：<span class="mono">' + escapeHtml(retryCount) + '</span>',
     'mock 规则：<span class="mono">' + escapeHtml(mocks.length) + '</span>',
   ].filter(Boolean).join(' · ')
 
@@ -274,7 +342,14 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
       return String(exp.urlPattern) + (exp.status !== undefined ? ' · status ' + exp.status : '')
     }
     if (c.op === 'request' && exp.urlPattern) {
-      return (exp.method ? String(exp.method) + ' ' : '') + String(exp.urlPattern) + (exp.status !== undefined ? ' · status ' + exp.status : '')
+      const base = (exp.method ? String(exp.method) + ' ' : '') + String(exp.urlPattern) +
+        (exp.status !== undefined && exp.status !== null ? ' · status ' + exp.status : '')
+      const countBits: string[] = []
+      if (exp.count !== undefined) countBits.push('count=' + exp.count)
+      if (exp.atLeast !== undefined) countBits.push('atLeast=' + exp.atLeast)
+      if (exp.atMost !== undefined) countBits.push('atMost=' + exp.atMost)
+      if (exp.not === true) countBits.push('not=true')
+      return base + (countBits.length ? ' · ' + countBits.join(' ') : '')
     }
     return c.label || c.message || ''
   }
@@ -336,12 +411,20 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
   const rows = entries.map((entry) => {
     const mark = entryMarked(entry, marks)
     const cls = mark ? ' class="net-row viol"' : ' class="net-row"'
-    return '<tr' + cls + '><td class="mono">' + escapeHtml(entry.seq) + '</td>' +
+    const repeatKind = typeof entry.retryAttempt === 'number' ? 'retry' : typeof entry.duplicateOf === 'number' ? 'duplicate' : ''
+    const repeatBadge = repeatKind === 'retry'
+      ? ' <span class="badge warn" title="前次失败条目 #' + escapeHtml(entry.retryOf) + '">重试 第' + escapeHtml(entry.retryAttempt) + '次</span>'
+      : repeatKind === 'duplicate'
+        ? ' <span class="badge" title="前次同 URL 请求 #' + escapeHtml(entry.duplicateOf) + '">重复 第' + escapeHtml(entry.occurrence) + '次</span>'
+        : ''
+    return '<tr' + cls + (repeatKind ? ' data-repeat="' + repeatKind + '"' : '') + '>' +
+      '<td class="mono">' + escapeHtml(entry.seq) + '</td>' +
       '<td class="mono">' + escapeHtml(fmtRelative(entry.ts, baseTs)) + '</td>' +
       '<td class="mono">' + escapeHtml(entry.method) + '</td>' +
       '<td class="mono">' + escapeHtml(entry.url) + '</td>' +
       '<td class="mono">' + escapeHtml(fmtStatus(entry.status)) + '</td>' +
       '<td>' + (entry.mockHit ? '<span class="badge">mock</span>' : '') +
+      repeatBadge +
       (mark ? ' <span class="badge bad">' + escapeHtml(mark.label) + '</span>' : '') + '</td></tr>'
   }).join('')
 
@@ -362,6 +445,8 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
 
 export {
   ARROW,
+  isFailedStatus,
+  annotateRequestSequence,
   buildRequestSequence,
   violationMarksOf,
   entryMarked,

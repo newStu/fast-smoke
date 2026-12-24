@@ -26,6 +26,8 @@ import { buildRequestSequence } from '../netassert/reportSection.cjs'
 import { buildApiContractDoc, writeApiContractFiles } from '../netassert/apiDoc.cjs'
 import { clearTrafficDir } from '../netassert/traffic.cjs'
 import { SAFE_FILE_NAME_RE } from '../lib/patterns.cjs'
+import { isValidGroupName } from '../lib/flowGroup.cjs'
+import { availableKeys as availableColumnKeys } from '../lib/reportExport.cjs'
 import { redactUrl } from '../lib/network.cjs'
 import { resolveScenarioTypes } from '../lib/scenarioTypes.cjs'
 import { redactHeadersForReport, resolveStorageStateArg } from '../lib/headers.cjs'
@@ -439,18 +441,38 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         try {
           const raw = await executor.getRequestSequence()
           if (raw && (raw.entries || raw.mocks)) {
+            // 次数断言（count / atMost / not）进网络板块检查表：重试次数要求可和重试时间轴对照看
+            const requestExpectedOf = (op: any): any => ({
+              urlPattern: op.urlPattern,
+              ...(op.method !== undefined ? { method: op.method } : {}),
+              ...(op.status !== undefined ? { status: op.status } : {}),
+              ...(op.count !== undefined ? { count: op.count } : {}),
+              ...(op.atMost !== undefined ? { atMost: op.atMost } : {}),
+              ...(op.not === true ? { not: true } : {}),
+            })
             const netChecks = steps
-              .filter((s: any) => (s.phase === 'expected' && ['order', 'forbid', 'paramDep'].includes(s.op)) || s.op === 'apiAssert')
-              .map((s: any) => ({
-                op: s.op,
-                ok: s.ok,
-                ...(s.label ? { label: s.label } : {}),
-                ...(s.message ? { message: s.message } : {}),
-                ...(s.detail ? { detail: s.detail } : {}),
-                ...(s.reason ? { reason: s.reason } : {}),
-                ...(s.expected !== undefined ? { expected: s.expected } : {}),
-                ...(s.actual !== undefined ? { actual: s.actual } : {}),
-              }))
+              .filter((s: any) => {
+                if (s.phase === 'expected' && ['order', 'forbid', 'paramDep'].includes(s.op)) return true
+                if (s.op === 'apiAssert') return true
+                const def = allOps[s.index] ? allOps[s.index].op : null
+                return s.op === 'request' && !!def && (def.count !== undefined || def.atMost !== undefined || def.not === true)
+              })
+              .map((s: any) => {
+                const def = allOps[s.index] ? allOps[s.index].op : null
+                const expected = s.expected !== undefined
+                  ? s.expected
+                  : (s.op === 'request' && def ? requestExpectedOf(def) : undefined)
+                return {
+                  op: s.op,
+                  ok: s.ok,
+                  ...(s.label ? { label: s.label } : {}),
+                  ...(s.message ? { message: s.message } : {}),
+                  ...(s.detail ? { detail: s.detail } : {}),
+                  ...(s.reason ? { reason: s.reason } : {}),
+                  ...(expected !== undefined ? { expected } : {}),
+                  ...(s.actual !== undefined ? { actual: s.actual } : {}),
+                }
+              })
             requestSequence = buildRequestSequence({
               entries: raw.entries || [],
               mocks: raw.mocks || [],
@@ -527,7 +549,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
 
 /**
  * 运行一份已校验的 flow（支持 --repeat N：每遍完整重启环境，只比结论）。
- * options: { adapter, cwd?, outDir?, mode?='batch', keep?, repeat?, heartbeatMs?, retryDelayMs?,
+ * options: { adapter, cwd?, outDir?, group?（V2 需求分组：slug | 'tmp'；缺省不分组走 V1 布局）, mode?='batch', keep?, repeat?, heartbeatMs?, retryDelayMs?,
  *            trace?, storageState?（登录态文件注入，V2）, saveState?（跑完存登录态，V2）,
  *            controlPort?, onControlReady?, stream?=process.stdout, executorFactory?（测试注入）}
  * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs, control? }。
@@ -576,12 +598,19 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   const cwd = options.cwd || process.cwd()
   const outDir = options.outDir || path.join(cwd, 'smoke-out')
   const flowName = flow.name
-  const flowOutDir = path.join(outDir, flowName)
-  // V3 R6：报告文件基名可由 --report-name 覆盖（同 flow 多环境产出独立报告不互相覆盖）；
-  // 产物目录仍按 flow 名（截图 / trace / video 是运行现场，与报告命名解耦）
+  // V2 需求分组：options.group 由入口（CLI / MCP）按 flow 源路径推导（flowGroup.cts 单源）；
+  // 给了落 <outDir>/<group>/<flow>/（flows 根目录的临时 flow 组名 tmp；需求子目录 flow 组名 = 目录 slug），
+  // 不给（库调用 / testbed）维持 V1 布局 <outDir>/<flow>/。
+  const group = options.group === undefined || options.group === null ? null : String(options.group)
+  if (group !== null && !isValidGroupName(group)) {
+    throw new Error('runFlow: group 必须匹配 [A-Za-z0-9][A-Za-z0-9._-]*（需求 slug 或 tmp）: ' + group)
+  }
+  // 2026-12-24 按页面（flow）分文件夹：报告 / 事件流 / HTML / 契约文档 / 日志与截图同收一个 flow 文件夹
+  const flowOutDir = group ? path.join(outDir, group, flowName) : path.join(outDir, flowName)
+  // V3 R6：报告文件基名可由 --report-name 覆盖（同 flow 多环境产出独立报告不互相覆盖）
   const reportBase = reportName || flowName
-  const reportPath = path.join(outDir, reportBase + '.json')
-  const livePath = path.join(outDir, reportBase + '.live.jsonl')
+  const reportPath = path.join(flowOutDir, reportBase + '.json')
+  const livePath = path.join(flowOutDir, reportBase + '.live.jsonl')
   const keep = !!options.keep
   const heartbeatMs = options.heartbeatMs === undefined ? C.DEFAULT_HEARTBEAT_MS : Number(options.heartbeatMs)
   const retryDelayMs = options.retryDelayMs === undefined ? C.DEFAULT_RETRY_DELAY_MS : Number(options.retryDelayMs)
@@ -594,7 +623,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   if (flowUsesTrafficCapture(flow)) clearTrafficDir(path.join(flowOutDir, 'traffic'))
   if (flowUsesApiContract(flow)) {
     for (const suffix of ['.api.json', '.api.html']) {
-      try { fs.rmSync(path.join(outDir, reportBase + suffix), { force: true }) } catch (_err) { /* ignore */ }
+      try { fs.rmSync(path.join(flowOutDir, reportBase + suffix), { force: true }) } catch (_err) { /* ignore */ }
     }
   }
   // 自定义选择器引擎必须在页面创建前注册（先于 adapter.launch）
@@ -687,13 +716,46 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   }
   writeReport(finalReport, reportPath)
   // P5b：--report 渲染自包含 HTML 报告（派生件；失败不影响运行结论）。胶水在 lib/reportFile.cjs（P6 与功能聚合共用）
+  // 导出模板方案 P1：--report-style data-table 时版式切换为单张数据表（同名 .report.html；full = 现状完整报告）
   if (options.reportHtml === true) {
     try {
-      require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, { cwd, outDir })
-    } catch (_reportErr) { /* 渲染失败不影响运行结论 */ }
+      if (options.reportStyle === 'data-table') {
+        const { resolveColumns, buildRows } = require('../lib/reportExport.cjs')
+        const { renderDataTableHtml } = require('../lib/exportHtml.cjs')
+        const rowMode = options.reportRows === 'summary' ? 'summary' : 'detail'
+        // 列集优先级：CLI --report-columns（原始键，需解析）> 项目配置 exportConfigColumns（bin 层已校验的解析结果，直接用）> 全部可用列
+        let columns
+        if (options.reportColumns !== undefined && options.reportColumns !== null) {
+          const resolved = resolveColumns(options.reportColumns, rowMode)
+          if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
+          columns = resolved.columns
+        } else if (Array.isArray(options.exportConfigColumns) && options.exportConfigColumns.length) {
+          columns = options.exportConfigColumns
+        } else {
+          const resolved = resolveColumns(availableColumnKeys(rowMode), rowMode)
+          if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
+          columns = resolved.columns
+        }
+        const html = renderDataTableHtml(finalReport, {
+          cwd,
+          columns,
+          rows: buildRows(finalReport, rowMode),
+          rowMode,
+          reportBase,
+          generatedAt: new Date().toISOString(),
+        })
+        fs.writeFileSync(path.join(flowOutDir, reportBase + '.report.html'), html, 'utf8')
+      } else {
+        require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, { cwd, outDir: flowOutDir })
+      }
+    } catch (reportErr: any) {
+      // 渲染失败不影响运行结论，但不再静默——stderr 一行提示供排查（报告 JSON 照常落盘）
+      process.stderr.write('[smoke-run] HTML 报告渲染失败（不影响运行结论，仅缺 .report.html）: '
+        + (reportErr && reportErr.message ? reportErr.message : String(reportErr)) + '\n')
+    }
   }
   // 接口契约文档（契约方案 P2）：flow 含 api op 就生成（失败 / 中止也产；--repeat 以第一遍为主体），
-  // 产物 smoke-out/<base>.api.json + <base>.api.html（报告服务静态可读）。渲染失败不影响运行结论。
+  // 产物 <outDir>/<flow>/<base>.api.json + <base>.api.html（与报告同文件夹，报告服务静态可读）。渲染失败不影响运行结论。
   let apiDocFiles: { jsonPath: string; htmlPath: string } | undefined
   if (flowUsesApiContract(flow) && runs[0] && Array.isArray((runs[0] as any).trafficExchanges)) {
     try {
@@ -703,7 +765,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
         steps: finalReport.steps,
         meta: { runIndex: 1, runTotal: repeatCount },
       })
-      apiDocFiles = writeApiContractFiles(doc, { outDir, baseName: reportBase })
+      apiDocFiles = writeApiContractFiles(doc, { outDir: flowOutDir, baseName: reportBase })
     } catch (_apiDocErr) { /* 契约文档失败不影响运行结论 */ }
   }
   return {

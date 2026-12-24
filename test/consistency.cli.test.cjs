@@ -161,9 +161,9 @@ test('R8 e2e：--header 走 CLI 全链路（--header 可多次）', async (t) =>
   })
   const result = await runCli(['--adapter', TESTBED_ADAPTER, '--header', 'X-Smoke-Test: cli-hdr-value', 'header-cli.json'], tmp)
   assert.equal(result.status, 0, result.stderr)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'header-cli.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'header-cli', 'header-cli.json'), 'utf8'))
   assert.deepEqual(report.extraHeaders, [{ name: 'X-Smoke-Test', value: '***' }])
-  assert.equal(fs.readFileSync(path.join(tmp, 'smoke-out', 'header-cli.json'), 'utf8').includes('cli-hdr-value'), false)
+  assert.equal(fs.readFileSync(path.join(tmp, 'smoke-out', 'header-cli', 'header-cli.json'), 'utf8').includes('cli-hdr-value'), false)
 })
 
 test('R8 e2e：--storage-state env:<名> 从环境变量注入登录态，报告 authSource 记 env 来源且不含 cookie 明文', async (t) => {
@@ -225,7 +225,7 @@ test('R9 e2e：--skip-preflight 跳过预检且报告 envChecks 带跳过标注�
   writeJson(tmp, 'skip-cli.json', flow)
   const cli = await runCli(['--adapter', TESTBED_ADAPTER, '--skip-preflight', 'skip-cli.json'], tmp)
   assert.equal(cli.status, 0, cli.stderr)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'skip-preflight.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'skip-preflight', 'skip-preflight.json'), 'utf8'))
   assert.equal(report.envChecks[0].skipped, true)
 })
 
@@ -256,7 +256,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
   })
   const pass = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-404.json'], tmp)
   assert.equal(pass.status, 0, pass.stderr)
-  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-404.json'), 'utf8'))
+  const report = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-404', 'lib-404.json'), 'utf8'))
   assert.equal(report.pass, true)
   // 节点 checks 展开成 expectedChecks：状态码占位转型后按 404 校验，label 里的占位也代入
   assert.equal(report.expectedChecks.length, 1)
@@ -283,7 +283,7 @@ test('R11 e2e：步骤库节点内 checks + 整项占位切换 mock 文件 / 状
   })
   const override = await runCli(['--adapter', TESTBED_ADAPTER, '--steps', 'lib.steps.json', 'lib-override.json'], tmp)
   assert.equal(override.status, 0, override.stderr)
-  const overrideReport = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-override.json'), 'utf8'))
+  const overrideReport = JSON.parse(fs.readFileSync(path.join(tmp, 'smoke-out', 'lib-override', 'lib-override.json'), 'utf8'))
   assert.deepEqual(overrideReport.expectedChecks.map((c) => c.op), ['assert', 'request'])
   assert.equal(overrideReport.expectedChecks[1].status, 201)
 
