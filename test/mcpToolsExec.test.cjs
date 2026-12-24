@@ -164,7 +164,8 @@ test('mcp tools：smoke_wait_flow 超时返回 timedOut + nextOffset，可续等
   assert.equal(first.timedOut, true)
   assert.equal(first.hasDone, false)
   assert.match(first.next, /offset=/)
-  const second = await waitFlow({ flow: 'slow-wait', offset: first.nextOffset, timeoutMs: 15000, pollIntervalMs: 100 }, { cwd }, state)
+  // 续等上限给足：CI windows 4 核并发跑 10 个测试文件时 Edge 冷启动可达十几秒（本地 ~3s；15000ms 在 CI 上曾超时假失败）
+  const second = await waitFlow({ flow: 'slow-wait', offset: first.nextOffset, timeoutMs: 60000, pollIntervalMs: 100 }, { cwd }, state)
   assert.equal(second.hasDone, true)
   assert.equal(second.timedOut, false)
   assert.equal(second.report.pass, true)

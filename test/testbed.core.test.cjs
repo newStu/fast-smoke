@@ -112,7 +112,7 @@ test('basic-pass：auto-wait / 可见性过滤 / 宏 / 输入 / 键盘 / 悬停 
 
 test('select-option：selectOption 宏（点击开 → 等浮层 → 按 label 点项）', async (t) => {
   const { report, exitCode } = await runTestbed(t, 'select-option')
-  assert.equal(exitCode, 0)
+  assert.equal(exitCode, 0, JSON.stringify(report && report.steps ? report.steps.filter((s) => !s.ok) : null))
   assert.equal(report.pass, true)
   assert.ok(report.steps.every((s) => s.ok), JSON.stringify(report.steps.filter((s) => !s.ok)))
   assert.equal(report.steps.filter((s) => s.op === 'selectOption').length, 2)

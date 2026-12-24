@@ -5,10 +5,10 @@
   "target": "testbed",
   "steps": [
     { "op": "goto", "path": "/fixture.html" },
-    { "op": "waitGone", "target": ".loading-mask", "timeout": 2000 },
-    { "op": "selectOption", "target": "#fake-select", "label": "香蕉", "waitTimeout": 2000 },
+    { "op": "waitGone", "target": ".loading-mask", "timeout": 5000 },
+    { "op": "selectOption", "target": "#fake-select", "label": "香蕉", "waitTimeout": 5000 },
     { "op": "assert", "target": "#fake-select", "text": "已选:香蕉" },
-    { "op": "selectOption", "target": "text=已选:香蕉", "label": "苹果", "waitTimeout": 2000 },
+    { "op": "selectOption", "target": "text=已选:香蕉", "label": "苹果", "waitTimeout": 5000 },
     { "op": "assert", "target": "#fake-select", "text": "已选:苹果" },
     { "op": "assert", "target": "#select-result", "text": "selected" }
   ]
