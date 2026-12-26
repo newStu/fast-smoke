@@ -69,6 +69,11 @@ const DEFAULTS = Object.freeze({
   /** SPA 软导航（方案 F2）：settle.quietMs 静默窗口的轮询间隔——网络静默（无 in-flight / 无新活动）
    * 与 DOM 静默（progressProbe 的 mutation 计数不变）双条件满 quietMs 即落定 */
   TRANSITION_QUIET_POLL_MS: 100,
+  /** expectDialog 触发点击的宽限期（P0 CI 假红修复单 2026-12-26）：click 与 dialog 等待共用同一
+   * 预算时没有余量——慢渲染器（CI 高负载）下 dialog 已到达、dismiss/accept 的渲染进程确认
+   * 仍可能耗到 click 预算烧光，弹窗明明处理了却报 target-not-found。dialog 等待保持 timeout
+   * 不变（不来的弹窗照旧快速 fail dialog-missing），只有 click 在 dialog 处理后多给这么多毫秒。 */
+  EXPECT_DIALOG_CLICK_GRACE_MS: 10000,
 })
 
 export = DEFAULTS

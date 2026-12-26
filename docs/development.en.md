@@ -45,7 +45,7 @@ CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run b
 | `src/flowSchema.cts` | Flow / op definitions and validation (`OP_DEFS` / `validateFlow` / `validateSingleOp`) |
 | `src/engine.cts` + `src/engine/*` | Interpreter barrel + 9 modules: util / eventWriter / dispatch / diagnostics / stallMonitor / dryRunDispatch / executeStep / envReport / runFlow |
 | `src/executor.cts` | Executor abstraction + `defineAdapter` contract |
-| `src/executors/playwright.cts` | Playwright kernel (op → page API, text selector engines, network / console capture, mock, tracing, diagnostics) |
+| `src/executors/playwright.cts` + `src/executors/playwright/*` | Playwright kernel assembly shell + ten modules: shared (runtime ctx + frame scope) / selectorEngine (text= engines) / networkState (listeners & traffic capture) / mock (hold / release) / netAssert (assertion ops) / perfBridge (throttle / perf / transition) / diagnostics (screenshot settle / probe bundle) / actions (basic interactions) / control (goto / fake clock / init scripts) / capabilities (download / tabs / drag / clipboard / dialog / stream); modules collaborate only via rt |
 | `src/live.cts` | Live control server (127.0.0.1 + Host check + `x-smoke-token`) |
 | `src/report.cts` | `smoke-report` v1 assembly, exit codes, repeat summary, persistence |
 | `src/errors.cts` / `src/constants.cts` | Error types & classification / single-source thresholds |
@@ -62,7 +62,7 @@ Only dependency: `playwright-core@1.65.1` (pinned); `typescript` / `@types/node`
 
 ## Extending & maintaining
 
-- **Adding an op**: `src/flowSchema.cts` (`OP_DEFS` + `validateOp`) → `src/executors/playwright.cts` (implementation) → `src/engine/dispatch.cts` (dispatch) → update the op table in [Contracts](contracts.en.md) and tests.
+- **Adding an op**: `src/flowSchema.cts` (`OP_DEFS` + `validateOp`) → `src/executors/playwright/*.cts` (land in the matching submodule by responsibility; a new op group goes into a new file, wired up in `createPlaywrightExecutor`) → `src/engine/dispatch.cts` (dispatch) → update the op table in [Contracts](contracts.en.md) and tests.
 - **After changing source**: `npm test` (pretest builds) → sync the standalone release repo → `npm version patch && npm publish`.
 - **After changing skill contracts / recipes**: `npm run skill:sync` syncs the package-source build and every installed copy (including `references/`) in one shot — no more manual per-project `install-skill --force`.
 - **Every new capability must land in the skill's scenario layer, not just the contract fields**: shipping a capability ≠ users can write flows with it. Whenever a capability lands (new op / new op fields / new assertion surface / new top-level field), besides adding the field rows to `references/flow-contract.md` (or the relevant contract page such as `network-assertion.md`), add a "when to use it and how to orchestrate it" recipe entry to `references/recipes.md` (e.g. race-condition suspension → hold / release / occurrence, deterministic polling advancement → clock, pre-navigation stubbing → initScripts, out-of-order completion assertions → responseOrder vs order), then run `npm run skill:sync` to sync installed copies. Updating only the field tables without writing the scenarios counts as a process bug — the deliverable is not done.

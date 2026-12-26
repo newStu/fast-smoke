@@ -45,7 +45,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | `src/flowSchema.cts` | flow / op 定义与校验（`OP_DEFS` / `validateFlow` / `validateSingleOp`） |
 | `src/engine.cts` + `src/engine/*` | 流程解释器 barrel + 九件：util / eventWriter / dispatch / diagnostics / stallMonitor / dryRunDispatch / executeStep / envReport / runFlow |
 | `src/executor.cts` | 执行器抽象面 + `defineAdapter` 契约 |
-| `src/executors/playwright.cts` | Playwright 执行内核（op → page API、text 选择器引擎、网络 / console 捕获、mock、tracing、diagnostics） |
+| `src/executors/playwright.cts` + `src/executors/playwright/*` | Playwright 执行内核装配壳 + 十件：shared（rt 运行时 + frame 作用域）/ selectorEngine（text= 引擎）/ networkState（监听与流量捕获）/ mock（hold / release）/ netAssert（断言 op）/ perfBridge（节流 / perf / transition）/ diagnostics（截图稳定化 / 探查包）/ actions（基础交互）/ control（goto / 假时钟 / init 脚本）/ capabilities（download / 多页签 / drag / 剪贴板 / dialog / stream）；模块间只经 rt 协作 |
 | `src/live.cts` | live 控制服务（127.0.0.1 + Host 校验 + `x-smoke-token`） |
 | `src/report.cts` | `smoke-report` v1 组装、退出码映射、repeat 汇总、落盘 |
 | `src/errors.cts` / `src/constants.cts` | 错误类型与分类 / 阈值单源 |
@@ -62,7 +62,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 
 ## 扩展与维护注意
 
-- **新增 op**：`src/flowSchema.cts`（`OP_DEFS` + `validateOp`）→ `src/executors/playwright.cts`（执行实现）→ `src/engine/dispatch.cts`（分发）→ 更新 [契约参考](contracts.md) 的 op 表与测试。
+- **新增 op**：`src/flowSchema.cts`（`OP_DEFS` + `validateOp`）→ `src/executors/playwright/*.cts`（按职责落对应子模块，新 op 组开新文件，方法经 `createPlaywrightExecutor` 装配）→ `src/engine/dispatch.cts`（分发）→ 更新 [契约参考](contracts.md) 的 op 表与测试。
 - **改源码后**：`npm test`（pretest 自动 build）→ 同步独立发布仓并 `npm version patch && npm publish`。
 - **改 skill 契约 / 配方后**：`npm run skill:sync` 一次同步包源 build 与各项目已装副本（含 `references/`），不再手工逐项目 `install-skill --force`。
 - **新增能力必须纳入 skill 场景层，不只是契约字段**：能力进包 ≠ 使用方会写。每落地一项能力（新 op / op 新字段 / 新断言面 / 新顶层字段），除了在 `references/flow-contract.md`（或 `network-assertion.md` 等契约页）加字段行，还要在 `references/recipes.md` 补「**什么场景用、怎么编排**」的配方条目（例：竞态挂起 → hold / release / occurrence 编排、轮询确定性推进 → clock、导航前打桩 → initScripts、乱序覆盖断言 → responseOrder 与 order 怎么选），然后 `npm run skill:sync` 同步已装副本。只改字段表不写场景 = 流程 bug，验收按未完成算。
