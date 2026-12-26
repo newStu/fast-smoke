@@ -310,6 +310,7 @@ claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <你
 | `smoke_run_flow` | 后台跑 flow（spawn `run.cjs` detached），立即返回句柄；`report: true` 才产 HTML 报告 |
 | `smoke_wait_flow` | **等待汇报（准推送）**：一次调用等到 `done` / 异常退出 / 超时，返回增量事件 + done 摘要 + 报告摘要与 HTML 地址；超时带 `nextOffset` 可续等 |
 | `smoke_feature_report` | 聚合功能级报告 |
+| `smoke_probe` | **场景探测（冷启动）**：url / flow 二选一，只读扫描控件归类模式并物化节点库，返回精简 `nodes[]` 索引 + patterns 摘要 + 产物地址；产物固定落 `<cwd>/smoke-out/probe/` |
 
 - **`smoke_run_flow` / `smoke_dry_run` 公共入参**（V3 补齐，与 CLI 新能力对齐）：`params`（`--param`，对象）、`headers`（`--header`，对象，值可写 `env:<名>`）、`url`（`--url` 远程线，支持 `env:<名>`，与 `adapter` 互斥）、`envLabel`、`envProfile`（`--env`）、`envFiles`（`--env-file` 数组）、`skipPreflight`、`storageState`（cwd 内相对路径或 `env:<名>`）；`smoke_run_flow` 另支持 `reportName`（`--report-name`，改报告 / 事件流基名，按 flow 名读事件流与报告时仍通过 tracked run 回查）。
 - **本机报告页首页**：MCP 工具返回 `pageBaseUrl` = MCP 进程内按需起的只读报告页服务（只绑 `127.0.0.1`；Host 校验 / 路径防穿越 / 无缓存 / Range），浏览器打开 `/` 就是 `smoke-out/` 全部冒烟报告的看板式列表，单份报告 HTML 用 `reportHtml` 地址。产物地址对象 `{ path, absPath, fileUrl, url }`：`fileUrl` 恒有，`url` 需报告页服务已启且产物在 `smoke-out/` 下。只读工具（`smoke_list_flows` / `smoke_read_report` / `smoke_read_events` / `smoke_wait_flow`）带 MCP `annotations.readOnlyHint: true`；`smoke_run_flow` / `smoke_dry_run` 标 `openWorldHint: true`。

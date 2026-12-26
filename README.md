@@ -204,6 +204,7 @@ claude mcp add smoke -- node node_modules/fast-smoke/dist/bin/mcp.cjs --cwd <项
 | `smoke_wait_flow` | 等待完成，返回增量事件 + 报告摘要 |
 | `smoke_read_report` / `smoke_read_events` | 读报告 / 事件流（只读） |
 | `smoke_feature_report` | 多条 flow 聚合功能报告 |
+| `smoke_probe` | 场景探测（url / flow 二选一）：只读扫描控件 → 模式清单 + 物化节点索引，冷启动闭环入口 |
 
 **3. 并发约束**：不同 flow 可同时跑（MCP 各拿句柄再分别 `smoke_wait_flow`，产物写各自产物文件夹）；同一 flow 不能并发——MCP 直接拒绝，CLI 并行会互相覆盖同名产物（多份用 `--report-name` / `--out-dir` 隔离）。
 

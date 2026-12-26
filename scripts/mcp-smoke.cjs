@@ -30,6 +30,7 @@ const REQUIRED_TOOLS = [
   'smoke_read_events',
   'smoke_run_flow',
   'smoke_feature_report',
+  'smoke_probe',
 ]
 const SAFE_FLOW_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const RUN_POLL_MS = 800

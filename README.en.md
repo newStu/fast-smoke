@@ -201,6 +201,7 @@ Other clients register the same node command in their `mcpServers` config. Seven
 | `smoke_wait_flow` | Wait for completion; returns delta events + report summary |
 | `smoke_read_report` / `smoke_read_events` | Read the report / event stream (read-only) |
 | `smoke_feature_report` | Aggregate multiple flows into a feature report |
+| `smoke_probe` | Scenario probe (url / flow, exactly one): read-only control scan → pattern list + materialized node index; the cold-start entry point |
 
 **3. Concurrency**: different flows can run at the same time (each MCP `smoke_run_flow` returns its own handle, then `smoke_wait_flow` each — artifacts go to separate flow folders); the same flow cannot run concurrently — MCP rejects it, and parallel CLI runs overwrite the same artifacts (isolate with `--report-name` / `--out-dir`).
 

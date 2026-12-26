@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const http = require('node:http')
 const { McpToolError } = require('../dist/src/mcp/protocol.cjs')
 const { createReportState } = require('../dist/src/mcp/reportServer.cjs')
 const {
@@ -21,6 +22,7 @@ const {
   dryRunFlow,
   startRun,
   aggregateFeature,
+  probeNow,
   makeRunState,
 } = require('../dist/src/mcp/tools.cjs')
 
@@ -220,12 +222,12 @@ test('mcp tools：smoke_dry_run 参数校验（flow 缺失 / 穿越 / 适配器�
   await rejects({ flow: 'demo', timeoutMs: 10 }, /timeoutMs/)
 })
 
-test('mcp tools：工具目录七件套——P1 只读四件 + P2 执行两件 + 等待汇报一件，description / inputSchema 齐全', () => {
+test('mcp tools：工具目录八件套——P1 只读四件 + P2 执行两件 + 等待汇报一件 + 探针一件，description / inputSchema 齐全', () => {
   const tools = defineMcpTools({ cwd: '.' })
   const names = tools.map((t) => t.name)
   assert.deepEqual(names, [
     'smoke_list_flows', 'smoke_dry_run', 'smoke_read_report', 'smoke_read_events',
-    'smoke_run_flow', 'smoke_wait_flow', 'smoke_feature_report',
+    'smoke_run_flow', 'smoke_wait_flow', 'smoke_feature_report', 'smoke_probe',
   ])
   for (const tool of tools) {
     assert.equal(typeof tool.description, 'string')
@@ -251,14 +253,20 @@ test('mcp tools：工具目录七件套——P1 只读四件 + P2 执行两件 +
     assert.equal(tool.annotations && tool.annotations.readOnlyHint, true, name + ' 应标 readOnlyHint')
     assert.equal(tool.annotations.destructiveHint, false)
   }
-  for (const name of ['smoke_dry_run', 'smoke_run_flow', 'smoke_feature_report']) {
+  for (const name of ['smoke_dry_run', 'smoke_run_flow', 'smoke_feature_report', 'smoke_probe']) {
     const tool = tools.find((t) => t.name === name)
     assert.equal(tool.annotations && tool.annotations.readOnlyHint, false, name + ' 不应标 readOnlyHint')
     assert.equal(tool.annotations.destructiveHint, false)
   }
   assert.equal(tools.find((t) => t.name === 'smoke_run_flow').annotations.openWorldHint, true)
+  assert.equal(tools.find((t) => t.name === 'smoke_probe').annotations.openWorldHint, true)
   const feature = tools.find((t) => t.name === 'smoke_feature_report')
   assert.deepEqual(feature.inputSchema.required, ['feature'])
+  // smoke_probe：url / flow 二选一，schema 无 required；产物目录不暴露入参
+  const probe = tools.find((t) => t.name === 'smoke_probe')
+  assert.equal(probe.inputSchema.required, undefined)
+  assert.deepEqual(Object.keys(probe.inputSchema.properties).sort(), ['flow', 'headers', 'settleMs', 'skipPreflight', 'timeoutMs', 'url'])
+  assert.equal(probe.inputSchema.properties.outDir, undefined)
 })
 
 test('mcp tools：smoke_dry_run 端到端真 Edge testbed（离线）——mode dry-run 报告落盘并原样回传', async (t) => {
@@ -522,4 +530,68 @@ test('mcp tools：产物地址对象——fileUrl 恒有；reportState 起本机
   assert.equal(outside.reportHtml, null)
   assert.match(outside.reportHtmlHint, /未找到同名 \.report\.html/)
   assert.match(outside.address.fileUrl, /^file:\/\/\//)
+})
+
+test('mcp tools：smoke_probe 参数白名单——url/flow 二选一、超时上下限、headers 校验（不触浏览器先拦）', async (t) => {
+  const cwd = tempDir(t)
+  const rejects = async (args, pattern) => {
+    await assert.rejects(() => probeNow(args, { cwd }, undefined), (err) => err instanceof McpToolError && pattern.test(err.message))
+  }
+  await rejects({}, /url 与 flow 必须二选一/)
+  await rejects({ url: 'http://a', flow: 'demo' }, /url 与 flow 必须二选一/)
+  await rejects({ url: 'ftp://x' }, /url 必须是 http\(s\) 绝对 URL/)
+  await rejects({ url: 'env:NOT_DEFINED_ANYWHERE_XYZ' }, /环境变量未定义|环境配置/)
+  await rejects({ flow: 'missing' }, /flow 不存在/)
+  await rejects({ url: 'http://a', timeoutMs: 0 }, /timeoutMs/)
+  await rejects({ url: 'http://a', timeoutMs: 999999 }, /timeoutMs/)
+  await rejects({ url: 'http://a', settleMs: -1 }, /settleMs/)
+  await rejects({ url: 'http://a', headers: { 'bad name': 'v' } }, /头名非法/)
+  await rejects({ url: 'http://a', skipPreflight: 'yes' }, /skipPreflight/)
+})
+
+test('mcp tools：smoke_probe 端到端真 Edge（本地 http fixture）——url 与 flow 起探、精简索引与产物地址', async (t) => {
+  // 本地 fixture 页：与 probe.test.cjs 同款最小可探页（text 输入 / select / tab / 表格）
+  const html = '<!doctype html><html><head><title>probe mcp fixture</title></head><body>'
+    + '<form><input type="text" id="user" placeholder="用户名"><select id="city"><option>北京</option></select>'
+    + '<button type="submit">登 录</button></form>'
+    + '<div role="tablist"><button role="tab">概览</button><button role="tab">明细</button></div>'
+    + '<table id="tbl"><thead><tr><th>名称</th></tr></thead><tbody><tr><td>a</td></tr></tbody></table>'
+    + '</body></html>'
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(html)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/app.html'
+
+  const cwd = tempDir(t)
+  writeFile(cwd, 'scripts/flows/mcp-probe-src.json', { kind: 'smoke-flow', version: 1, name: 'mcp-probe-src', baseUrl, target: 'probe', steps: [] })
+  const res = await probeNow({ url: baseUrl, skipPreflight: true, settleMs: 0 }, { cwd }, undefined)
+  assert.equal(res.ok, true)
+  assert.equal(res.title, 'probe mcp fixture')
+  assert.match(res.probePath.path, /^smoke-out\/probe\/.+\.probe\.json$/)
+  assert.match(res.stepsPath.path, /^smoke-out\/probe\/.+\.steps\.json$/)
+  assert.ok(fs.existsSync(path.join(cwd, res.probePath.path)))
+  assert.ok(fs.existsSync(path.join(cwd, res.stepsPath.path)))
+  assert.equal(res.pageBaseUrl, null) // 没传 reportState → 不起报告页服务
+  assert.ok(Array.isArray(res.nodes) && res.nodes.length > 0, '应有物化节点索引')
+  for (const node of res.nodes.slice(0, 3)) {
+    assert.ok(node.name && node.recipeId && node.patternId, '节点索引带 name / recipeId / patternId')
+  }
+  assert.ok(Array.isArray(res.patterns) && res.patterns.length > 0)
+  for (const p of res.patterns) {
+    assert.ok(p.id && p.confidence && Array.isArray(p.recipes), 'patterns 摘要带 id / confidence / recipes')
+    assert.equal(typeof p.matchCount, 'number')
+    assert.ok(!('matches' in p), '不回传原始 matches 证据（防塞爆上下文）')
+  }
+  assert.match(res.hint, /smoke_dry_run/)
+
+  // flow 起探：借 flow.baseUrl；产物名按 host+port 区分（同 host 同端口同 slug 会覆盖，换 slug 验证第二份产物）
+  const res2 = await probeNow({ flow: 'mcp-probe-src', skipPreflight: true, settleMs: 0 }, { cwd }, undefined)
+  assert.equal(res2.ok, true)
+  assert.equal(res2.url, baseUrl)
+  // 无 baseUrl 的 flow → 用法错误
+  writeFile(cwd, 'scripts/flows/mcp-probe-nobase.json', { kind: 'smoke-flow', version: 1, name: 'mcp-probe-nobase', target: 'probe', steps: [] })
+  await assert.rejects(() => probeNow({ flow: 'mcp-probe-nobase', skipPreflight: true }, { cwd }, undefined), (err) => err instanceof McpToolError && /没有 baseUrl/.test(err.message))
 })

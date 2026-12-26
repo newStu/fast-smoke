@@ -8,12 +8,15 @@
   "steps": [
     { "op": "goto", "path": "/poll-page.html?interval=8000" },
     { "op": "click", "target": "#poll-start" },
+    { "op": "wait", "target": "#poll-count:has-text('1')" },
     { "op": "assert", "target": "#poll-count", "text": "1" },
     { "op": "sleep", "ms": 1300 },
     { "op": "assert", "target": "#poll-count", "text": "1" },
     { "op": "clockRunFor", "ms": 8100 },
+    { "op": "wait", "target": "#poll-count:has-text('2')" },
     { "op": "assert", "target": "#poll-count", "text": "2" },
     { "op": "clockRunFor", "ms": 8100 },
+    { "op": "wait", "target": "#poll-count:has-text('3')" },
     { "op": "assert", "target": "#poll-count", "text": "3" },
     { "op": "click", "target": "#poll-stop" }
   ],

@@ -5,7 +5,9 @@
 
 ## MCP 服务（fast-smoke MCP，`bin/mcp.cjs`）
 
-工具面：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_wait_flow` / `smoke_feature_report`。
+工具面：`smoke_list_flows` / `smoke_dry_run` / `smoke_read_report` / `smoke_read_events` / `smoke_run_flow` / `smoke_wait_flow` / `smoke_feature_report` / `smoke_probe`。
+
+- **冷启动探测（`smoke_probe`）**：`smoke_probe({ url } 或 { flow })` 对页面跑只读场景探测（不点击不导航，秒级~十秒级）——归类可交互控件为模式（input-text / select / tab-switch / dialog / upload / table-sort / pagination 等 14+ 模式，带置信度与挂的配方 id）并物化步骤库节点到 `<cwd>/smoke-out/probe/<host>-<slug>.steps.json`（真实 selector 已代入）。返回精简 `nodes[]` 索引（name / recipeId / intent / datasets / selector）+ `patterns` 摘要 + `probePath` / `stepsPath` 地址（不回传原始 DOM 证据）。**冷启动闭环：`smoke_probe` → 按 `nodes[].name` 组 `{"use":...}` 写 flow → `smoke_dry_run` 验选择器 → `smoke_run_flow`**；`url` 支持 http(s) 绝对 URL 或 `env:<变量名>`（按 cwd 环境配置解析），`flow` 借已有 flow 的顶层 `baseUrl` 起探；`headers` 注入 context 级请求头（登录态场景）。产物固定落 `<cwd>/smoke-out/probe/`。
 
 - **步骤库可见性**：`smoke_list_flows` 返回 `stepLibraries`（`scripts/steps/*.steps.json` 的步骤名 / 描述 / 参数 / requires）；写 flow 前先调它看有哪些可复用节点；`smoke_run_flow` 自动发现并展开 `use` 步骤，无需传步骤库参数。
 - **交付 / 验收必带 `report: true`**：`smoke_run_flow({ flow, report: true })` 才会产 `smoke-out/<需求|tmp>/<flow>/<flow>.report.html`；漏传不产 HTML，句柄里 `hint` 会提醒（`reportHtmlPath` / `reportHtmlUrl` 为 null）。

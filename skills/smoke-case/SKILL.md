@@ -22,6 +22,8 @@ npx smoke-run --url <base> scripts/flows/login-case.json \
 
 项目线（有适配器）用 `npm run smoke -- --probe scripts/flows/<已有>.json` 借 flow 的 baseUrl 起探（flow 只取连接信息不执行）。
 
+MCP 线（架构治理方案 F3）：`smoke_probe({ url } 或 { flow })` 一步替代 ①——直接返回精简 `nodes[]` 索引 + `patterns` 摘要 + 产物地址（不用再读 probe.json 原始证据），产物仍落 `smoke-out/probe/`；之后 ②–⑤ 照旧（MCP 用 `smoke_dry_run` / `smoke_run_flow` 替代 CLI ④⑤）。
+
 ## 节点索引阅读法
 
 - probe 产物 `<base>.probe.json`：`patterns[]`（模式 / 置信度 / 匹配选择器 / 挂的配方 id）+ `nodes[]`（物化节点索引：name / recipeId / intent / datasets / selector）；

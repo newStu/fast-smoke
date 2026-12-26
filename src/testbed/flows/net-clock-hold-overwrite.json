@@ -11,11 +11,13 @@
     { "op": "click", "target": "#poll-start" },
     { "op": "assert", "target": "#poll-count", "text": "0" },
     { "op": "mockRelease", "id": "poll-hold", "status": 200, "json": { "state": "v1" } },
+    { "op": "wait", "target": "#poll-status:has-text('state:v1')" },
     { "op": "assert", "target": "#poll-status", "text": "state:v1" },
     { "op": "assert", "target": "#poll-count", "text": "1" },
     { "op": "clockRunFor", "ms": 8100 },
     { "op": "assert", "target": "#poll-count", "text": "1" },
     { "op": "mockRelease", "id": "poll-hold", "status": 200, "json": { "state": "v2" } },
+    { "op": "wait", "target": "#poll-count:has-text('2')" },
     { "op": "assert", "target": "#poll-count", "text": "2" },
     { "op": "assert", "target": "#poll-status", "text": "state:v2" },
     { "op": "click", "target": "#poll-stop" }

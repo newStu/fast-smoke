@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
-      - run: npm test
+      # 4 核 runner 上 10 个文件并行真 Edge 是时序假红之源（run16~20 连续踩坑），降为 2；
+      # build 已在上面单独跑过，直接调 node 不走 pretest。
+      - run: node --test --test-concurrency=2
         env:
           SMOKE_RUNNER_CHANNEL: msedge

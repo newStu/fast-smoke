@@ -4,6 +4,7 @@
  * - args.cts     公共入参校验与 CLI 参数组装（params / headers / url / envLabel / reportName / envProfile / envFiles / skipPreflight / storageState）
  * - readTools.cts 只读面：smoke_list_flows / smoke_dry_run / smoke_read_report / smoke_read_events
  * - execTools.cts 执行面：smoke_run_flow / smoke_wait_flow / smoke_feature_report
+ * - probeTools.cts 探针面：smoke_probe（场景探测，AI 冷启动闭环入口）
  * 本文件只保留工具目录（name / description / inputSchema / handler 绑定）并 barrel 导出全部实现（对外导出形状不变）。
  * 安全面：路径参数全部经 paths.cjs 白名单校验；flow 只认 scripts/flows/ 清单。
  */
@@ -23,6 +24,7 @@ import {
 } from './shared.cjs'
 import { listFlows, dryRunFlow, describeDryRunSpawnFailure, readReport, readEvents } from './readTools.cjs'
 import { startRun, waitFlow, aggregateFeature } from './execTools.cjs'
+import { probeNow } from './probeTools.cjs'
 
 // ---------- 工具目录 ----------
 
@@ -157,6 +159,24 @@ function defineMcpTools(ctx: any): any {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: (args: any, c: any) => aggregateFeature(args, c, reportState),
     },
+    {
+      name: 'smoke_probe',
+      description: '对页面跑一次只读场景探测（npx smoke-probe 的 MCP 入口；不点击不导航，秒级~十秒级）：headless 扫描可交互控件并归类为模式（input-text / select / tab-switch / dialog / upload / form-validate / table-sort / search-debounce / pagination / poll-status 等 14+ 模式），每条带置信度、匹配选择器与挂的配方 id，并物化步骤库节点到 <cwd>/smoke-out/probe/<host>-<slug>.steps.json（真实 selector 已代入）。返回精简 nodes[] 索引（name / recipeId / intent / datasets / selector）+ patterns 摘要 + probePath / stepsPath 地址（不回传原始 DOM 证据）。AI 冷启动闭环：smoke_probe → 按 nodes[].name 组 {"use":...} 写 flow → smoke_dry_run 验选择器 → smoke_run_flow。url（http(s) 绝对 URL 或 env:<变量名>，按 cwd 环境配置解析）与 flow（借已有 flow 的 baseUrl 起探）二选一。产物固定落 <cwd>/smoke-out/probe/。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'http(s) 绝对 URL 或 env:<变量名>（与 flow 二选一）' },
+          flow: { type: 'string', description: 'flow 名（scripts/flows/ 白名单，<名> 或 <组名>/<名>；借其顶层 baseUrl 起探，与 url 二选一）' },
+          headers: { type: 'object', additionalProperties: { type: 'string' }, description: '可选：注入 context 级请求头 { 头名: 值 }（登录态场景；头名 token 校验，值按原样注入）' },
+          skipPreflight: { type: 'boolean', description: '可选：跳过可达性预检（默认先 fetch 预检，不可达直接报环境失败）' },
+          timeoutMs: { type: 'integer', description: '可选：页面加载超时毫秒，缺省 30000（上限 120000）' },
+          settleMs: { type: 'integer', description: '可选：load 后额外静默等待毫秒，缺省 500（SPA 晚挂控件给余量）' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      handler: (args: any, c: any) => probeNow(args, c, reportState),
+    },
   ]
   // 非枚举方法：bin/mcp.cjs 在 server.shutdown 时调用，关停报告页服务（不进 JSON 工具目录）
   Object.defineProperty(tools, 'close', { value: () => reportState.close(), enumerable: false })
@@ -183,5 +203,6 @@ export {
   waitFlow,
   startRun,
   aggregateFeature,
+  probeNow,
   eventsFileHasDone,
 }
