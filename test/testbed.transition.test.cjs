@@ -29,8 +29,10 @@ test('transition-pass：selector-only / quietMs-only / 双条件三种 settle �
   assert.equal('budget' in transitions[0], false, '不带 budget 不产预算字段')
   assert.equal(transitions[2].budget, 5000)
   assert.equal('violation' in transitions[2], false, '达标不出 violation')
-  // 双条件的落定 = max(selector 出现, quiet 满)：不应早于纯 selector 那条太多（口径宽松防抖）
-  assert.ok(transitions[2].settleMs >= transitions[0].settleMs, '双条件落定不早于纯 selector')
+  // 双条件的落定 = max(selector 出现, quiet 满)。不与纯 selector 那条跨步比较：两条是独立测量，
+  // CI 低核机器上纯 selector 步可能偶发更慢（GitHub run16 假红），没有确定性；改锚确定下限——
+  // waitForQuiet 进门即起表、quiet 窗口计入 settleMs（契约注记），双条件落定必不早于 quietMs。
+  assert.ok(transitions[2].settleMs >= transitions[2].settle.quietMs, '双条件落定不少于 quietMs 窗口: ' + JSON.stringify(transitions[2]))
   const okEvents = events.filter((e) => e.type === 'step-ok' && e.op === 'transition')
   assert.equal(okEvents.length, 3, '事件流三条 transition step-ok')
   assert.match(okEvents[0].detail, /settle \d+ms/, 'detail 带落定耗时')
