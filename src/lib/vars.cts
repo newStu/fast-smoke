@@ -12,12 +12,15 @@
 import { VAR_NAME_RE } from './patterns.cjs'
 const VAR_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 
-/** 允许做 ${var} 插值的 op 字段（方案明文清单；frame 为 V3 R1；urlPattern/bodyFile/method 为 V3 R7）。 */
-const INTERPOLATED_FIELDS: readonly string[] = Object.freeze(['url', 'path', 'target', 'value', 'label', 'js', 'name', 'message', 'frame', 'urlPattern', 'bodyFile', 'method'])
+/** 允许做 ${var} 插值的 op 字段（方案明文清单；frame 为 V3 R1；urlPattern/bodyFile/method 为 V3 R7；P0 新 op 字段随增）。 */
+const INTERPOLATED_FIELDS: readonly string[] = Object.freeze([
+  'url', 'path', 'target', 'source', 'value', 'label', 'js', 'name', 'message', 'frame', 'urlPattern', 'bodyFile', 'method',
+  'filename', 'containsText', 'text', 'equals', 'contains', 'promptText',
+])
 /** 允许做 ${var} 插值的字符串数组字段（upload.files；order.urls，V3 R7）。 */
 const INTERPOLATED_ARRAY_FIELDS: readonly string[] = Object.freeze(['files', 'urls'])
 /** 引擎运行时自动写入的变量（V2 步骤库）：不需要流程/参数提供，校验期视为已定义。 */
-const AUTO_VARS: readonly string[] = Object.freeze(['pageUrl', 'lastFile'])
+const AUTO_VARS: readonly string[] = Object.freeze(['pageUrl', 'lastFile', 'lastDownload'])
 
 /** 流程变量表（evaluate.save / 步骤库参数都存这里）。 */
 type Vars = Record<string, unknown>

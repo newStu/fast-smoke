@@ -15,6 +15,8 @@ const path = require('node:path')
 const PKG_ROOT = path.join(__dirname, '..')
 const { SKILL_NAMES } = require('../dist/bin/install-skill.cjs')
 const { RECIPE_LIBRARY } = require('../dist/src/recipes/data.cjs')
+const { OP_DEFS } = require('../dist/src/flowSchema.cjs')
+const { KNOWN_SCENARIO_TYPES } = require('../dist/src/lib/scenarioTypes.cjs')
 
 const recipeIds = RECIPE_LIBRARY.map((r) => r.id)
 
@@ -64,5 +66,23 @@ test('安装器实际装两份：临时根 --target claude 装齐 smoke-flow + s
     // 与包源逐字节一致
     const src = fs.readFileSync(path.join(PKG_ROOT, 'skills', name, 'SKILL.md'), 'utf8')
     assert.strictEqual(fs.readFileSync(skillPath, 'utf8'), src, name + ' 装机副本与包源不一致')
+  }
+})
+
+test('P2-2 防漂移强化：OP_DEFS 与 flow-contract.md 文档一致，且配方 scenarioType 全在白名单内', () => {
+  const contractMd = fs.readFileSync(path.join(PKG_ROOT, 'skills', 'smoke-flow', 'references', 'flow-contract.md'), 'utf8')
+  // 校验所有核心/新增 op 在 flow-contract.md 里都有文档记录（upload/order/forbid/paramDep 在其余小节或表里，这里核对新增 P0 op 与表内 op）
+  const mustDocumentOps = [
+    'download', 'expectPopup', 'switchPage', 'closePage', 'drag',
+    'clipboardWrite', 'clipboardAssert', 'expectDialog', 'streamCapture', 'streamAssert',
+    'transition', 'mockRelease', 'clockInstall', 'addInitScript',
+  ]
+  for (const op of mustDocumentOps) {
+    assert.ok(Object.prototype.hasOwnProperty.call(OP_DEFS, op), 'OP_DEFS 缺少 op: ' + op)
+    assert.ok(contractMd.includes('`' + op + '`'), 'flow-contract.md 缺 op 文档: ' + op)
+  }
+  const knownTypes = new Set(KNOWN_SCENARIO_TYPES)
+  for (const recipe of RECIPE_LIBRARY) {
+    assert.ok(knownTypes.has(recipe.scenarioType), '配方 ' + recipe.id + ' 使用了未登记 scenarioType: ' + recipe.scenarioType)
   }
 })

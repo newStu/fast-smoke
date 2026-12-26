@@ -28,8 +28,8 @@ const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'description', 'target', 'l
 /** expectedChecks 条目额外面（V3 R10）：label 短结论 / message 说明，报告优先展示可读结论。 */
 const EXPECTED_CHECK_EXTRA_FIELDS = ['label', 'message']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
-/** 用例预期结果检查允许的只读 op（assert 内容级 / evaluate 自定义谓词 / request 接口检查 / 网络断言 order·forbid·paramDep）。 */
-const EXPECTED_CHECK_OPS = ['assert', 'evaluate', 'request', ...EXPECTED_NETWORK_CHECK_OPS]
+/** 用例预期结果检查允许的只读 op（assert 内容级 / evaluate 自定义谓词 / request 接口检查 / 网络断言 / 剪贴板·流式断言）。 */
+const EXPECTED_CHECK_OPS = ['assert', 'evaluate', 'request', 'clipboardAssert', 'streamAssert', ...EXPECTED_NETWORK_CHECK_OPS]
 
 /** 每个 op 允许的字段（不含 op 自身）。新增原语先在这里与 validateOp 补定义，再补方案表格。 */
 /** frame（V3 R1）：定位类 op / evaluate / request / screenshot 的可选 frame 作用域；mock 是 page 级不支持。 */
@@ -67,12 +67,23 @@ const OP_DEFS: Record<string, { fields: string[] }> = {
   clockResume: { fields: [] },
   // initScript（V4 F4）：导航前主世界注入（page.addInitScript，goto 刷新不丢）；js / file 二选一
   addInitScript: { fields: ['js', 'file'] },
-  screenshot: { fields: ['name', 'frame'] },
+  screenshot: { fields: ['name', 'frame', 'showScrollbars'] },
   setViewport: { fields: ['width', 'height'] },
   log: { fields: ['message'] },
   // SPA 软导航度量（SPA软导航度量方案 F1）：显式圈定一次软导航 / 交互过渡——target 点击触发 →
   // settle 条件满足 → 计一次耗时；settle.quietMs / settle.selector 至少其一（都不写校验拒绝）
   transition: { fields: ['target', 'index', 'frame', 'waitTimeout', 'settle', 'budget'] },
+  // P0 引擎能力补齐：下载 / 多页签 / 拖拽 / 剪贴板 / 原生弹窗 / 流式断言
+  download: { fields: ['target', 'filename', 'minBytes', 'containsText', 'timeout', 'index', 'frame', 'save'] },
+  expectPopup: { fields: ['target', 'urlPattern', 'timeout', 'index', 'frame', 'switch', 'name'] },
+  switchPage: { fields: ['index', 'urlPattern', 'name'] },
+  closePage: { fields: ['index', 'name'] },
+  drag: { fields: ['source', 'target', 'sourceIndex', 'targetIndex', 'sourceOffset', 'targetOffset', 'steps', 'waitTimeout', 'frame'] },
+  clipboardWrite: { fields: ['text'] },
+  clipboardAssert: { fields: ['equals', 'contains', 'regex'] },
+  expectDialog: { fields: ['target', 'type', 'action', 'contains', 'promptText', 'timeout', 'index', 'frame'] },
+  streamCapture: { fields: ['urlPattern', 'kind'] },
+  streamAssert: { fields: ['urlPattern', 'kind', 'contains', 'json', 'done', 'minEvents', 'timeout'] },
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {
@@ -423,6 +434,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       if (!ph('name') && !hasPlaceholder && (typeof op.name !== 'string' || !SHOT_NAME_RE.test(op.name))) {
         pushError(errors, path + '.name', 'name 必须是非空字符串且只含字母 / 数字 / . _ -（作文件名；可写 ${var} 占位）')
       }
+      if (op.showScrollbars !== undefined) checkBoolean(op.showScrollbars, path + '.showScrollbars', errors, 'showScrollbars', opts.allowPlaceholders === true)
       break
     }
     case 'setViewport': {
@@ -467,6 +479,126 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       }
       break
     }
+    case 'download': {
+      checkTargetField(op, path, errors, opts.allowPlaceholders === true)
+      if (op.filename !== undefined) {
+        const problem = validateUrlPattern(op.filename)
+        if (problem) pushError(errors, path + '.filename', problem)
+      }
+      if (op.minBytes !== undefined) checkNonNegativeInteger(op.minBytes, path + '.minBytes', errors, 'minBytes', opts.allowPlaceholders === true)
+      if (op.containsText !== undefined && typeof op.containsText !== 'string') pushError(errors, path + '.containsText', 'containsText 必须是字符串')
+      if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
+      if (op.save !== undefined && !isValidVarName(op.save)) pushError(errors, path + '.save', 'save 必须是合法变量名')
+      break
+    }
+    case 'expectPopup': {
+      checkTargetField(op, path, errors, opts.allowPlaceholders === true)
+      if (op.urlPattern !== undefined) {
+        const problem = validateUrlPattern(op.urlPattern)
+        if (problem) pushError(errors, path + '.urlPattern', problem)
+      }
+      if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
+      if (op.switch !== undefined) checkBoolean(op.switch, path + '.switch', errors, 'switch', opts.allowPlaceholders === true)
+      if (op.name !== undefined) checkNonEmptyString(op.name, path + '.name', errors, 'name')
+      break
+    }
+    case 'switchPage': {
+      const hasAny = op.index !== undefined || op.urlPattern !== undefined || op.name !== undefined
+      if (!hasAny) pushError(errors, path, 'switchPage 需要 index / urlPattern / name 至少其一')
+      if (op.urlPattern !== undefined) {
+        const problem = validateUrlPattern(op.urlPattern)
+        if (problem) pushError(errors, path + '.urlPattern', problem)
+      }
+      if (op.name !== undefined) checkNonEmptyString(op.name, path + '.name', errors, 'name')
+      break
+    }
+    case 'closePage': {
+      if (op.name !== undefined) checkNonEmptyString(op.name, path + '.name', errors, 'name')
+      break
+    }
+    case 'drag': {
+      if (op.source === undefined) pushError(errors, path + '.source', '缺少必填字段 source')
+      else if (!(opts.allowPlaceholders === true && isVarPlaceholder(op.source))) {
+        const problem = validateTarget(op.source)
+        if (problem) pushError(errors, path + '.source', problem)
+      }
+      checkTargetField(op, path, errors, opts.allowPlaceholders === true)
+      if (op.sourceIndex !== undefined) checkNonNegativeInteger(op.sourceIndex, path + '.sourceIndex', errors, 'sourceIndex', opts.allowPlaceholders === true)
+      if (op.targetIndex !== undefined) checkNonNegativeInteger(op.targetIndex, path + '.targetIndex', errors, 'targetIndex', opts.allowPlaceholders === true)
+      for (const offsetKey of ['sourceOffset', 'targetOffset'] as const) {
+        if (op[offsetKey] !== undefined) {
+          if (!isPlainObject(op[offsetKey])) pushError(errors, path + '.' + offsetKey, offsetKey + ' 必须是 { x, y } 对象')
+          else {
+            for (const axis of ['x', 'y']) {
+              if (typeof op[offsetKey][axis] !== 'number' || !Number.isFinite(op[offsetKey][axis])) {
+                pushError(errors, path + '.' + offsetKey + '.' + axis, offsetKey + '.' + axis + ' 必须是数字')
+              }
+            }
+          }
+        }
+      }
+      if (op.steps !== undefined && !ph('steps') && (!Number.isInteger(op.steps) || op.steps <= 0)) {
+        pushError(errors, path + '.steps', 'steps 必须是正整数')
+      }
+      if (op.waitTimeout !== undefined) checkPositiveNumber(op.waitTimeout, path + '.waitTimeout', errors, 'waitTimeout', opts.allowPlaceholders === true)
+      break
+    }
+    case 'clipboardWrite': {
+      if (typeof op.text !== 'string') pushError(errors, path + '.text', 'text 必须是字符串')
+      break
+    }
+    case 'clipboardAssert': {
+      const hasCheck = op.equals !== undefined || op.contains !== undefined || op.regex !== undefined
+      if (!hasCheck) pushError(errors, path, 'clipboardAssert 需要 equals / contains / regex 至少其一')
+      if (op.equals !== undefined && typeof op.equals !== 'string') pushError(errors, path + '.equals', 'equals 必须是字符串')
+      if (op.contains !== undefined && typeof op.contains !== 'string') pushError(errors, path + '.contains', 'contains 必须是字符串')
+      if (op.regex !== undefined) {
+        const problem = validateUrlPattern(op.regex)
+        if (problem) pushError(errors, path + '.regex', problem)
+      }
+      break
+    }
+    case 'expectDialog': {
+      if (op.target !== undefined) checkTargetField(op, path, errors, opts.allowPlaceholders === true)
+      if (op.type !== undefined && !ph('type') && !['alert', 'confirm', 'prompt', 'beforeunload'].includes(op.type)) {
+        pushError(errors, path + '.type', 'type 只能是 alert / confirm / prompt / beforeunload')
+      }
+      if (op.action !== undefined && !ph('action') && op.action !== 'accept' && op.action !== 'dismiss') {
+        pushError(errors, path + '.action', 'action 只能是 accept 或 dismiss')
+      }
+      if (op.contains !== undefined && typeof op.contains !== 'string') pushError(errors, path + '.contains', 'contains 必须是字符串')
+      if (op.promptText !== undefined && typeof op.promptText !== 'string') pushError(errors, path + '.promptText', 'promptText 必须是字符串')
+      if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
+      break
+    }
+    case 'streamCapture': {
+      if (op.urlPattern !== undefined) {
+        const problem = validateUrlPattern(op.urlPattern)
+        if (problem) pushError(errors, path + '.urlPattern', problem)
+      }
+      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind)) {
+        pushError(errors, path + '.kind', 'kind 只能是 sse / ws / all')
+      }
+      break
+    }
+    case 'streamAssert': {
+      if (op.urlPattern === undefined) pushError(errors, path + '.urlPattern', '缺少必填字段 urlPattern')
+      else {
+        const problem = validateUrlPattern(op.urlPattern)
+        if (problem) pushError(errors, path + '.urlPattern', problem)
+      }
+      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind)) {
+        pushError(errors, path + '.kind', 'kind 只能是 sse / ws / all')
+      }
+      if (op.contains !== undefined && typeof op.contains !== 'string') pushError(errors, path + '.contains', 'contains 必须是字符串')
+      if (op.json !== undefined && !isPlainObject(op.json)) pushError(errors, path + '.json', 'json 必须是对象（子集匹配）')
+      if (op.done !== undefined) checkBoolean(op.done, path + '.done', errors, 'done', opts.allowPlaceholders === true)
+      if (op.minEvents !== undefined && !ph('minEvents') && (!Number.isInteger(op.minEvents) || op.minEvents < 1)) {
+        pushError(errors, path + '.minEvents', 'minEvents 必须是 ≥ 1 的整数')
+      }
+      if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
+      break
+    }
     default:
       break
   }
@@ -505,7 +637,7 @@ function validateOps(ops: any, prefix: string, errors: ValidationError[], savedV
         }
       }
     }
-    if (op.op === 'evaluate' && isValidVarName(op.save)) savedVars.add(op.save)
+    if ((op.op === 'evaluate' || op.op === 'download') && isValidVarName(op.save)) savedVars.add(op.save)
   }
 }
 

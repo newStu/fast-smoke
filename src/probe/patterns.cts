@@ -195,6 +195,52 @@ function classifyProbeEvidence(evidence: ProbeEvidence, cssCounts?: Record<strin
     })
   }
 
+  // ── combobox：带 aria-autocomplete 或自动补全语义的输入/组合框（区别于普通 select）
+  const comboboxes = by((c) => (c.role === 'combobox' && !!c.ariaAutocomplete) || !!c.ariaAutocomplete)
+  if (comboboxes.length) {
+    patterns.push({ id: 'combobox', confidence: 'high', matches: comboboxes.slice(0, MAX_MATCHES).map((item) => pick(item)), recipes: ['combobox-trigger-select-close'] })
+  }
+
+  // ── download：带 download 属性或导出/下载语义按钮
+  const downloads = by((c) => !!c.hasDownload || /导出|下载|export|download/i.test((c.text || '') + (c.ariaLabel || '')))
+  if (downloads.length || hasHint(structs.downloadHints || [])) {
+    patterns.push({
+      id: 'download',
+      confidence: downloads.some((d) => d.control.hasDownload) ? 'high' : 'medium',
+      matches: downloads.slice(0, MAX_MATCHES).map((item) => pick(item)),
+      recipes: ['export-download-verify'],
+    })
+  }
+
+  // ── multi-tab：target=_blank 外链 / 新页签入口
+  const blankLinks = by((c) => !!c.targetBlank)
+  if (blankLinks.length || (structs.blankLinkCount || 0) > 0) {
+    patterns.push({ id: 'multi-tab', confidence: 'high', matches: blankLinks.slice(0, MAX_MATCHES).map((item) => pick(item)), recipes: ['open-new-tab-and-return'] })
+  }
+
+  // ── drag-drop：显式 draggable="true" 元素
+  const draggables = by((c) => !!c.draggable)
+  if (draggables.length || (structs.draggableCount || 0) > 0) {
+    patterns.push({ id: 'drag-drop', confidence: 'high', matches: draggables.slice(0, MAX_MATCHES).map((item) => pick(item)), recipes: ['drag-sort-reorder'] })
+  }
+
+  // ── clipboard：复制语义按钮
+  const copyBtns = by((c) => /复制|copy/i.test((c.text || '') + (c.ariaLabel || '')))
+  if (copyBtns.length || hasHint(structs.copyHints || [])) {
+    patterns.push({ id: 'clipboard', confidence: 'medium', matches: copyBtns.slice(0, MAX_MATCHES).map((item) => pick(item)), recipes: ['copy-to-clipboard-verify'] })
+  }
+
+  // ── crud-confirm：删除/移除语义按钮
+  const deleteBtns = by((c) => /删除|移除|delete|remove/i.test((c.text || '') + (c.ariaLabel || '')))
+  if (deleteBtns.length || hasHint(structs.deleteHints || [])) {
+    patterns.push({ id: 'crud-confirm', confidence: 'medium', matches: deleteBtns.slice(0, MAX_MATCHES).map((item) => pick(item)), recipes: ['delete-confirm-cancel-exec'] })
+  }
+
+  // ── iframe：可见 iframe 嵌入
+  if ((structs.iframeCount || 0) > 0) {
+    patterns.push({ id: 'iframe', confidence: 'high', matches: [], recipes: ['iframe-interaction-basic'] })
+  }
+
   return patterns
 }
 

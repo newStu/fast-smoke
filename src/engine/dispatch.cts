@@ -22,6 +22,10 @@ const DISPATCH_OPS = new Set([
   'clockInstall', 'clockFastForward', 'clockRunFor', 'clockPauseAt', 'clockResume',
   // 导航前注入（V4 F4）：addInitScript
   'addInitScript',
+  // P0 引擎能力补齐：下载 / 多页签 / 拖拽 / 剪贴板 / 原生弹窗 / 流式断言
+  'download', 'expectPopup', 'switchPage', 'closePage', 'drag',
+  'clipboardWrite', 'clipboardAssert', 'expectDialog',
+  'streamCapture', 'streamAssert',
 ])
 
 /**
@@ -80,6 +84,28 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     case 'clockPauseAt': return executor.clockPauseAt(op, ctx)
     case 'clockResume': return executor.clockResume(ctx)
     case 'addInitScript': return executor.addInitScript(op, ctx)
+    case 'download': {
+      if (typeof executor.download !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 download')
+      const result = await executor.download(op, ctx)
+      if (result && typeof result === 'object') {
+        if (result.filename) vars.lastDownload = result.filename
+        if (op.save) vars[op.save] = result.filename || ''
+        return typeof result.detail === 'string' ? result.detail : ''
+      }
+      return String(result || '')
+    }
+    case 'expectPopup':
+    case 'switchPage':
+    case 'closePage':
+    case 'drag':
+    case 'clipboardWrite':
+    case 'clipboardAssert':
+    case 'expectDialog':
+    case 'streamCapture':
+    case 'streamAssert': {
+      if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
+      return executor[op.op](op, ctx)
+    }
     case 'apiCapture':
     case 'apiAssert': {
       if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
@@ -104,6 +130,7 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
       const frameSpec = op.frame !== undefined ? op.frame : (ctx && ctx.frameDefault)
       const shotOptions: Record<string, unknown> = { fullPage: false }
       if (frameSpec !== undefined) shotOptions.frame = frameSpec
+      if (op.showScrollbars === true) shotOptions.showScrollbars = true
       await executor.screenshotTo(abs, shotOptions)
       const rel = toRelPosix(ctx.cwd, abs)
       if (Array.isArray(ctx.screenshots)) ctx.screenshots.push(rel)
@@ -124,7 +151,7 @@ async function applyAutoVars(op: any, executor: any, vars: Record<string, unknow
     if (op.op === 'upload' && Array.isArray(op.files) && op.files.length) {
       vars.lastFile = path.basename(String(op.files[op.files.length - 1]))
     }
-    if ((op.op === 'goto' || op.op === 'click') && typeof executor.currentUrl === 'function') {
+    if ((op.op === 'goto' || op.op === 'click' || op.op === 'expectPopup' || op.op === 'switchPage' || op.op === 'closePage') && typeof executor.currentUrl === 'function') {
       const url = await executor.currentUrl()
       if (typeof url === 'string' && url) vars.pageUrl = url
     }

@@ -37,12 +37,22 @@
 | `clockPauseAt` | `time` | 假时钟钉死到指定时刻并暂停（不能往回拨；install 后时钟随真实时间流动） |
 | `clockResume` | — | 假时钟恢复流动 |
 | `addInitScript` | `js` / `file`（二选一；file 相对 cwd） | 导航前主世界注入（V4 F4，`page.addInitScript`）：`goto` 刷新不丢，应用首次脚本执行前生效（替换 Date / fetch / setTimeout、挂 window 测试桩）；内联 js 校验期只编译不执行（抓语法错）；顶层 `initScripts: [...]` 等价（`.js` 结尾按文件读），步骤前注入、不产生步骤记录 |
-| `screenshot` | `name`（安全文件名；允许 `${var}` 占位，展开后必须是安全文件名，否则步骤失败 `invalid-screenshot-name`） | 关键步截图到 `smoke-out/<需求|tmp>/<flow>/<name>.png` |
+| `screenshot` | `name`（安全文件名；允许 `${var}` 占位，展开后必须是安全文件名，否则步骤失败 `invalid-screenshot-name`）、`frame?`、`showScrollbars?`（布尔，截前注入并在截后恢复滚动条样式） | 关键步截图到 `smoke-out/<需求|tmp>/<flow>/<name>.png` |
 | `setViewport` | `width`、`height` | 改视口 |
 | `log` | `message` | 报告备注 |
+| `download` | `target`、`filename?`（子串/正则）、`minBytes?`、`containsText?`、`timeout?`、`index?`、`frame?`、`save?` | 点击触发浏览器文件下载并校验文件名 / 体积 / 文本内容（临时文件自动清理；成功自动写 `${lastDownload}`） |
+| `expectPopup` | `target`、`urlPattern?`、`timeout?`、`index?`、`frame?`、`switch?`（默认 true）、`name?` | 捕获 `target="_blank"` / `window.open` 新页签并默认切焦点过去（收尾自动清理附属页签） |
+| `switchPage` | `index?` / `urlPattern?` / `name?`（至少其一） | 在已打开的多页签间切换当前激活页面（index 0 为主页签） |
+| `closePage` | `index?` / `name?`（默认当前激活页签） | 关闭附属页签并自动切回主页面（禁止关闭主页签） |
+| `drag` | `source`、`target`、`sourceIndex?`、`targetIndex?`、`sourceOffset?`、`targetOffset?`、`steps?`、`waitTimeout?`、`frame?` | 拖拽交互（默认 `dragTo` 兼容 HTML5 DnD；带 `steps` 走平滑鼠标移动兼容 Pointer 拖拽库；dry-run 验两端选择器） |
+| `clipboardWrite` | `text` | 授予剪贴板权限并写入系统剪贴板文本（配合 `key` Ctrl+V 测真实粘贴） |
+| `clipboardAssert` | `equals?` / `contains?` / `regex?`（至少其一） | 原生读取系统剪贴板并断言内容（允许进 `expectedChecks`） |
+| `expectDialog` | `target?`、`type?`（`alert`/`confirm`/`prompt`/`beforeunload`）、`action?`（`accept`/`dismiss`，默认 `accept`）、`contains?`、`promptText?`、`timeout?`、`index?`、`frame?` | 声明式接管浏览器原生弹窗（带 `target` 时原子挂监听再点击，防弹窗阻塞死锁） |
+| `streamCapture` | `urlPattern?`、`kind?`（`sse`/`ws`/`all`，默认 `all`） | 注册 SSE（`text/event-stream`）与 WebSocket 流式捕获规则 |
+| `streamAssert` | `urlPattern`、`kind?`、`contains?`、`json?`（子集匹配）、`done?`、`minEvents?`、`timeout?` | 断言捕获到的 SSE / WebSocket 流内容、事件数与终态关闭（允许进 `expectedChecks`） |
 
 - **iframe 内元素（V3 R1）**：定位类 op（`click/input/move/selectOption/upload/scroll/wait/waitGone/assert/evaluate`）与 `request` / `screenshot` 支持可选 `frame` 字段（`main` / frame name / frame URL 子串或 `/re/` 正则 / iframe 元素选择器），flow 顶层 `frame` 设默认（op 级覆盖）；不写保持主 frame 行为。`mock` 是 page 级（本就覆盖所有 frame）。失败诊断 snapshot 带 `frames[]`（各 frame URL / 可见性 / 元素摘要 / 目标命中），HTML 报告失败详情可展开。
-- 错误 `reason`：`target-not-found` / `target-ambiguous` / `assert-mismatch` / `request-missing` / `request-count-mismatch` / `request-order-violation` / `request-forbidden` / `param-dep-mismatch` / `api-request-missing` / `api-assert-mismatch` / `no-held-request`（V4 F2：mockRelease 无挂起可释放）/ `page-error`（重试 1 次）/ `target-closed` / `invalid-url` / `selector-suspect`（dry-run）/ `invalid-screenshot-name` / `invalid-url-pattern`（参数展开后非法值，R7）/ `perf-budget`（加载性能超预算，见「加载性能」）/ `throttle-failed`（节流仿真应用失败，首个 goto 步报错）/ `transition-budget`（过渡耗时超预算，见「过渡耗时」）/ `transition-settle-timeout`（settle 永不满足）。`${var}` 没有任何来源 = 未传参数（校验期拒绝并提示 `--param k=值`）；有来源但展开后不合法 = 非法值（运行期按上述 reason 步骤失败）。`console.error` / `pageerror` 全程收集进 `consoleErrors`，5xx/失败请求发 `request` 事件，均不打断流程。
+- 错误 `reason`：`target-not-found` / `target-ambiguous` / `assert-mismatch` / `request-missing` / `request-count-mismatch` / `request-order-violation` / `request-forbidden` / `param-dep-mismatch` / `api-request-missing` / `api-assert-mismatch` / `no-held-request`（V4 F2：mockRelease 无挂起可释放）/ `download-timeout` / `download-mismatch` / `popup-timeout` / `page-not-found` / `drag-failed` / `clipboard-mismatch` / `clipboard-denied` / `dialog-missing` / `dialog-mismatch` / `stream-missing` / `stream-timeout` / `stream-mismatch` / `page-error`（重试 1 次）/ `target-closed` / `invalid-url` / `selector-suspect`（dry-run）/ `invalid-screenshot-name` / `invalid-url-pattern`（参数展开后非法值，R7）/ `perf-budget`（加载性能超预算，见「加载性能」）/ `throttle-failed`（节流仿真应用失败，首个 goto 步报错）/ `transition-budget`（过渡耗时超预算，见「过渡耗时」）/ `transition-settle-timeout`（settle 永不满足）。`${var}` 没有任何来源 = 未传参数（校验期拒绝并提示 `--param k=值`）；有来源但展开后不合法 = 非法值（运行期按上述 reason 步骤失败）。`console.error` / `pageerror` 全程收集进 `consoleErrors`，5xx/失败请求发 `request` 事件，均不打断流程。
 - URL query 值在报告 / 事件 / console 文本里自动打码为 `***`。
 
 ### 加载性能（`perf` + `throttle`，方案 F1–F4 + V2 F-A/F-B）

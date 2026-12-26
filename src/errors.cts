@@ -18,6 +18,18 @@ const ERROR_KINDS: readonly string[] = Object.freeze([
   'upload-file-missing',
   'no-held-request',
   'response-order-violation',
+  'download-timeout',
+  'download-mismatch',
+  'popup-timeout',
+  'page-not-found',
+  'drag-failed',
+  'clipboard-mismatch',
+  'clipboard-denied',
+  'dialog-missing',
+  'dialog-mismatch',
+  'stream-missing',
+  'stream-timeout',
+  'stream-mismatch',
 ])
 
 interface SmokeErrorInfo {

@@ -12,7 +12,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { chromium } from '../executors/playwright.cjs'
+import { chromium, createPlaywrightExecutor, ensureSelectorEngines } from '../executors/playwright.cjs'
+import { dispatchOp } from '../engine/dispatch.cjs'
 import { probeWithRetry } from '../lib/preflight.cjs'
 import { collectDomEvidence, type ProbeEvidence } from './domEvidence.cjs'
 import { classifyProbeEvidence, type ProbePattern } from './patterns.cjs'
@@ -32,6 +33,10 @@ export interface RunProbeOptions {
   settleMs?: number
   /** 注入 context 级请求头（登录态场景） */
   extraHeaders?: Record<string, string>
+  /** P0-8：安全探索模式——只点非破坏性入口（role=tab / details>summary / aria-expanded=false）合并多态证据 */
+  expand?: boolean
+  /** P0-8：前置准备步骤（op 数组，在收集 DOM 证据前顺序执行，如打开弹窗/切 Tab） */
+  setupSteps?: any[]
   /** 测试注入：覆盖浏览器实例来源（不传则自起 headless Edge） */
   browser?: any
   /** 测试注入：预检实现替换（CLI 用真预检） */
@@ -81,6 +86,49 @@ async function countCssMatches(page: any, selectors: string[]): Promise<Record<s
   return counts
 }
 
+/** 合并多轮探测证据（P0-8 expand 探索模式用）：控件按特征键去重，结构数组去重、数值取 max。 */
+function mergeProbeEvidence(base: ProbeEvidence, extra: ProbeEvidence): ProbeEvidence {
+  const seen = new Set<string>(base.controls.map((c) => [c.tag, c.type || '', c.role || '', c.id || '', c.testid || '', c.name || '', c.text].join('|')))
+  const controls = base.controls.slice()
+  for (const c of extra.controls) {
+    if (controls.length >= 400) break
+    const key = [c.tag, c.type || '', c.role || '', c.id || '', c.testid || '', c.name || '', c.text].join('|')
+    if (!seen.has(key)) {
+      seen.add(key)
+      controls.push(c)
+    }
+  }
+  const uniq = (a?: string[], b?: string[], max = 12): string[] => {
+    const out: string[] = []
+    for (const v of [...(a || []), ...(b || [])]) {
+      if (v && !out.includes(v)) out.push(v)
+      if (out.length >= max) break
+    }
+    return out
+  }
+  const structs = {
+    tabCount: Math.max(base.structs.tabCount, extra.structs.tabCount),
+    tabTexts: uniq(base.structs.tabTexts, extra.structs.tabTexts),
+    dialogCount: Math.max(base.structs.dialogCount, extra.structs.dialogCount),
+    dialogTriggerTexts: uniq(base.structs.dialogTriggerTexts, extra.structs.dialogTriggerTexts),
+    tableCount: Math.max(base.structs.tableCount, extra.structs.tableCount),
+    tableHeaderTexts: uniq(base.structs.tableHeaderTexts, extra.structs.tableHeaderTexts),
+    formRequiredCount: Math.max(base.structs.formRequiredCount, extra.structs.formRequiredCount),
+    pagerTexts: uniq(base.structs.pagerTexts, extra.structs.pagerTexts),
+    maxListChildren: Math.max(base.structs.maxListChildren, extra.structs.maxListChildren),
+    dateHints: uniq(base.structs.dateHints, extra.structs.dateHints),
+    searchHints: uniq(base.structs.searchHints, extra.structs.searchHints),
+    pollTexts: uniq(base.structs.pollTexts, extra.structs.pollTexts),
+    iframeCount: Math.max(base.structs.iframeCount || 0, extra.structs.iframeCount || 0),
+    draggableCount: Math.max(base.structs.draggableCount || 0, extra.structs.draggableCount || 0),
+    blankLinkCount: Math.max(base.structs.blankLinkCount || 0, extra.structs.blankLinkCount || 0),
+    downloadHints: uniq(base.structs.downloadHints, extra.structs.downloadHints),
+    copyHints: uniq(base.structs.copyHints, extra.structs.copyHints),
+    deleteHints: uniq(base.structs.deleteHints, extra.structs.deleteHints),
+  }
+  return { url: base.url, title: base.title, controls, structs }
+}
+
 async function runProbe(options: RunProbeOptions): Promise<ProbeRunResult> {
   const cwd = options.cwd || process.cwd()
   const outRoot = options.outDir ? path.resolve(cwd, options.outDir) : path.join(cwd, 'smoke-out')
@@ -126,7 +174,48 @@ async function runProbe(options: RunProbeOptions): Promise<ProbeRunResult> {
     try { await page.waitForLoadState('networkidle', { timeout: 5000 }) } catch (_err) { /* ignore */ }
     if (settleMs > 0) await page.waitForTimeout(settleMs)
 
-    const evidence: ProbeEvidence = await page.evaluate(collectDomEvidence)
+    // P0-8：--probe-setup 前置步骤（如先打开弹窗/登录/切 Tab 再扫）
+    if (Array.isArray(options.setupSteps) && options.setupSteps.length > 0) {
+      await ensureSelectorEngines()
+      const setupExec = createPlaywrightExecutor({ page, baseUrl: options.url })
+      const setupVars: Record<string, unknown> = {}
+      const setupCtx = { cwd, flowBaseUrl: options.url, waitTimeout: timeoutMs, flowOutDir: path.join(outRoot, 'probe') }
+      try {
+        for (const step of options.setupSteps) {
+          await dispatchOp(setupExec, step, setupCtx, setupVars)
+        }
+      } finally {
+        setupExec.dispose()
+      }
+      if (settleMs > 0) await page.waitForTimeout(settleMs)
+    }
+
+    let evidence: ProbeEvidence = await page.evaluate(collectDomEvidence)
+
+    // P0-8：--probe-expand 安全探索模式（仅点非破坏性 Tab / 折叠面板，合并各展开态证据）
+    if (options.expand === true) {
+      const safeSelectors = ['[role="tab"]:not([aria-selected="true"])', 'details:not([open]) > summary', '[aria-expanded="false"]']
+      let clicked = 0
+      const MAX_EXPAND_CLICKS = 6
+      for (const sel of safeSelectors) {
+        if (clicked >= MAX_EXPAND_CLICKS) break
+        const loc = page.locator(sel)
+        let count = 0
+        try { count = await loc.count() } catch (_err) { count = 0 }
+        for (let i = 0; i < count && clicked < MAX_EXPAND_CLICKS; i += 1) {
+          try {
+            const item = loc.nth(i)
+            if (!(await item.isVisible())) continue
+            await item.click({ timeout: 2000 })
+            clicked += 1
+            if (settleMs > 0) await page.waitForTimeout(Math.min(settleMs, 300))
+            const nextEv: ProbeEvidence = await page.evaluate(collectDomEvidence)
+            evidence = mergeProbeEvidence(evidence, nextEv)
+          } catch (_err) { /* 单个探索点击失败不影响主探测 */ }
+        }
+      }
+    }
+
     const patterns = classifyProbeEvidence(evidence)
     // CSS 候选唯一性回查（页内 querySelectorAll 计数），回填后重归类一次拿到带唯一性验证的最终选择器
     const cssCounts = await countCssMatches(page, collectCssCandidates(patterns))
@@ -176,4 +265,4 @@ async function runProbe(options: RunProbeOptions): Promise<ProbeRunResult> {
   }
 }
 
-export { runProbe }
+export { runProbe, mergeProbeEvidence }

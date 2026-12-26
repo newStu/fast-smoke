@@ -12,13 +12,15 @@ import { runProbe } from '../src/probe/runProbe.cjs'
 import { parseHeaderPair } from '../src/lib/headers.cjs'
 
 const USAGE = [
-  '用法: node bin/probe.cjs --url <url> [--out <目录>] [--skip-preflight] [--timeout <ms>] [--settle <ms>] [--header "K: V"]',
+  '用法: node bin/probe.cjs --url <url> [--out <目录>] [--skip-preflight] [--timeout <ms>] [--settle <ms>] [--header "K: V"] [--probe-expand] [--probe-setup <json>]',
   '  --url <url>            要探测的页面地址（带协议的绝对 URL）',
   '  --out <目录>           产物输出根目录（缺省 ./smoke-out；产物固定在其下 probe/ 子目录）',
   '  --skip-preflight       跳过可达性预检（页面确定在线时用）',
   '  --timeout <ms>         页面加载超时（缺省 30000）',
   '  --settle <ms>          load 后额外静默等待（缺省 500；SPA 晚挂控件给余量）',
   '  --header "K: V"        注入 context 级请求头（可多次；登录态场景）',
+  '  --probe-expand         安全探索模式：轻量点击非破坏性 Tab / 折叠面板，合并展开态证据',
+  '  --probe-setup <json>   前置步骤文件（含 steps 或 setup 数组的 JSON），探测前先执行（如打开弹窗）',
   '  --help                 显示本帮助',
   '',
   '产物：<out>/probe/<host>-<slug>.probe.json —— 每条模式带置信度（high/medium/low）、匹配选择器与挂的配方 id；',
@@ -33,6 +35,8 @@ function parseArgs(argv: string[]): any {
     timeoutMs: undefined,
     settleMs: undefined,
     headers: [] as Array<{ name: string, value: string }>,
+    expand: false,
+    setupFile: null as string | null,
     help: false,
   }
   const args = argv.slice()
@@ -40,6 +44,7 @@ function parseArgs(argv: string[]): any {
     const arg = args[i]
     if (arg === '--help' || arg === '-h') { parsed.help = true; continue }
     if (arg === '--skip-preflight') { parsed.skipPreflight = true; continue }
+    if (arg === '--probe-expand') { parsed.expand = true; continue }
     const withValue = (name: string): string | undefined => {
       if (arg === name || arg.startsWith(name + '=')) {
         return arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
@@ -72,6 +77,12 @@ function parseArgs(argv: string[]): any {
       parsed.headers.push(pair.header)
       continue
     }
+    value = withValue('--probe-setup')
+    if (value !== undefined) {
+      if (!value) return { error: '--probe-setup 需要 JSON 文件路径' }
+      parsed.setupFile = value
+      continue
+    }
     if (arg.startsWith('-')) return { error: '未知参数: ' + arg }
     return { error: '多余的位置参数: ' + arg + '（页面地址用 --url 传）' }
   }
@@ -95,6 +106,21 @@ async function main(argv: string[]): Promise<number> {
   const skipPreflight = parsed.skipPreflight || process.env.SMOKE_PROBE_SKIP_PREFLIGHT === '1'
   const extraHeaders: Record<string, string> = {}
   for (const header of parsed.headers as Array<{ name: string, value: string }>) extraHeaders[header.name] = header.value
+  let setupSteps: any[] | undefined
+  if (parsed.setupFile) {
+    const abs = path.isAbsolute(parsed.setupFile) ? parsed.setupFile : path.resolve(process.cwd(), parsed.setupFile)
+    try {
+      const raw = JSON.parse(fs.readFileSync(abs, 'utf8'))
+      setupSteps = Array.isArray(raw) ? raw : (Array.isArray(raw.steps) ? raw.steps : (Array.isArray(raw.setup) ? raw.setup : undefined))
+      if (!setupSteps || !setupSteps.length) {
+        process.stderr.write('[smoke-probe] --probe-setup 文件缺少非空 steps 数组: ' + parsed.setupFile + '\n')
+        return 1
+      }
+    } catch (err: any) {
+      process.stderr.write('[smoke-probe] 读取 --probe-setup 失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+      return 1
+    }
+  }
   const result = await runProbe({
     url: parsed.url,
     cwd: process.cwd(),
@@ -103,6 +129,8 @@ async function main(argv: string[]): Promise<number> {
     timeoutMs: parsed.timeoutMs,
     settleMs: parsed.settleMs,
     extraHeaders: Object.keys(extraHeaders).length ? extraHeaders : undefined,
+    expand: parsed.expand === true,
+    setupSteps,
   })
   if (!result.ok) {
     process.stderr.write('[smoke-probe] ' + (result.message || 'probe 失败') + '\n')

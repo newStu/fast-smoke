@@ -15,10 +15,10 @@ const { materializeProbeRecipes } = require('../dist/src/recipes/materialize.cjs
 const { validateStepLibrary, mergeStepLibraries, expandFlowSteps } = require('../dist/src/lib/stepLibrary.cjs')
 const { validateFlow } = require('../dist/src/flowSchema.cjs')
 
-test('配方库：schema 全绿、id 唯一、24 条锚点', () => {
+test('配方库：schema 全绿、id 唯一、66 条锚点', () => {
   const check = validateRecipeLibrary(RECIPE_LIBRARY)
   assert.strictEqual(check.ok, true, JSON.stringify(check.errors, null, 2))
-  assert.strictEqual(RECIPE_LIBRARY.length, 24, '配方数锚点（薄起步，加配方时同步改）')
+  assert.strictEqual(RECIPE_LIBRARY.length, 66, '配方数锚点（加配方时同步改）')
 })
 
 test('防漂移：probe patterns 引用的配方 id 都在库内，且 appliesTo 对得上模式', () => {
@@ -43,13 +43,20 @@ test('防漂移：probe patterns 引用的配方 id 都在库内，且 appliesTo
       { tag: 'button', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: '下一页', text: '', contentEditable: false, disabled: false, required: false, inForm: false, nth: 1 },
       { tag: 'button', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '提交', contentEditable: false, disabled: false, required: false, inForm: true, nth: 2 },
       { tag: 'div', type: null, role: 'progressbar', id: null, testid: null, name: null, placeholder: null, ariaLabel: '处理中', text: '', contentEditable: false, disabled: false, required: false, inForm: false, nth: 1 },
+      { tag: 'input', type: 'text', role: 'combobox', id: null, testid: null, name: null, placeholder: '输入命令', ariaLabel: null, text: '', contentEditable: false, disabled: false, required: false, inForm: false, nth: 1, ariaAutocomplete: 'list' },
+      { tag: 'a', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '导出CSV', contentEditable: false, disabled: false, required: false, inForm: false, nth: 1, hasDownload: true },
+      { tag: 'a', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '新页签打开', contentEditable: false, disabled: false, required: false, inForm: false, nth: 2, targetBlank: true },
+      { tag: 'div', type: null, role: 'button', id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '卡片1', contentEditable: false, disabled: false, required: false, inForm: false, nth: 1, draggable: true },
+      { tag: 'button', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '复制链接', contentEditable: false, disabled: false, required: false, inForm: false, nth: 3 },
+      { tag: 'button', type: null, role: null, id: null, testid: null, name: null, placeholder: null, ariaLabel: null, text: '删除条目', contentEditable: false, disabled: false, required: false, inForm: false, nth: 4 },
     ],
     structs: {
       tabCount: 1, tabTexts: ['概览'], dialogCount: 0, dialogTriggerTexts: ['新建'], tableCount: 1, tableHeaderTexts: ['名称'],
       formRequiredCount: 1, pagerTexts: ['1 2 3'], maxListChildren: 60, dateHints: [], searchHints: [], pollTexts: ['处理中'],
+      iframeCount: 1, draggableCount: 1, blankLinkCount: 1, downloadHints: ['导出CSV'], copyHints: ['复制链接'], deleteHints: ['删除条目'],
     },
   })
-  assert.ok(samplePatterns.length >= 10, '覆盖面锚点: ' + samplePatterns.map((p) => p.id).join(','))
+  assert.ok(samplePatterns.length >= 18, '覆盖面锚点: ' + samplePatterns.map((p) => p.id).join(','))
   for (const pattern of samplePatterns) {
     assert.ok(pattern.recipes.length, pattern.id + ' 未挂配方')
     for (const recipeId of pattern.recipes) {

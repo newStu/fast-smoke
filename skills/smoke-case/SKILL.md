@@ -1,3 +1,8 @@
+---
+name: smoke-case
+description: 用例设计（fast-smoke 场景探测与配方库）——触发于「给这个页面 / 功能设计冒烟用例」「挑场景」「这个页面有什么可测」「出个用例清单」。负责 probe → 节点 → 组合 → dry-run 的冷启动到 flow 草稿；flow JSON 契约 / op 纪律 / batch·live·triage 执行面在 smoke-flow，本 skill 不复制。
+---
+
 # smoke-case —— 用例设计（fast-smoke 场景探测与配方库）
 
 > fast-smoke 随包分发的用例设计 skill（场景探测方案 F3/F4）：触发于「给这个页面 / 功能设计冒烟用例」「挑场景」「这个页面有什么可测」。
@@ -6,7 +11,7 @@
 ## 标准链路（探 → 节点 → 组合 → 展开 → dry-run → batch）
 
 ```bash
-npx smoke-probe --url http://localhost:5173/login        # ① 探测 → 场景清单 + 节点库（smoke-out/probe/）
+npx smoke-probe --url http://localhost:5173/login        # ① 探测 → 场景清单 + 节点库（smoke-out/probe/）；动态 Tab/弹窗可加 --probe-expand 或 --probe-setup <json>
 # ② 读 probe.json 的 nodes 索引（一行一节点：名字 / intent / 数据档），按功能路线挑节点
 # ③ 写 flow：use 序列组合节点 + 补业务 expected 判定
 npx smoke-run --url <base> scripts/flows/login-case.json \
@@ -29,11 +34,11 @@ npx smoke-run --url <base> scripts/flows/login-case.json \
 
 - 组合是**路线不是单页**：按功能路线把多页节点串进一条 flow（登录输入节点 → 提交 → 列表断言节点），页间缝隙（路由跳转 / 等待）才手写 op；
 - expected 判定永远是 AI / 人按业务补——节点只负责操作面；
-- 引擎缺口配方救不了（文件下载 / 新 tab / 拖拽 / 剪贴板），别硬凑，见 smoke-flow references/flow-contract.md 的 op 清单。
+- 引擎已原生覆盖下载 / 多页签 / 拖拽 / 剪贴板 / 原生弹窗 / SSE·WS 流式断言，可用 op 清单见 smoke-flow references/flow-contract.md。
 
 ## 配方族总表
 
-见 [references/families.md](references/families.md)（16 族 24 配方 id 对照；包内数据 `node_modules/fast-smoke/dist/src/recipes/data.cjs` 是唯一真源，防漂移测试锁两头）。
+见 [references/families.md](references/families.md)（66 配方 id 对照；包内数据 `node_modules/fast-smoke/dist/src/recipes/data.cjs` 是唯一真源，防漂移测试锁多头）。
 
 ## 单源引用（不复制）
 

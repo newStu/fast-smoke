@@ -27,6 +27,11 @@ export interface ProbeControlEvidence {
   inForm: boolean
   /** 同类序号：同 tag+type 的可见交互元素里的序号（「同类输入 strict 歧义」兜底 nth 用） */
   nth: number
+  /** 可选扩展特征（阶段二新模式识别用；旧 fixture 缺省不影响兼容） */
+  targetBlank?: boolean
+  hasDownload?: boolean
+  draggable?: boolean
+  ariaAutocomplete?: string | null
 }
 
 export interface ProbeStructEvidence {
@@ -52,6 +57,13 @@ export interface ProbeStructEvidence {
   searchHints: string[]
   /** 轮询语义：progressbar/meter role、progress·spinner·loading 类名、「进行中/处理中」文案样本 */
   pollTexts: string[]
+  /** 可选结构扩展（阶段二新模式用；旧 fixture 缺省安全降级） */
+  iframeCount?: number
+  draggableCount?: number
+  blankLinkCount?: number
+  downloadHints?: string[]
+  copyHints?: string[]
+  deleteHints?: string[]
 }
 
 export interface ProbeEvidence {
@@ -105,6 +117,10 @@ function collectDomEvidence(): ProbeEvidence {
       required: el.hasAttribute('required') || el.getAttribute('aria-required') === 'true',
       inForm: !!el.closest('form'),
       nth: nthCounter[nthKey],
+      ...(tag === 'a' && el.getAttribute('target') === '_blank' ? { targetBlank: true } : {}),
+      ...(tag === 'a' && el.hasAttribute('download') ? { hasDownload: true } : {}),
+      ...(el.getAttribute('draggable') === 'true' ? { draggable: true } : {}),
+      ...(el.getAttribute('aria-autocomplete') ? { ariaAutocomplete: el.getAttribute('aria-autocomplete') } : {}),
     })
   }
 
@@ -121,6 +137,12 @@ function collectDomEvidence(): ProbeEvidence {
     dateHints: [],
     searchHints: [],
     pollTexts: [],
+    iframeCount: 0,
+    draggableCount: 0,
+    blankLinkCount: 0,
+    downloadHints: [],
+    copyHints: [],
+    deleteHints: [],
   }
 
   // tabs：role=tablist / role=tab（high）；另收分段按钮启发（同级含互斥 active/selected 类名组）到 tabTexts 一起归类
@@ -225,6 +247,27 @@ function collectDomEvidence(): ProbeEvidence {
     if (label && !seenPoll.has(label)) {
       seenPoll.add(label)
       structs.pollTexts.push(clip(label, 40))
+    }
+  }
+
+  // 扩展结构信号：iframe / draggable / blankLink / download / copy / delete
+  for (const ifr of Array.from(document.querySelectorAll('iframe'))) {
+    if (isVisible(ifr)) structs.iframeCount = (structs.iframeCount || 0) + 1
+  }
+  for (const drg of Array.from(document.querySelectorAll('[draggable="true"]'))) {
+    if (isVisible(drg)) structs.draggableCount = (structs.draggableCount || 0) + 1
+  }
+  for (const c of controls) {
+    if (c.targetBlank) structs.blankLinkCount = (structs.blankLinkCount || 0) + 1
+    const label = c.text || c.ariaLabel || ''
+    if ((c.hasDownload || /导出|下载|export|download/i.test(label)) && (structs.downloadHints!.length < 6)) {
+      if (label && !structs.downloadHints!.includes(label)) structs.downloadHints!.push(clip(label, 40))
+    }
+    if (/复制|copy/i.test(label) && (structs.copyHints!.length < 6)) {
+      if (label && !structs.copyHints!.includes(label)) structs.copyHints!.push(clip(label, 40))
+    }
+    if (/删除|移除|delete|remove/i.test(label) && (structs.deleteHints!.length < 6)) {
+      if (label && !structs.deleteHints!.includes(label)) structs.deleteHints!.push(clip(label, 40))
     }
   }
 

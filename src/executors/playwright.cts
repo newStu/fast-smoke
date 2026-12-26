@@ -14,6 +14,7 @@
  */
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { chromium, _electron, selectors } from 'playwright-core'
 import { SmokeError, classifyPlaywrightError } from '../errors.cjs'
@@ -251,8 +252,16 @@ function readBodyFile(file: string, base: string, label = 'mock'): { body: any; 
 /**
  * 创建 Playwright 执行器。
  */
-function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, runIndex = 0 }: PlaywrightExecutorArgs = {}): any {
-  if (!page || typeof page.locator !== 'function') throw new Error('createPlaywrightExecutor: 缺少 Playwright page')
+function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, flowOutDir, runIndex = 0 }: PlaywrightExecutorArgs = {}): any {
+  if (!initialPage || typeof initialPage.locator !== 'function') throw new Error('createPlaywrightExecutor: 缺少 Playwright page')
+  const mainPage = initialPage
+  let page = initialPage
+  /** 多页签表（P0-2）：索引 0 恒为主页签；expectPopup 追加，closePage 移除，dispose 统一清理。 */
+  const managedPages: Array<{ page: any; name: string | null }> = [{ page: mainPage, name: 'main' }]
+  /** 流式捕获表（P0-6）：SSE / WebSocket 连接与帧记录。 */
+  const streamEntries: Array<{ kind: 'sse' | 'ws'; url: string; openedAt: number; closedAt: number | null; closed: boolean; events: string[] }> = []
+  const streamCaptureRules: Array<{ urlPattern?: string; kind: 'sse' | 'ws' | 'all' }> = []
+  let clipboardPermGranted = false
   const emit = (payload: any): void => {
     if (typeof onEvent === 'function') onEvent(payload)
   }
@@ -435,6 +444,35 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
     if (entry.status >= 500) {
       emit({ type: 'request', url: redactUrl(entry.url), method: entry.method, status: entry.status })
     }
+    // P0-6：自动捕获 text/event-stream（SSE）响应流
+    try {
+      const respHeaders = typeof response.headers === 'function' ? (response.headers() || {}) : {}
+      const ct = headerOf(respHeaders, 'content-type').toLowerCase()
+      if (ct.includes('text/event-stream')) {
+        const sseEntry = {
+          kind: 'sse' as const,
+          url: entry.url,
+          openedAt: entry.ts || Date.now(),
+          closedAt: null as number | null,
+          closed: false,
+          events: [] as string[],
+        }
+        streamEntries.push(sseEntry)
+        Promise.resolve(response.body()).then((buf: Buffer) => {
+          const raw = buf ? buf.toString('utf8') : ''
+          const chunks = raw.split(/\r?\n\r?\n/).map((s) => s.trim()).filter(Boolean)
+          for (const chunk of chunks) {
+            const dataLines = chunk.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim())
+            sseEntry.events.push(dataLines.length ? dataLines.join('\n') : chunk)
+          }
+          sseEntry.closed = true
+          sseEntry.closedAt = Date.now()
+        }).catch(() => {
+          sseEntry.closed = true
+          sseEntry.closedAt = Date.now()
+        })
+      }
+    } catch (_err) { /* ignore */ }
     if (matchesCaptureRule(request, entry.url, entry.method)) captureTraffic(entry, response, request)
   }
   const onRequestFailed = (request: any): void => {
@@ -464,11 +502,52 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
     consoleErrors.push(item)
     emit({ type: 'console-error', channel: 'pageerror', text: item.text })
   }
-  page.on('request', onRequest)
-  page.on('response', onResponse)
-  page.on('requestfailed', onRequestFailed)
-  page.on('console', onConsole)
-  page.on('pageerror', onPageError)
+  const onWebSocket = (ws: any): void => {
+    const wsEntry = {
+      kind: 'ws' as const,
+      url: typeof ws.url === 'function' ? String(ws.url()) : '',
+      openedAt: Date.now(),
+      closedAt: null as number | null,
+      closed: false,
+      events: [] as string[],
+    }
+    streamEntries.push(wsEntry)
+    if (typeof ws.on === 'function') {
+      ws.on('framereceived', (frame: any) => {
+        const payload = frame && frame.payload !== undefined ? frame.payload : ''
+        wsEntry.events.push(typeof payload === 'string' ? payload : Buffer.from(payload).toString('utf8'))
+      })
+      ws.on('close', () => {
+        wsEntry.closed = true
+        wsEntry.closedAt = Date.now()
+      })
+    }
+  }
+  const attachPageListeners = (targetPage: any): void => {
+    if (!targetPage || typeof targetPage.on !== 'function') return
+    targetPage.on('request', onRequest)
+    targetPage.on('response', onResponse)
+    targetPage.on('requestfailed', onRequestFailed)
+    targetPage.on('console', onConsole)
+    targetPage.on('pageerror', onPageError)
+    targetPage.on('websocket', onWebSocket)
+  }
+  const detachPageListeners = (targetPage: any): void => {
+    if (!targetPage) return
+    const detach = (event: string, handler: any): void => {
+      try {
+        if (typeof targetPage.off === 'function') targetPage.off(event, handler)
+        else if (typeof targetPage.removeListener === 'function') targetPage.removeListener(event, handler)
+      } catch (_err) { /* 页面已关闭时忽略 */ }
+    }
+    detach('request', onRequest)
+    detach('response', onResponse)
+    detach('requestfailed', onRequestFailed)
+    detach('console', onConsole)
+    detach('pageerror', onPageError)
+    detach('websocket', onWebSocket)
+  }
+  attachPageListeners(mainPage)
 
   const wrap = (err: any, info?: any): any => classifyPlaywrightError(err, info || {})
 
@@ -1683,12 +1762,387 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
       return 'viewport ' + op.width + 'x' + op.height
     },
 
+    // ── P0-1：文件下载校验（download）──────────────────────────────────────────
+    async download(op: any, ctx: any): Promise<{ detail: string; filename: string; size: number }> {
+      const timeout = timeoutOf(op.timeout, ctx)
+      const frame = await resolveFrameHandle(frameSpecOf(op, ctx), timeout)
+      let dl: any
+      try {
+        const [downloadEvent]: any[] = await Promise.all([
+          page.waitForEvent('download', { timeout }),
+          (await locatorOf(op.target, op.index, frame)).click({ timeout }),
+        ])
+        dl = downloadEvent
+      } catch (err: any) {
+        if (err instanceof SmokeError) throw err
+        const msg = errorMessage(err)
+        if (/Timeout|waiting for event "download"/i.test(msg)) {
+          throw new SmokeError('download-timeout', '等待文件下载超时（' + timeout + 'ms）: ' + describeTarget(op.target, op.index), { target: op.target })
+        }
+        throw wrap(err, { target: op.target })
+      }
+      const suggested = typeof dl.suggestedFilename === 'function' ? String(dl.suggestedFilename()) : ''
+      const tmpFile = path.join(os.tmpdir(), 'fast-smoke-dl-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.tmp')
+      let size = 0
+      let textContent: string | null = null
+      try {
+        await dl.saveAs(tmpFile)
+        const stat = fs.statSync(tmpFile)
+        size = stat.size
+        if (op.containsText !== undefined) {
+          textContent = fs.readFileSync(tmpFile, 'utf8')
+        }
+      } catch (err) {
+        throw new SmokeError('download-mismatch', '下载文件落盘/读取失败: ' + errorMessage(err), { target: op.target })
+      } finally {
+        try { if (fs.existsSync(tmpFile)) fs.rmSync(tmpFile, { force: true }) } catch (_err) { /* ignore */ }
+      }
+      if (op.filename !== undefined) {
+        const matcher = compileUrlPattern(op.filename)
+        if (!matcher(suggested)) {
+          throw new SmokeError('download-mismatch', '下载文件名不匹配: 期望 ' + op.filename + '，实际 ' + suggested, {
+            target: op.target, expected: op.filename, actual: suggested,
+          })
+        }
+      }
+      if (op.minBytes !== undefined && size < op.minBytes) {
+        throw new SmokeError('download-mismatch', '下载文件体积过小: 期望 ≥' + op.minBytes + ' bytes，实际 ' + size + ' bytes', {
+          target: op.target, expected: op.minBytes, actual: size,
+        })
+      }
+      if (op.containsText !== undefined && (textContent === null || !textContent.includes(op.containsText))) {
+        throw new SmokeError('download-mismatch', '下载文件内容不包含期望文本: ' + op.containsText, {
+          target: op.target, expected: op.containsText, actual: textContent ? textContent.slice(0, 200) : '',
+        })
+      }
+      return { detail: 'download ' + suggested + ' (' + size + ' bytes)', filename: suggested, size }
+    },
+
+    // ── P0-2：新 Tab / 多页签切换（expectPopup / switchPage / closePage）────────
+    async expectPopup(op: any, ctx: any): Promise<string> {
+      const timeout = timeoutOf(op.timeout, ctx)
+      const frame = await resolveFrameHandle(frameSpecOf(op, ctx), timeout)
+      const context = typeof page.context === 'function' ? page.context() : null
+      if (!context || typeof context.waitForEvent !== 'function') {
+        throw new SmokeError('not-implemented', '当前页面 context 不支持 expectPopup 多页签捕获')
+      }
+      let popup: any
+      try {
+        const [newPage]: any[] = await Promise.all([
+          context.waitForEvent('page', { timeout }),
+          (await locatorOf(op.target, op.index, frame)).click({ timeout }),
+        ])
+        popup = newPage
+      } catch (err: any) {
+        if (err instanceof SmokeError) throw err
+        const msg = errorMessage(err)
+        if (/Timeout|waiting for event "page"/i.test(msg)) {
+          throw new SmokeError('popup-timeout', '等待新页签打开超时（' + timeout + 'ms）: ' + describeTarget(op.target, op.index), { target: op.target })
+        }
+        throw wrap(err, { target: op.target })
+      }
+      try { await popup.waitForLoadState('domcontentloaded', { timeout }) } catch (_err) { /* 尽力等 load */ }
+      attachPageListeners(popup)
+      const popupUrl = typeof popup.url === 'function' ? String(popup.url()) : ''
+      if (op.urlPattern !== undefined) {
+        const matcher = compileUrlPattern(op.urlPattern)
+        if (!matcher(popupUrl)) {
+          managedPages.push({ page: popup, name: op.name || null })
+          throw new SmokeError('page-not-found', '新页签 URL 不匹配: 期望 ' + op.urlPattern + '，实际 ' + redactUrl(popupUrl), {
+            target: op.target, expected: op.urlPattern, actual: redactUrl(popupUrl),
+          })
+        }
+      }
+      managedPages.push({ page: popup, name: op.name || null })
+      if (op.switch !== false) {
+        page = popup
+        try { await page.bringToFront() } catch (_err) { /* ignore */ }
+      }
+      return 'expectPopup ' + redactUrl(popupUrl) + (op.name ? ' [' + op.name + ']' : '') + (op.switch !== false ? ' (switched)' : '')
+    },
+
+    async switchPage(op: any): Promise<string> {
+      // 清理已关闭页签（保留索引 0 主页面）
+      for (let i = managedPages.length - 1; i >= 1; i -= 1) {
+        try { if (typeof managedPages[i].page.isClosed === 'function' && managedPages[i].page.isClosed()) managedPages.splice(i, 1) } catch (_err) { /* ignore */ }
+      }
+      let found: { page: any; name: string | null } | undefined
+      if (op.name !== undefined) {
+        found = managedPages.find((item) => item.name === op.name)
+      } else if (op.index !== undefined) {
+        found = managedPages[op.index]
+      } else if (op.urlPattern !== undefined) {
+        const matcher = compileUrlPattern(op.urlPattern)
+        found = managedPages.find((item) => {
+          try { return matcher(String(item.page.url())) } catch (_err) { return false }
+        })
+      }
+      if (!found) {
+        throw new SmokeError('page-not-found', 'switchPage 未找到目标页签（当前共 ' + managedPages.length + ' 个页签）', {
+          expected: { index: op.index, name: op.name, urlPattern: op.urlPattern },
+          actual: managedPages.map((p, idx) => ({ index: idx, name: p.name, url: redactUrl(p.page.url()) })),
+        })
+      }
+      page = found.page
+      try { await page.bringToFront() } catch (_err) { /* ignore */ }
+      return 'switchPage → ' + redactUrl(page.url()) + (found.name ? ' [' + found.name + ']' : '')
+    },
+
+    async closePage(op: any): Promise<string> {
+      let idx = -1
+      if (op.name !== undefined) idx = managedPages.findIndex((item) => item.name === op.name)
+      else if (op.index !== undefined) idx = op.index
+      else idx = managedPages.findIndex((item) => item.page === page)
+      if (idx < 0 || idx >= managedPages.length) {
+        throw new SmokeError('page-not-found', 'closePage 未找到目标页签')
+      }
+      const target = managedPages[idx]
+      if (target.page === mainPage) {
+        throw new SmokeError('page-error', 'closePage 不允许关闭主页面（index 0）')
+      }
+      const closedUrl = redactUrl(target.page.url())
+      detachPageListeners(target.page)
+      try { await target.page.close() } catch (_err) { /* ignore */ }
+      managedPages.splice(idx, 1)
+      if (page === target.page) {
+        page = mainPage
+        try { await page.bringToFront() } catch (_err) { /* ignore */ }
+      }
+      return 'closePage ' + closedUrl + ' → back to main'
+    },
+
+    // ── P0-3：拖拽交互（drag）──────────────────────────────────────────────────
+    async drag(op: any, ctx: any): Promise<string> {
+      const timeout = timeoutOf(op.waitTimeout, ctx)
+      const frame = await resolveFrameHandle(frameSpecOf(op, ctx), timeout)
+      const srcLoc = await locatorOf(op.source, op.sourceIndex, frame)
+      const dstLoc = await locatorOf(op.target, op.targetIndex, frame)
+      try {
+        if (op.steps !== undefined) {
+          // Pointer/平滑拖拽路径：取两端 boundingBox，mouse.down → 分步 move → mouse.up
+          await srcLoc.waitFor({ state: 'visible', timeout })
+          await dstLoc.waitFor({ state: 'visible', timeout })
+          const srcBox = await srcLoc.boundingBox()
+          const dstBox = await dstLoc.boundingBox()
+          if (!srcBox || !dstBox) {
+            throw new SmokeError('drag-failed', 'drag 无法获取源或目标元素包围盒', { target: op.source + ' → ' + op.target })
+          }
+          const sx = srcBox.x + (op.sourceOffset ? op.sourceOffset.x : srcBox.width / 2)
+          const sy = srcBox.y + (op.sourceOffset ? op.sourceOffset.y : srcBox.height / 2)
+          const tx = dstBox.x + (op.targetOffset ? op.targetOffset.x : dstBox.width / 2)
+          const ty = dstBox.y + (op.targetOffset ? op.targetOffset.y : dstBox.height / 2)
+          await page.mouse.move(sx, sy)
+          await page.mouse.down()
+          await page.mouse.move(tx, ty, { steps: op.steps })
+          await page.mouse.up()
+        } else {
+          const dragOpts: any = { timeout }
+          if (op.sourceOffset) dragOpts.sourcePosition = { x: op.sourceOffset.x, y: op.sourceOffset.y }
+          if (op.targetOffset) dragOpts.targetPosition = { x: op.targetOffset.x, y: op.targetOffset.y }
+          await srcLoc.dragTo(dstLoc, dragOpts)
+        }
+      } catch (err) {
+        if (err instanceof SmokeError) throw err
+        throw wrap(err, { target: op.source + ' → ' + op.target })
+      }
+      return 'drag ' + describeTarget(op.source, op.sourceIndex) + ' → ' + describeTarget(op.target, op.targetIndex)
+    },
+
+    // ── P0-4：系统剪贴板读写（clipboardWrite / clipboardAssert）─────────────────
+    async clipboardWrite(op: any): Promise<string> {
+      try {
+        if (!clipboardPermGranted) {
+          const context = typeof page.context === 'function' ? page.context() : null
+          if (context && typeof context.grantPermissions === 'function') {
+            try { await context.grantPermissions(['clipboard-read', 'clipboard-write']) } catch (_err) { /* Electron/部分环境不支持 grantPermissions，继续尝试 */ }
+          }
+          clipboardPermGranted = true
+        }
+        await page.evaluate(async (text: string) => {
+          await navigator.clipboard.writeText(text)
+        }, op.text)
+      } catch (err) {
+        throw new SmokeError('clipboard-denied', 'clipboardWrite 写入剪贴板失败: ' + errorMessage(err))
+      }
+      return 'clipboardWrite (' + op.text.length + ' chars)'
+    },
+
+    async clipboardAssert(op: any): Promise<string> {
+      let actual: string
+      try {
+        if (!clipboardPermGranted) {
+          const context = typeof page.context === 'function' ? page.context() : null
+          if (context && typeof context.grantPermissions === 'function') {
+            try { await context.grantPermissions(['clipboard-read', 'clipboard-write']) } catch (_err) { /* ignore */ }
+          }
+          clipboardPermGranted = true
+        }
+        actual = await page.evaluate(async () => String(await navigator.clipboard.readText()))
+      } catch (err) {
+        throw new SmokeError('clipboard-denied', 'clipboardAssert 读取剪贴板失败: ' + errorMessage(err))
+      }
+      if (op.equals !== undefined && actual !== op.equals) {
+        throw new SmokeError('clipboard-mismatch', '剪贴板内容不等于期望值', { expected: op.equals, actual })
+      }
+      if (op.contains !== undefined && !actual.includes(op.contains)) {
+        throw new SmokeError('clipboard-mismatch', '剪贴板内容不包含期望子串: ' + op.contains, { expected: op.contains, actual })
+      }
+      if (op.regex !== undefined) {
+        const matcher = compileUrlPattern(op.regex)
+        if (!matcher(actual)) {
+          throw new SmokeError('clipboard-mismatch', '剪贴板内容不匹配正则: ' + op.regex, { expected: op.regex, actual })
+        }
+      }
+      return 'clipboardAssert ok (' + actual.length + ' chars)'
+    },
+
+    // ── P0-5：浏览器原生弹窗接管（expectDialog）─────────────────────────────────
+    async expectDialog(op: any, ctx: any): Promise<string> {
+      const timeout = timeoutOf(op.timeout, ctx)
+      const action = op.action || 'accept'
+      let dialog: any
+      let clickPromise: Promise<any> | null = null
+      try {
+        if (op.target !== undefined) {
+          const frame = await resolveFrameHandle(frameSpecOf(op, ctx), timeout)
+          const loc = await locatorOf(op.target, op.index, frame)
+          // 不能用 Promise.all 等 click：alert/confirm/prompt 阻塞页面事件循环，
+          // click 在 dialog.accept/dismiss 之前不会 resolve；先等 dialog 到达并处理，再收口 click。
+          const dialogPromise = page.waitForEvent('dialog', { timeout })
+          clickPromise = loc.click({ timeout }).catch((err: any) => ({ __clickErr: err }))
+          dialog = await dialogPromise
+        } else {
+          dialog = await page.waitForEvent('dialog', { timeout })
+        }
+      } catch (err: any) {
+        if (err instanceof SmokeError) throw err
+        const msg = errorMessage(err)
+        if (/Timeout|waiting for event "dialog"/i.test(msg)) {
+          throw new SmokeError('dialog-missing', '等待原生弹窗超时（' + timeout + 'ms）', { target: op.target })
+        }
+        throw wrap(err, { target: op.target })
+      }
+      const actualType = typeof dialog.type === 'function' ? String(dialog.type()) : ''
+      const actualMsg = typeof dialog.message === 'function' ? String(dialog.message()) : ''
+      // 无论断言是否通过，先处理弹窗防止页面永久阻塞
+      try {
+        if (action === 'dismiss') await dialog.dismiss()
+        else await dialog.accept(op.promptText !== undefined ? op.promptText : undefined)
+      } catch (_err) { /* ignore */ }
+      if (clickPromise) {
+        const clickRes = await clickPromise
+        if (clickRes && clickRes.__clickErr) throw wrap(clickRes.__clickErr, { target: op.target })
+      }
+      if (op.type !== undefined && actualType !== op.type) {
+        throw new SmokeError('dialog-mismatch', '原生弹窗类型不匹配: 期望 ' + op.type + '，实际 ' + actualType, {
+          target: op.target, expected: op.type, actual: actualType,
+        })
+      }
+      if (op.contains !== undefined && !actualMsg.includes(op.contains)) {
+        throw new SmokeError('dialog-mismatch', '原生弹窗文案不包含期望文本: ' + op.contains + '（实际: ' + actualMsg + '）', {
+          target: op.target, expected: op.contains, actual: actualMsg,
+        })
+      }
+      return 'expectDialog [' + actualType + '] ' + action + ' "' + actualMsg.slice(0, 40) + '"'
+    },
+
+    // ── P0-6：SSE / WebSocket 流式捕获与断言（streamCapture / streamAssert）──────
+    async streamCapture(op: any): Promise<string> {
+      const kind: 'sse' | 'ws' | 'all' = op.kind || 'all'
+      streamCaptureRules.push({ urlPattern: op.urlPattern, kind })
+      return 'streamCapture ' + kind + (op.urlPattern ? ' ' + op.urlPattern : ' *')
+    },
+
+    async streamAssert(op: any, ctx: any): Promise<string> {
+      const timeout = timeoutOf(op.timeout, ctx)
+      const kind: 'sse' | 'ws' | 'all' = op.kind || 'all'
+      const matcher = compileUrlPattern(op.urlPattern)
+      const deadline = Date.now() + timeout
+
+      const subsetMatch = (expected: any, actual: any): boolean => {
+        if (expected === actual) return true
+        if (!expected || typeof expected !== 'object' || !actual || typeof actual !== 'object') return false
+        for (const k of Object.keys(expected)) {
+          if (!Object.prototype.hasOwnProperty.call(actual, k)) return false
+          if (!subsetMatch(expected[k], actual[k])) return false
+        }
+        return true
+      }
+
+      const checkStream = (entry: any): { ok: boolean; reason?: string; detail?: string } => {
+        if (op.done === true && !entry.closed) {
+          return { ok: false, reason: 'stream-timeout', detail: '流尚未结束（done: true 未满足）' }
+        }
+        if (op.minEvents !== undefined && entry.events.length < op.minEvents) {
+          return { ok: false, reason: entry.closed ? 'stream-mismatch' : 'stream-timeout', detail: '事件数不足: 期望 ≥' + op.minEvents + '，实际 ' + entry.events.length }
+        }
+        if (op.contains !== undefined) {
+          const joined = entry.events.join('\n')
+          if (!joined.includes(op.contains)) {
+            return { ok: false, reason: entry.closed ? 'stream-mismatch' : 'stream-timeout', detail: '流内容不包含期望文本: ' + op.contains }
+          }
+        }
+        if (op.json !== undefined) {
+          const matchedJson = entry.events.some((raw: string) => {
+            try { return subsetMatch(op.json, JSON.parse(raw)) } catch (_err) { return false }
+          })
+          if (!matchedJson) {
+            return { ok: false, reason: entry.closed ? 'stream-mismatch' : 'stream-timeout', detail: '流事件中未找到匹配 JSON 子集的帧' }
+          }
+        }
+        return { ok: true }
+      }
+
+      let lastFail: { reason: string; detail: string; matched?: any } | null = null
+      for (;;) {
+        const matched = streamEntries.filter((e) => (kind === 'all' || e.kind === kind) && matcher(e.url))
+        if (matched.length > 0) {
+          for (const entry of matched) {
+            const res = checkStream(entry)
+            if (res.ok) {
+              return 'streamAssert ok [' + entry.kind + '] ' + redactUrl(entry.url) + ' (' + entry.events.length + ' events' + (entry.closed ? ', closed' : '') + ')'
+            }
+            lastFail = { reason: res.reason || 'stream-mismatch', detail: res.detail || '流断言未通过', matched: entry }
+          }
+        }
+        if (Date.now() >= deadline) {
+          if (!matched.length) {
+            throw new SmokeError('stream-missing', '未捕获到匹配的 ' + kind + ' 流: ' + op.urlPattern, {
+              target: op.urlPattern,
+              expected: { urlPattern: op.urlPattern, kind },
+              actual: streamEntries.map((e) => ({ kind: e.kind, url: redactUrl(e.url), events: e.events.length, closed: e.closed })),
+            })
+          }
+          const fail = lastFail || { reason: 'stream-timeout', detail: '流断言超时' }
+          throw new SmokeError(fail.reason, fail.detail + ' (' + op.urlPattern + ')', {
+            target: op.urlPattern,
+            expected: { contains: op.contains, json: op.json, done: op.done, minEvents: op.minEvents },
+            actual: fail.matched ? { kind: fail.matched.kind, url: redactUrl(fail.matched.url), eventsCount: fail.matched.events.length, closed: fail.matched.closed, sample: fail.matched.events.slice(-5) } : null,
+          })
+        }
+        await delay(50)
+      }
+    },
+
     async screenshotTo(absPath: string, options: any = {}): Promise<string> {
+      const injectScrollbars = options && options.showScrollbars === true
       try {
         fs.mkdirSync(path.dirname(absPath), { recursive: true })
         // 截图前稳定化：等字体 / 有限动画过渡结束、复位 overflow:hidden 容器被程序性滚走的位移；
         // 再以 animations:'disabled'（有限动画快进到终态）+ caret:'hide' 截，避免半透明 / 错位画面。
         await settleForScreenshot(page)
+        if (injectScrollbars) {
+          try {
+            await page.evaluate(() => {
+              if (!document.getElementById('__fast_smoke_scrollbar_style__')) {
+                const s = document.createElement('style')
+                s.id = '__fast_smoke_scrollbar_style__'
+                s.textContent = '::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-thumb{background:#8a8f98;border-radius:6px}::-webkit-scrollbar-track{background:transparent}'
+                ;(document.head || document.documentElement).appendChild(s)
+              }
+            })
+          } catch (_err) { /* 注入失败不拦截图 */ }
+        }
         const shotOptions: any = { path: absPath, animations: 'disabled', caret: 'hide' }
         // frame 作用域（V3 R1，screenshot op 专用路径）：截 iframe 元素本身（ElementHandle.screenshot）
         if (options.frame !== undefined && options.frame !== 'main') {
@@ -1700,6 +2154,15 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
         await page.screenshot({ ...shotOptions, fullPage: !!options.fullPage })
       } catch (err) {
         throw wrap(err)
+      } finally {
+        if (injectScrollbars) {
+          try {
+            await page.evaluate(() => {
+              const el = document.getElementById('__fast_smoke_scrollbar_style__')
+              if (el && el.parentNode) el.parentNode.removeChild(el)
+            })
+          } catch (_err) { /* ignore */ }
+        }
       }
       return absPath
     },
@@ -1789,17 +2252,14 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
     },
 
     dispose(): void {
-      const detach = (event: string, handler: any): void => {
-        try {
-          if (typeof page.off === 'function') page.off(event, handler)
-          else if (typeof page.removeListener === 'function') page.removeListener(event, handler)
-        } catch (_err) { /* 页面已关闭时忽略 */ }
+      for (const item of managedPages) {
+        detachPageListeners(item.page)
+        if (item.page !== mainPage) {
+          try { Promise.resolve(item.page.close()).catch(() => {}) } catch (_err) { /* ignore */ }
+        }
       }
-      detach('request', onRequest)
-      detach('response', onResponse)
-      detach('requestfailed', onRequestFailed)
-      detach('console', onConsole)
-      detach('pageerror', onPageError)
+      managedPages.length = 1
+      page = mainPage
     },
   }
 

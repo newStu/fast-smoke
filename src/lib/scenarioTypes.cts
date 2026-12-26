@@ -57,13 +57,13 @@ function inferScenarioTypes(flow: ScenarioFlowShape | null | undefined): string[
   }
   const has = (name: string) => ops.some((op) => op && typeof op === 'object' && op.op === name)
   const found = new Set<string>()
-  if (has('order') || has('forbid') || has('paramDep')) found.add('request-order')
-  if (has('request') || has('apiCapture') || has('apiAssert')) found.add('api-assert')
-  if (has('goto') || has('waitGone')) found.add('navigation')
-  if (['click', 'input', 'type', 'selectOption', 'upload', 'scroll', 'move'].some(has)) found.add('interaction')
+  if (has('order') || has('forbid') || has('paramDep') || has('responseOrder')) found.add('request-order')
+  if (has('request') || has('apiCapture') || has('apiAssert') || has('streamCapture') || has('streamAssert')) found.add('api-assert')
+  if (has('goto') || has('waitGone') || has('expectPopup') || has('switchPage') || has('closePage') || has('transition')) found.add('navigation')
+  if (['click', 'input', 'type', 'selectOption', 'upload', 'scroll', 'move', 'drag', 'download', 'expectDialog', 'clipboardWrite'].some(has)) found.add('interaction')
   const contentAssert = ops.some((op) => op && typeof op === 'object' && op.op === 'assert'
     && (op.text !== undefined || op.contains !== undefined || op.count !== undefined))
-  if (contentAssert || has('evaluate')) found.add('content')
+  if (contentAssert || has('evaluate') || has('clipboardAssert')) found.add('content')
   if (has('screenshot')) found.add('visual')
   return KNOWN_SCENARIO_TYPES.filter((t) => found.has(t))
 }

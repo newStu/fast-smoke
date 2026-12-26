@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0（2026-12-26）—— 引擎缺口全量补齐 + 配方库扩充至 66 条
+
+依赖不变：仍只有 `playwright-core` 与 `ajv`。全部新增 op 与参数可选，既有 flow 与报告零破坏性变化。
+
+### 引擎能力补齐（P0-1 ~ P0-8）
+
+- **文件下载校验（`download`）**：封装 `page.waitForEvent('download')`，支持 `filename`（子串/正则）、`minBytes`、`containsText` 与 `save`；临时文件校验后自动清理，成功自动写入 `${lastDownload}`；错误 `reason`：`download-timeout` / `download-mismatch`。
+- **新 Tab / 多页签切换（`expectPopup` / `switchPage` / `closePage`）**：捕获 `target="_blank"` / `window.open` 新页签并默认切焦点过去，支持按 `index` / `name` / `urlPattern` 切换，`dispose()` 自动关闭附属页签防泄漏；错误 `reason`：`popup-timeout` / `page-not-found`。
+- **拖拽交互（`drag`）**：默认 `dragTo` 兼容 HTML5 DnD，带 `steps` 走平滑鼠标移动兼容 Pointer 拖拽库，`--dry-run` 同步校验 `source` 与 `target` 两端选择器；错误 `reason`：`drag-failed`。
+- **系统剪贴板读写（`clipboardWrite` / `clipboardAssert`）**：Chromium 自动授予剪贴板权限，支持 `equals` / `contains` / `regex` 原生断言（允许进 `expectedChecks`）；错误 `reason`：`clipboard-mismatch` / `clipboard-denied`。
+- **浏览器原生弹窗接管（`expectDialog`）**：声明式接管 `alert` / `confirm` / `prompt` / `beforeunload`，先等弹窗并处理再收口点击，避免同步阻塞死锁；错误 `reason`：`dialog-missing` / `dialog-mismatch`。
+- **SSE / WebSocket 流式断言（`streamCapture` / `streamAssert`）**：补齐 `text/event-stream` 与 WebSocket 帧捕获，支持 `contains` / `json` 子集 / `minEvents` / `done` 终态断言（允许进 `expectedChecks`）；错误 `reason`：`stream-missing` / `stream-timeout` / `stream-mismatch`。
+- **截图滚动条显形（`screenshot.showScrollbars`）**：截前自动注入滚动条样式、截后清理，不污染页面 DOM。
+- **Probe 动态入口探测（`--probe-expand` / `--probe-setup`）**：支持安全探索非破坏性 Tab/折叠面板并合并证据，以及传入前置步骤 JSON（如先开弹窗再扫）。
+
+### 场景配方库扩充与防漂移强化
+
+- 结构化配方库由 24 条扩充至 **66 条**（承接新引擎能力 6 族 + 弱网/自动补全/路由导航/CRUD/性能过渡/鉴权/响应式/iframe 7 族 + 现有族 16 条高频变体），同步补齐 probe DOM 证据与模式识别规则、`smoke-case/references/families.md` 与 `smoke-flow/references/flow-contract.md` / `recipes.md`；
+- 防漂移测试 `test/recipes-drift.test.cjs` 强化校验 `OP_DEFS ↔ flow-contract.md` 文档一致与全部配方 `scenarioType` 白名单合规。
+
 ## 0.10.0（2026-12-26）—— 场景探测 probe + 结构化配方库（场景探测与用例配方辅助方案）
 
 依赖不变：仍只有 `playwright-core`（probe 是页内 evaluate 扫描，零新依赖）。probe 是旁路能力，不动 runFlow 与既有 flow 契约。
