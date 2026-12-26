@@ -28,7 +28,20 @@ const TESTBED_ADAPTER = path.join(__dirname, '..', 'dist', 'src', 'testbed', 'ad
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-mcp-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  // Windows 坑（2026-12-26 发版门禁实咬）：真 Edge / run 子进程偶尔还没完全放手 cwd，
+  // after 里 rmSync 直接 EBUSY 判 fail 挡死 npm publish；对持锁类错误做短退避重试。
+  t.after(() => {
+    for (let i = 0; ; i++) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true })
+        return
+      } catch (err) {
+        const retriable = err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'ENOTEMPTY'
+        if (!retriable || i >= 9) throw err
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200 * (i + 1))
+      }
+    }
+  })
   return dir
 }
 
