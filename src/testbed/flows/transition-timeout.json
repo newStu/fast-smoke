@@ -5,6 +5,6 @@
   "target": "testbed",
   "steps": [
     { "op": "goto", "path": "/fixture.html?quiet=1" },
-    { "op": "transition", "target": "#route-btn", "waitTimeout": 700, "settle": { "selector": "#never-appears" } }
+    { "op": "transition", "target": "#route-btn", "waitTimeout": 4000, "settle": { "selector": "#never-appears" } }
   ]
 }
