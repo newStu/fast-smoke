@@ -1,0 +1,19 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-clock-fastforward",
+  "target": "testbed",
+  "clock": { "install": true },
+  "expected": "clockFastForward 跳窗语义（V4 F3）：fastForward 8100ms 跳过时间窗（留 100ms 余量），8000ms 轮询 interval 只触发一拍（到期定时器每次调用最多一次）",
+  "steps": [
+    { "op": "goto", "path": "/poll-page.html?interval=8000" },
+    { "op": "click", "target": "#poll-start" },
+    { "op": "assert", "target": "#poll-count", "text": "1" },
+    { "op": "clockFastForward", "ms": 8100 },
+    { "op": "assert", "target": "#poll-count", "text": "2" },
+    { "op": "click", "target": "#poll-stop" }
+  ],
+  "expectedChecks": [
+    { "op": "request", "urlPattern": "/api/poll-state", "count": 2 }
+  ]
+}

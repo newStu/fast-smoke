@@ -6,6 +6,9 @@
  * - 纯函数、零 I/O，node --test 直测；配置文件发现（scripts/report-export.json）在 bin 层做。
  */
 
+import { perfReadoutOf } from '../perf/metrics.cjs'
+import { transitionReadoutOf } from '../transition/metrics.cjs'
+
 export type ExportColumnType = 'text' | 'number' | 'duration' | 'verdict' | 'image'
 
 export interface ExportColumnDef {
@@ -14,6 +17,8 @@ export interface ExportColumnDef {
   label: string // 默认列名（用户未改名时显示）
   rowMode: 'both' | 'detail' // both = flow 级（两种行模式可用）；detail = 仅明细行
   description: string
+  /** reportOptional 列只在报告带对应数据时进缺省列集（availableKeys 传 report 才生效）；显式指定仍可用 */
+  reportOptional?: boolean
 }
 
 export interface ExportColumn {
@@ -41,6 +46,8 @@ const COLUMN_REGISTRY: ExportColumnDef[] = [
   { key: 'durationMs', type: 'duration', label: '耗时', rowMode: 'both', description: '总耗时毫秒；format=seconds 显示为秒' },
   { key: 'stepCount', type: 'number', label: '步骤数', rowMode: 'both', description: 'steps 总条数' },
   { key: 'scenarioTypes', type: 'text', label: '场景类型', rowMode: 'both', description: '报告 scenarioTypes 逗号连' },
+  { key: 'perf', type: 'text', label: '加载性能', rowMode: 'both', reportOptional: true, description: '页面加载指标结论（带 perf 的 flow 才有：「3 次导航全达标」或超标项明细）' },
+  { key: 'transitions', type: 'text', label: '过渡耗时', rowMode: 'both', reportOptional: true, description: 'transition 过渡耗时结论（带 transition 的 flow 才有：「2 次过渡全达标」或超标项明细）' },
   { key: 'target', type: 'text', label: '目标', rowMode: 'both', description: '报告 target 适配器 / 远程标签' },
   { key: 'finalPng', type: 'image', label: '截图', rowMode: 'both', description: '终态全页截图相对路径（渲染内嵌缩略图）' },
   { key: 'video', type: 'text', label: '视频', rowMode: 'both', description: 'video.webm 相对路径（未录为空）' },
@@ -56,9 +63,16 @@ const COLUMN_REGISTRY: ExportColumnDef[] = [
   { key: 'failPng', type: 'image', label: '失败截图', rowMode: 'detail', description: '失败步 fail-step<N>.png 相对路径（仅失败行有）' },
 ]
 
-/** 行模式下的合法键（flow 级 + 该模式行级）。 */
-function availableKeys(rowMode: ExportRowMode): string[] {
-  return COLUMN_REGISTRY.filter((def) => def.rowMode === 'both' || def.rowMode === rowMode).map((def) => def.key)
+/**
+ * 行模式下的合法键（flow 级 + 该模式行级）。
+ * report 可选：传入报告时按数据显隐 reportOptional 列（如 perf 无数据不进缺省列集，perf 方案 F3）；
+ * 不传 report（错误提示列合法清单等场景）只按行模式过滤。
+ */
+function availableKeys(rowMode: ExportRowMode, report?: any): string[] {
+  return COLUMN_REGISTRY
+    .filter((def) => (def.rowMode === 'both' || def.rowMode === rowMode))
+    .filter((def) => !(def.reportOptional && !(report && report[def.key])))
+    .map((def) => def.key)
 }
 
 export type ResolveColumnsResult =
@@ -142,6 +156,8 @@ function buildRows(report: any, rowMode: ExportRowMode): ExportRow[] {
     durationMs: report && typeof report.durationMs === 'number' ? report.durationMs : null,
     stepCount: steps.length,
     scenarioTypes: Array.isArray(report && report.scenarioTypes) && report.scenarioTypes.length ? report.scenarioTypes.join(',') : null,
+    perf: perfReadoutOf(report),
+    transitions: transitionReadoutOf(report),
     target: (report && report.target) || null,
     finalPng: (report && report.env === true) || !Array.isArray(report && report.screenshots)
       ? null

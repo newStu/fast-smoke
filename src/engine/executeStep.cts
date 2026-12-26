@@ -81,6 +81,9 @@ async function executeStep({
   }
 
   let retried = 0
+  // perf 归步（perf 方案 F1）：执行器采集的导航按步骤 index 归位写报告；引擎顺序派发下共享 ctx
+  // 写 index 是准确的（live 控制通道插 op 没有 index，沿用上一步值，罕见场景可接受）
+  ctx.stepIndex = index
   try {
     let resolvedOp: any
     try {

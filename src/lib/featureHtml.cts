@@ -164,7 +164,12 @@ function pointRow(entry: any, idx = 0): string {
   const netChainHtml = netChain ? '<div class="detail mono net-chain">请求时序：' + escapeHtml(netChain) + '</div>' : ''
   // V3 R14：场景类型 chips + 展示要点跟随功能点行（旧报告无 scenarioTypes → 不渲染）
   const scenarioHtml = renderScenarioChips(report) + renderScenarioHighlights(report)
-  const stat = resultBadge(report) + ' <span class="mono">' + (report.steps || []).length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>' + netChainHtml + scenarioHtml
+  // F5 数据档计数（use 溯源记录过 X/N 档；无 use 记录不渲染）
+  const useSteps: any[] = (report.steps || []).filter((s: any) => s && s.use)
+  const datasetHtml = useSteps.length
+    ? '<div class="detail">数据档 <span class="mono">' + useSteps.filter((s: any) => s.ok === true).length + '/' + useSteps.length + '</span> 过</div>'
+    : ''
+  const stat = resultBadge(report) + ' <span class="mono">' + (report.steps || []).length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>' + netChainHtml + scenarioHtml + datasetHtml
   const problems = extractProblems(report)
   const problemCell = problems.length
     ? '<ul class="problem-list">' + problems.map((p: any) => '<li>' + escapeHtml(String(p).replace(/^\[[^\]]+\]\s*/, '')) + '</li>').join('') + '</ul>'
@@ -173,10 +178,21 @@ function pointRow(entry: any, idx = 0): string {
   const fixCell = fixText ? escapeHtml(fixText) : '<span class="detail">—</span>'
   const pendingText = Array.isArray(entry.pending) ? entry.pending.filter(Boolean).join('；') : (entry.pending ? String(entry.pending) : '')
   const pendingCell = pendingText ? escapeHtml(pendingText) : '<span class="detail">—</span>'
-  // 搜索匹配表格可见内容：功能点名称 / flow 名 / 介绍 / 流程说明（report.description，已显示在表格里）
-  const searchText = [entry.title, entry.file, entry.desc, flowDesc].filter(Boolean).join(' ').toLowerCase()
+  // V6 目标列：expected（人可读目标 / 预期结果）+ expectedChecks 结果摘要（引擎把检查项作为 phase=expected 步追加，
+  // 全部通过才判通过）；两者都没有时给「—」占位（老 flow 未声明 expected 不硬造内容）
+  const expectedText = typeof report.expected === 'string' ? report.expected.trim() : ''
+  const expectedSteps: any[] = (report.steps || []).filter((s: any) => s && s.phase === 'expected')
+  const checksOk = expectedSteps.filter((s: any) => s && s.ok === true).length
+  const checksHtml = expectedSteps.length
+    ? '<div class="detail">' + (checksOk === expectedSteps.length ? '✓' : '✕') + ' 检查 <span class="mono">' + checksOk + '/' + expectedSteps.length + '</span></div>'
+    : ''
+  const goalCell = (expectedText || checksHtml)
+    ? escapeHtml(expectedText) + checksHtml
+    : '<span class="detail">—</span>'
+  // 搜索匹配表格可见内容：功能点名称 / flow 名 / 介绍 / 流程说明 / 预期结果（均已显示在表格里）
+  const searchText = [entry.title, entry.file, entry.desc, flowDesc, expectedText].filter(Boolean).join(' ').toLowerCase()
   return '<tr class="point-row' + (idx === 0 ? ' active' : '') + '" data-point-idx="' + idx + '" data-search="' + escapeHtml(searchText) + '" aria-selected="' + (idx === 0 ? 'true' : 'false') + '" title="点击查看该功能点的步骤明细"><td><strong>' + escapeHtml(entry.title || entry.file) + '</strong><br><span class="detail mono">' +
-    escapeHtml(entry.file) + '</span></td><td>' + desc + stat + '</td><td data-label="冒烟问题">' + problemCell + '</td><td data-label="修复情况">' + fixCell + '</td><td data-label="待确定项">' + pendingCell + '</td><td>' + shotCell + '</td><td>' +
+    escapeHtml(entry.file) + '</span></td><td>' + desc + stat + '</td><td data-label="预期结果">' + goalCell + '</td><td data-label="冒烟问题">' + problemCell + '</td><td data-label="修复情况">' + fixCell + '</td><td data-label="待确定项">' + pendingCell + '</td><td>' + shotCell + '</td><td>' +
     videoCell + '</td><td>' + moreCell + '</td></tr>'
 }
 
@@ -280,6 +296,8 @@ const FEATURE_TABLE_JS = `
 
 export interface FeatureHtmlOptions {
   generatedAt?: string
+  /** 缺报告的功能点 file 清单（V5 自动聚合宽容语义）：验收表格加「尚未跑冒烟」注记行 + 待跑 chip；不传或缺空渲染与旧版一致。 */
+  missing?: string[]
 }
 
 /**
@@ -290,6 +308,8 @@ export interface FeatureHtmlOptions {
  */
 function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOptions = {}): string {
   const list: any[] = Array.isArray(entries) ? entries : []
+  // V5 F3：自动聚合宽容语义——清单里有、但还没跑冒烟的功能点（file 名单）单独呈现，不计入功能点总数
+  const missing: string[] = Array.isArray(opts.missing) ? opts.missing.filter((f) => typeof f === 'string') : []
   const passN = list.filter((e) => e.report && e.report.pass && !e.report.env).length
   const envN = list.filter((e) => e.report && e.report.env).length
   const failN = list.filter((e) => e.report && !e.report.pass && !e.report.env).length
@@ -301,6 +321,7 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
     '<span class="chip good">✓ 通过 <span class="mono">' + passN + '</span></span>',
     failN ? '<span class="chip bad">✕ 失败 <span class="mono">' + failN + '</span></span>' : '',
     envN ? '<span class="chip bad">⏸ 环境挡板 <span class="mono">' + envN + '</span></span>' : '',
+    missing.length ? '<span class="chip">待跑 <span class="mono">' + missing.length + '</span></span>' : '',
     '<span class="chip">总步骤 <span class="mono">' + totalSteps + '</span></span>',
     '<span class="chip">累计 <span class="mono">' + escapeHtml(fmtMs(totalMs)) + '</span></span>',
   ].filter(Boolean)
@@ -313,25 +334,26 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
     : '本次冒烟全部功能点通过：' + list.length + ' 个功能点 / ' + totalSteps + ' 步 / 累计 ' + fmtMs(totalMs) + '。'
 
   // 板块② 冒烟验收表格（点击功能点行切换下方该功能点的步骤明细 / 检查项面板）
-  const colNames = ['功能点', '功能点介绍', '冒烟问题', '修复情况', '待确定项', '最终截图', '流程视频', '查看详情']
+  const colNames = ['功能点', '功能点介绍', '预期结果', '冒烟问题', '修复情况', '待确定项', '最终截图', '流程视频', '查看详情']
   const colMenuItems = colNames.map((label, i) => '<label class="col-item"><input type="checkbox" data-col="' + i + '" checked> ' + escapeHtml(label) + '</label>').join('')
   const tableTools = '<div class="table-tools">' +
-    '<input type="search" id="featureSearch" class="tool-input" placeholder="搜索功能点名称 / 介绍…" aria-label="搜索功能点名称或介绍">' +
+    '<input type="search" id="featureSearch" class="tool-input" placeholder="搜索功能点名称 / 介绍 / 预期结果…" aria-label="搜索功能点名称、介绍或预期结果">' +
     '<div class="col-filter"><button type="button" class="tool-btn" id="colFilterBtn" aria-expanded="false">列显示 ▾</button>' +
     '<div class="col-menu" id="colMenu" hidden>' + colMenuItems + '</div></div>' +
     '<span class="tool-info" id="featureSearchInfo"></span></div>'
   const noteRow = (cls: string, label: string, items: any) => (
     '<tr class="feature-note-row ' + cls + '"><td><strong>' + escapeHtml(label) + '</strong></td>' +
-    '<td class="note-span" colspan="7"><ul class="note-list">' +
+    '<td class="note-span" colspan="8"><ul class="note-list">' +
     items.map((n: any) => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul></td></tr>'
   )
   const table = tableTools + '<div class="tablebox"><table class="feature-table">' +
     '<thead><tr>' + colNames.map((label) => '<th>' + escapeHtml(label) + '</th>').join('') + '</tr></thead>' +
     '<tbody>' + list.map((entry, idx) => pointRow(entry, idx)).join('') +
     (Array.isArray(feature.pending) && feature.pending.length ? noteRow('feature-pending-row', '功能级待确定', feature.pending) : '') +
+    (missing.length ? noteRow('feature-missing-row', '尚未跑冒烟（自动聚合只含已跑功能点）', missing) : '') +
     (Array.isArray(feature.fixes) && feature.fixes.length ? noteRow('feature-fix-row', '功能级修复', feature.fixes) : '') +
     (Array.isArray(feature.issues) && feature.issues.length ? noteRow('feature-issue-row', '功能级问题', feature.issues) : '') +
-    '<tr class="feature-empty-row" hidden><td colspan="8" class="detail">没有匹配的功能点</td></tr>' +
+    '<tr class="feature-empty-row" hidden><td colspan="9" class="detail">没有匹配的功能点</td></tr>' +
     '</tbody></table></div>'
   const pointPanels = '<div class="point-details">' + list.map((entry, idx) => {
     const report = entry.report || {}

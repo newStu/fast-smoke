@@ -119,7 +119,15 @@ test('只有 AGENTS.md / copilot-instructions / GEMINI.md：写入幂等指针�
   const res = installSkill(dir)
   assert.equal(res.ok, true)
   assert.deepEqual(res.detected, ['agents', 'copilot', 'gemini'])
-  assert.deepEqual(res.results.map((r) => r.rel).sort(), ['.github/copilot-instructions.md', 'AGENTS.md', 'GEMINI.md'])
+  // agents 目标除 AGENTS.md 指针外还装 .agents/skills/ 全量真本（场景探测方案 F4 拍板）
+  assert.deepEqual(res.results.map((r) => r.rel).sort(), [
+    '.agents/skills/smoke-case/SKILL.md',
+    '.agents/skills/smoke-flow/SKILL.md',
+    '.github/copilot-instructions.md',
+    'AGENTS.md',
+    'GEMINI.md',
+  ])
+  assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'smoke-case', 'SKILL.md')), true)
   for (const rel of ['AGENTS.md', '.github/copilot-instructions.md', 'GEMINI.md']) {
     const text = fs.readFileSync(path.join(dir, rel), 'utf8')
     assert.equal(text.split(MARKER_START).length, 2, rel + ' 应只有一个 marker 区块')
@@ -131,11 +139,11 @@ test('只有 AGENTS.md / copilot-instructions / GEMINI.md：写入幂等指针�
   assert.equal(fs.readFileSync(path.join(dir, '.github', 'copilot-instructions.md'), 'utf8').startsWith('# Copilot\n'), true)
   assert.equal(fs.existsSync(path.join(dir, '.claude')), false)
 
-  // 重跑：全部 unchanged，不重复追加
+  // 重跑：skill 副本 skipped、指针 unchanged，不重复追加
   const again = installSkill(dir)
   assert.equal(again.installed, false)
   assert.equal(again.skipped, true)
-  assert.deepEqual(again.results.map((r) => r.status), ['unchanged', 'unchanged', 'unchanged'])
+  assert.deepEqual(again.results.map((r) => r.status), ['skipped', 'skipped', 'unchanged', 'unchanged', 'unchanged'])
   assert.equal(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'), agents)
 })
 
@@ -147,6 +155,9 @@ test('混用项目（.claude/ + AGENTS.md）：Claude 装完整 skill、AGENTS.m
   assert.deepEqual(res.targets, ['claude', 'agents'])
   assert.deepEqual(res.results.map((r) => [r.target, r.kind, r.status]), [
     ['claude', 'skill', 'installed'],
+    ['claude', 'skill', 'installed'],
+    ['agents', 'skill', 'installed'],
+    ['agents', 'skill', 'installed'],
     ['agents', 'pointer', 'updated'],
   ])
   assert.equal(fs.readFileSync(path.join(dir, SKILL_REL), 'utf8'), fs.readFileSync(skillSource(), 'utf8'))
@@ -199,7 +210,9 @@ test('smoke-skill CLI：--print / 检测输出实际安装路径 / --target / �
   assert.match(res.stdout, /检测到客户端足迹: agents, cursor/)
   assert.match(res.stdout, /已更新指针区块 → AGENTS\.md/)
   assert.match(res.stdout, /已写入Cursor rule → \.cursor\/rules\/smoke-flow\.mdc/)
-  assert.match(res.stdout, /安装完成：AGENTS\.md、\.cursor\/rules\/smoke-flow\.mdc/)
+  // agents 目标补 .agents/skills 全量真本（skill 清单两份在前，指针与 rule 在后）
+  assert.match(res.stdout, /安装完成：\.agents\/skills\/smoke-flow\/SKILL\.md、\.agents\/skills\/smoke-case\/SKILL\.md、AGENTS\.md、\.cursor\/rules\/smoke-flow\.mdc/)
+  assert.equal(fs.existsSync(path.join(dir, '.agents', 'skills', 'smoke-flow', 'SKILL.md')), true)
   assert.equal(fs.existsSync(path.join(dir, SKILL_REL)), false)
 
   const explicit = await runCli(['--target', 'claude'], dir)

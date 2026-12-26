@@ -15,7 +15,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 | --- | --- |
 | 写新 flow | 正文「两种使用场景」→「三阶段写 flow」→「工作流」+ `references/flow-contract.md`（op 速查）+ `references/recipes.md`（场景类型 / 配方） |
 | 建 / 用步骤库 | `references/steps-library.md` |
-| 网络断言（顺序 / 契约 / mock 造错态） | `references/network-assertion.md` |
+| 网络断言（顺序 / 契约 / mock 造错态 / 匹配面 occurrence·method·headers·query / continue 透传） | `references/network-assertion.md` |
 | 交付 / 验收选项（--report / --video / --repeat 等） | `references/options-and-delivery.md` |
 | 远程线（零项目文件跑测试环境 / 免登录） | `references/remote-line.md` |
 | 失败 / 卡死排查 | `references/triage.md`；交互式探查 `references/live.md` |
@@ -29,6 +29,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 - **只碰临时数据**：适配器负责临时 profile / 临时资料根 / 临时 userData，用完即删；不要指向用户真实数据目录。
 - **不改存量手写冒烟**（`scripts/*-smoke.cjs`、`ui-smoke.cjs` 等继续有效）；新冒烟写 flow。
 - 产物（报告 / 截图 / `.live.jsonl` / `trace.zip` / `.api.*`）**按需求分文件夹**（V2）：`scripts/flows/<需求slug>/<flow>.json` 落 `<cwd>/smoke-out/<需求slug>/<flow>/`，flows 根目录临时 flow 落 `smoke-out/tmp/<flow>/`（需求归属 = 目录结构，功能报告 `<需求slug>/<slug>.feature.html` 与 flow 文件夹同层），仅本机，**不进库**。
+- **功能报告自动聚合（V5）**：带 `--report` 跑属于功能清单的 flow（`scripts/flows/<slug>/` 下有 `<slug>.feature.json` 且 points 引用它），run 收尾自动重产 `<slug>.feature.html`——不用再手动跑 `bin/feature.cjs`；清单里没跑的点宽容跳过、报告标「尚未跑」；`--no-feature-report` 关闭；手动聚合（`bin/feature.cjs` / MCP `smoke_feature_report`）保持全齐严格语义，用于交付前校验。
 - `evaluate` / control 通道是工具合法的逃生舱；不要为了一个选择器大量改业务组件（打点 `data-testid` 仅限高频/图标类锚点，且一个打点当轮要被 flow 消费）。
 
 ## 开工前先向用户确认交付选项（调用本 skill 即提醒）
@@ -36,7 +37,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 动笔 / 开跑前用一句话向用户确认这次要开哪些（用户没特别要求就按**默认组合**）：
 
 - **HTML 报告 `--report`**：默认**必带**（交付 / 验收都交 `smoke-out/<需求|tmp>/<flow>/<name>.report.html`；MCP `report: true`）。
-- **数据表版式 `--report-style data-table`**：默认**关**（默认 `full` 完整报告）——用户要「冒烟结果表 / 汇总表 / 贴在线文档」时开：单张干净数据表 + 列管理器（页面里显隐 / 调序 / 改名列，记忆保持），浏览器全选复制可直接粘贴进腾讯在线文档；行粒度 `--report-rows detail|summary`，列默认集 `--report-columns` 或项目 `scripts/report-export.json`（可用列清单见 contracts「可用列说明」）。
+- **数据表版式 `--report-style data-table`**：默认**关**（默认 `full` 完整报告）——用户要「冒烟结果表 / 汇总表 / 贴在线文档」时开：单张干净数据表 + 列管理器（页面里显隐 / 调序 / 改名列，记忆保持）+ 复制弹窗（「复制」按钮 → 勾列 / 拖拽排序 → 确定 → 直接进剪贴板，只影响本次复制），浏览器全选复制也可直接粘贴进腾讯在线文档；行粒度 `--report-rows detail|summary`，列默认集 `--report-columns` 或项目 `scripts/report-export.json`（可用列清单见 contracts「可用列说明」）。
 - **关键节点截图**：默认**开**——在 flow 关键阶段写 `screenshot` 步骤（派发、弹窗打开、筛选 / 搜索、空态、终态各一张，不要每步都截）；`final.png` / `fail-step<N>.png` 自动必截、无开关。
 - **过程录屏 `--video`**：默认**关**——只在用户要录屏 / 验证动画、闪烁、滚动类问题时开（浏览器线 + Electron 线都支持，2026-12-23 起；Electron 线 CDP screencast 主路线、失败自动降级不录制）。
 - **`--trace`**：默认**关**——只在排查失败 / 卡死时开，体积大。
@@ -88,7 +89,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 
 ## 验收纪律（每次冒烟必守）
 
-> **硬要求（2026-12-22）：冒烟必须把详情说清楚**——flow 顶层 `description` 写清「测哪个页面/功能 + 做了什么操作 + 验证了什么」，不能只留 flow 名或指标日志；用户给了目标就写 `expected` 并拆多条 `expectedChecks`（带 `label`/`message` 可读结论）；功能清单 `*.feature.json` 顶层写 `description`、每个 `points[].desc` 写清该功能点的场景与验证点。报告列表的内容介绍列 / 功能验收表格 / 详情页全靠这些内容，写不清用户不知道你在冒什么。
+> **硬要求（2026-12-22）：冒烟必须把详情说清楚**——flow 顶层 `description` 写清「测哪个页面/功能 + 做了什么操作 + 验证了什么」，不能只留 flow 名或指标日志；用户给了目标就写 `expected` 并拆多条 `expectedChecks`（带 `label`/`message` 可读结论）；功能清单 `*.feature.json` 顶层写 `description`、每个 `points[].desc` 写清该功能点的场景与验证点。报告列表的内容介绍列 / 功能验收表格 / 详情页全靠这些内容，写不清用户不知道你在冒什么。（V6 起）功能验收表格新增「预期结果」列：直出 `expected` 文本 + `✓/✕ 检查 N/N` 摘要——flow 不写目标，交付表格这列就是「—」。
 
 
 写 flow / 步骤库时必须按这套验收强度，不满足视为流程没写完（真实案例：搜索跳转只等标题文本被面板残留文本骗过 PASS，其实没跳转）：
@@ -99,7 +100,7 @@ description: 用 fast-smoke 给 UI 功能写/跑冒烟流程（flow JSON）时�
 4. **数据参数用精确值**：宽泛词会撞竞速型 UI（多来源搜索分组按返回先后渲染）造成假失败；流程里 keyword/文件名等用精确值，换数据走 `--param` / use 条目字段，不改编排。
 5. **可复用的场景落步骤库**：同一应用的场景写成 `*.steps.json`（`requires` 串依赖、`params` 带默认或 `null` 必填），flow 只写 `use` 组合，放项目 `scripts/steps/` + `scripts/flows/` 随代码走。**新建 / 扩充步骤库前先提醒用户**：列出建议的步骤名 / 参数 / `requires` / 落点文件，用户确认后再写，不静默新建。
 6. **交付必带 HTML 报告**：验收 / 交付跑一律加 `--report`（`npm run smoke -- scripts/flows/<name>.json --report`，`--repeat 3` 同带；走 MCP 服务则 `smoke_run_flow({ flow, report: true })`），跑完把 `smoke-out/<需求|tmp>/<flow>/<name>.report.html` 连同 `smoke-out/<需求|tmp>/<flow>/<name>.json` 与截图一起交给用户；只给 JSON / 截图不给 HTML 报告视为没收尾。HTML 报告在场景表格前有判定标记：**通过**（`✓`，确定成功）/ **失败**（`✕`）/ **无法识别**（`?`：环境挡板、dry-run、stopped），场景详情不复述「通过」。
-7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果（**可以是测试给的模糊原文**，不要求精确文案），`expectedChecks` 写只读检查 op 数组——`assert`（内容级 `exists/hidden/text/contains/count`）、`evaluate`（自定义谓词，不满足 throw）、`request`（接口检查）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**。只写 `expected` 不给 `expectedChecks` 合法（仅预期说明，判定按 steps，HTML 标「未提供 expectedChecks」）。模糊预期处理：优先拆成具体可判定的内容级 `assert`（能从前端源码提取的文案/结构）；写法/状态类不确定的用 `evaluate` 或 `request`；仍无法落成检查的先和测试确认或记入待确定点，**不要硬编造精确文案**。报告 JSON 带 `description`（有写时）/ `expected` / `expectedChecks`，HTML 报告固定有「检查功能介绍」板块 + 带「是否通过」列的「用例预期结果」表（满足 / 未满足 + 逐条检查），无目标时提示在 flow 顶层补写。**有目标就拆多条 `expectedChecks`**（每条带 `label` / `message` 可读结论，多个检查项分条写，不要只写一条 `expected` 文本）；同时写 `description` 让报告列表「内容介绍」列说清这条在测什么（未写时回退 `expected` → 首条 `log` → 步骤摘要）。
+7. **用例预期结果提前写进 flow（`expected` / `expectedChecks`）**：flow 顶层 `expected` 写人可读的预期结果（**可以是测试给的模糊原文**，不要求精确文案），`expectedChecks` 写只读检查 op 数组——`assert`（内容级 `exists/hidden/text/contains/count`）、`evaluate`（自定义谓词，不满足 throw）、`request`（接口检查）；runner 在 steps 跑完后自动执行（`phase:'expected'`，计入 `steps[]` 与 `failedStep`），**全部通过才 `pass:true`**。只写 `expected` 不给 `expectedChecks` 合法（仅预期说明，判定按 steps，HTML 标「未提供 expectedChecks」）。模糊预期处理：优先拆成具体可判定的内容级 `assert`（能从前端源码提取的文案/结构）；写法/状态类不确定的用 `evaluate` 或 `request`；仍无法落成检查的先和测试确认或记入待确定点，**不要硬编造精确文案**。报告 JSON 带 `description`（有写时）/ `expected` / `expectedChecks`，HTML 报告固定有「检查功能介绍」板块 + 带「是否通过」列的「用例预期结果」表（满足 / 未满足 + 逐条检查），无目标时提示在 flow 顶层补写。**有目标就拆多条 `expectedChecks`**（每条带 `label` / `message` 可读结论，多个检查项分条写，不要只写一条 `expected` 文本）；同时写 `description` 让报告列表「内容介绍」列说清这条在测什么（未写时回退 `expected` → 首条 `log` → 步骤摘要）。写目标还有一层展示收益（V6）：功能验收表格「预期结果」列直出 `expected` 文本 + `✓/✕ 检查 N/N` 摘要，交付表格一眼能看到每个功能点的目标与检查通过面。
 
 ## 工作流：从源码生成一份 flow
 

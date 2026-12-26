@@ -381,3 +381,115 @@ test('报告页内联脚本均可解析（拼接不能因缺分号变成连续�
   assert.ok(scripts.length >= 2)
   for (const src of scripts) assert.doesNotThrow(() => new Function(src))
 })
+
+test('加载性能板块（perf 方案 F3）：带 perf 渲染指标格子 / 预算判定 / 最慢资源表 / 注记；无 perf 不渲染', () => {
+  const perf = {
+    budget: { loadMs: 3000 },
+    clockDistorted: false,
+    transferKBApprox: true,
+    navigations: [
+      { stepIndex: 2, url: 'http://127.0.0.1:9/login', ttfbMs: 41, fcpMs: 187, dclMs: 210, loadMs: 3412, lcpMs: 198, resourceCount: 23, transferKB: 812,
+        transferKBApprox: true,
+        slowest: [{ url: 'http://127.0.0.1:9/app.js', ms: 142, kb: 501, type: 'script' }],
+        violations: [{ metric: 'loadMs', budget: 3000, actual: 3412 }] },
+    ],
+  }
+  const html = renderRunReportHtml(baseReport({ pass: false, perf }))
+  assert.match(html, /data-perf-section="1"/)
+  assert.match(html, /加载性能/)
+  assert.match(html, /data-perf-nav="2"/)
+  assert.match(html, /data-perf-metric="loadMs"/)
+  assert.match(html, /✕ 超预算 1 项/)
+  assert.match(html, /loadMs：3412 &gt; budget 3000/)
+  assert.match(html, /最慢资源 top1/)
+  assert.match(html, /体积为近似口径/)
+  // 达标导航给 ✓ 达标 徽标（budget 存在时）
+  const okHtml = renderRunReportHtml(baseReport({ perf: { ...perf, navigations: [{ ...perf.navigations[0], loadMs: 265, violations: undefined }] } }))
+  assert.match(okHtml, /✓ 达标/)
+  assert.ok(!okHtml.includes('超预算'), '达标导航不渲染违规红标')
+  // 无 perf：板块整体不出现（旧报告零变化）
+  const noPerfHtml = renderRunReportHtml(baseReport())
+  assert.ok(!noPerfHtml.includes('data-perf-section'), '无 perf 的旧报告不渲染板块')
+})
+
+test('交互性能子块（perf V2 F-B）：格子 / 预算判定 / null 注记；旧 V1 报告（无 interaction 键）不渲染子块', () => {
+  const nav = { stepIndex: 0, url: 'http://127.0.0.1:9/page', ttfbMs: 41, fcpMs: 187, dclMs: 210, loadMs: 265, lcpMs: 198, resourceCount: 23, transferKB: 812 }
+  // 采到 interaction：CLS / INP / 长任务格子 + 超标红标
+  const html = renderRunReportHtml(baseReport({
+    pass: false,
+    perf: {
+      budget: { cls: 0.1, inpMs: 200 },
+      clockDistorted: false, transferKBApprox: false,
+      interaction: { cls: 0.35, inpMs: 480, longTasks: 2, violations: [{ metric: 'cls', budget: 0.1, actual: 0.35 }] },
+      navigations: [nav],
+    },
+  }))
+  assert.match(html, /data-perf-interaction="1"/)
+  assert.match(html, /data-perf-metric="cls"/)
+  assert.match(html, /data-perf-metric="inpMs"/)
+  assert.match(html, /交互性能/)
+  assert.match(html, /0\.35/)
+  assert.match(html, /480 ms/)
+  assert.match(html, /2 次/)
+  assert.match(html, /cls：0\.35 &gt; budget 0\.1/)
+  // 无真实交互：inpMs null 显示「—」
+  const noInpHtml = renderRunReportHtml(baseReport({
+    perf: { budget: { cls: 0.1 }, clockDistorted: false, transferKBApprox: false, interaction: { cls: 0, inpMs: null, longTasks: 0 }, navigations: [nav] },
+  }))
+  assert.match(noInpHtml, /data-perf-interaction="1"/)
+  // interaction null：渲染 null 注记（离屏 / 采集失败口径）
+  const nullHtml = renderRunReportHtml(baseReport({
+    perf: { budget: { cls: 0.1 }, clockDistorted: false, transferKBApprox: false, interaction: null, navigations: [nav] },
+  }))
+  assert.match(nullHtml, /data-perf-interaction="0"/)
+  assert.match(nullHtml, /未采到/)
+  // 旧 V1 报告（perf 无 interaction 键）：子块不渲染（旧产物零变化）
+  const v1Html = renderRunReportHtml(baseReport({
+    perf: { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: false, navigations: [nav] },
+  }))
+  assert.ok(!v1Html.includes('data-perf-interaction'), '旧 V1 报告不渲染交互子块')
+})
+
+test('节流署名（perf V2 F-A）：meta 行与性能板块注记署名档位；未声明不出现', () => {
+  const nav = { stepIndex: 0, url: 'http://127.0.0.1:9/page', ttfbMs: 412, fcpMs: 687, dclMs: 710, loadMs: 865, lcpMs: 698, resourceCount: 23, transferKB: 812 }
+  const html = renderRunReportHtml(baseReport({
+    throttle: { profile: 'slow-3g', latency: 400, download: 51200, upload: 51200 },
+    perf: { clockDistorted: false, transferKBApprox: false, interaction: { cls: 0, inpMs: null, longTasks: 0 }, navigations: [nav] },
+  }))
+  assert.match(html, /节流：<span class="mono">slow-3g：延迟 400ms \/ 下载 51200 B\/s \/ 上传 51200 B\/s<\/span>/)
+  assert.match(html, /节流仿真：/)
+  const cpuHtml = renderRunReportHtml(baseReport({
+    throttle: { profile: 'slow-3g', latency: 400, download: 51200, upload: 51200, cpu: 4 },
+    perf: { clockDistorted: false, transferKBApprox: false, interaction: null, navigations: [nav] },
+  }))
+  assert.match(cpuHtml, /CPU ×4/)
+  const offlineHtml = renderRunReportHtml(baseReport({
+    throttle: { profile: 'offline', offline: true, cpu: 2 },
+  }))
+  assert.match(offlineHtml, /offline/)
+  // 未声明 throttle：meta 行与注记都不出现
+  const plainHtml = renderRunReportHtml(baseReport())
+  assert.ok(!plainHtml.includes('节流'), '未声明 throttle 不署名')
+})
+
+test('过渡耗时板块（SPA软导航度量方案 F3）：带 transition 渲染 trigger / settleMs / settle 条件 / 预算判定；无 transition 不渲染', () => {
+  const transitions = [
+    { stepIndex: 1, trigger: '#route-btn (index 0)', settle: { selector: '.settings-panel' }, settleMs: 268 },
+    { stepIndex: 3, trigger: '#nav', settle: { quietMs: 500 }, settleMs: 2400, budget: 2000, violation: { budget: 2000, actual: 2400 } },
+    { stepIndex: 5, trigger: '#clock-btn', settle: { quietMs: 300 }, settleMs: 30, clockDistorted: true, budget: 1000 },
+  ]
+  const html = renderRunReportHtml(baseReport({ pass: false, transitions }))
+  assert.match(html, /data-transitions-section="1"/)
+  assert.match(html, /过渡耗时/)
+  assert.match(html, /data-transition-step="1"/)
+  assert.match(html, /data-transition-step="3"/)
+  assert.match(html, /settle: selector \.settings-panel/)
+  assert.match(html, /settle: quietMs 500/)
+  assert.match(html, /✕ 超预算/)
+  assert.match(html, /✓ 达标/)
+  assert.match(html, /2400 &gt; budget/)
+  assert.match(html, /假时钟失真/)
+  // 无 transition：板块整体不出现（旧报告零变化）
+  const noTrHtml = renderRunReportHtml(baseReport())
+  assert.ok(!noTrHtml.includes('data-transitions-section'), '无 transition 的旧报告不渲染板块')
+})

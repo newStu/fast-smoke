@@ -1,0 +1,34 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-continue",
+  "target": "testbed",
+  "expected": "mock action continue（V4 F1）：/api/list 延迟 200ms 后透传真实后端，数据照常渲染且响应体是真实数据",
+  "steps": [
+    {
+      "op": "mock",
+      "urlPattern": "/api/list",
+      "action": "continue",
+      "delayMs": 200
+    },
+    {
+      "op": "click",
+      "target": "#dep-btn"
+    },
+    {
+      "op": "wait",
+      "target": "text=detail:detail-7"
+    },
+    {
+      "op": "apiAssert",
+      "urlPattern": "/api/list",
+      "responseJson": {
+        "items": [
+          {
+            "id": 7
+          }
+        ]
+      }
+    }
+  ]
+}

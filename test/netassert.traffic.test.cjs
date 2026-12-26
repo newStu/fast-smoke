@@ -45,6 +45,46 @@ test('planMockResponse：基础 / delayMs / sequence 按命中次序超出沿用
   assert.deepEqual(planMockResponse(failTimes, 2).json, { ok: 1 })
 })
 
+test('planMockResponse（V4 F1）：occurrence 门只接管目标次序、continue 透传不改体', () => {
+  const occ = { urlPattern: '/api/echo', occurrence: 2, action: 'fulfill', json: { q: 'second' } }
+  assert.deepEqual(planMockResponse(occ, 0), { action: 'passthrough', status: 200, delayMs: 0 }, '第 1 次命中放行')
+  assert.deepEqual(planMockResponse(occ, 1), { action: 'fulfill', status: 200, json: { q: 'second' }, delayMs: 0 }, '第 2 次命中接管')
+  assert.deepEqual(planMockResponse(occ, 3), { action: 'passthrough', status: 200, delayMs: 0 }, '第 4 次命中放行')
+  assert.deepEqual(planMockResponse({ urlPattern: '/api/x', action: 'fulfill', json: { ok: 1 }, occurrence: 1 }, 0).action, 'fulfill', 'occurrence 1 等价不带')
+
+  const cont = { urlPattern: '/api/list', action: 'continue', delayMs: 200 }
+  assert.deepEqual(planMockResponse(cont, 0), { action: 'continue', status: 200, delayMs: 200 }, 'continue 携带延迟')
+  assert.equal('json' in planMockResponse(cont, 0), false, 'continue 不携带响应体')
+
+  const seqCont = { urlPattern: '/api/x', sequence: [{ action: 'continue', delayMs: 50 }, { action: 'abort' }] }
+  assert.deepEqual(planMockResponse(seqCont, 0), { action: 'continue', status: 200, delayMs: 50 })
+  assert.deepEqual(planMockResponse(seqCont, 1), { action: 'abort', status: 200, delayMs: 0 })
+})
+
+test('describeMockRule（V4 F1）：匹配面字段只记形状，值不进报告', () => {
+  const rule = describeMockRule({ urlPattern: '/api/x', action: 'continue', method: 'post', occurrence: 2, headers: { 'x-token': 'secret' }, query: { id: '7' } })
+  assert.equal(rule.method, 'POST')
+  assert.equal(rule.occurrence, 2)
+  assert.equal(rule.hasHeaders, true)
+  assert.equal(rule.hasQuery, true)
+  assert.equal(JSON.stringify(rule).includes('secret'), false, '头原值不进摘要')
+  assert.equal(JSON.stringify(rule).includes('x-token'), false, '头名不进摘要')
+})
+
+test('evaluateApiAssert query 条件（V4 F1）：参数缺失 / 值不同都记 mismatch（side request）', () => {
+  const exchanges = [
+    { seq: 1, url: 'http://h/api/detail?id=7&src=list', method: 'GET', finished: true, responseStatus: 200, requestHeaders: {}, responseHeaders: {}, captureErrors: [] },
+    { seq: 2, url: 'http://h/api/detail?id=1', method: 'GET', finished: true, responseStatus: 200, requestHeaders: {}, responseHeaders: {}, captureErrors: [] },
+    { seq: 3, url: 'http://h/api/detail', method: 'GET', finished: true, responseStatus: 200, requestHeaders: {}, responseHeaders: {}, captureErrors: [] },
+  ]
+  const res = evaluateApiAssert(exchanges, { urlPattern: '/api/detail', query: { id: '7' } })
+  assert.equal(res.matched, 3, 'query 是断言条件不是候选过滤')
+  assert.equal(res.passed, 1)
+  const missing = res.candidates.find((c) => c.entrySeq === 3)
+  assert.equal(missing.mismatches[0].path, 'query.id')
+  assert.equal(missing.mismatches[0].side, 'request')
+})
+
 test('describeMockRule：摘要形状（不落 json 原值）', () => {
   const rule = describeMockRule({ urlPattern: '/api/x', action: 'fulfill', status: 201, delayMs: 50, json: { big: 'secret' }, sequence: [1, 2], failTimes: 1, bodyFile: 'a.json' })
   assert.equal(rule.urlPattern, '/api/x')
@@ -204,4 +244,18 @@ test('flowScan：隐式捕获规则只含 apiAssert / paramDep（apiCapture 按�
   assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'click', target: '#a' }, { op: 'request', urlPattern: '/x', atLeast: 1 }] }), false)
   assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'request', urlPattern: '/x', count: 2 }] }), true)
   assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'mock', urlPattern: '/x', action: 'fulfill', delayMs: 10 }] }), true)
+})
+
+test('planMockResponse hold（V4 F2）：命中挂起，occurrence 门先于 hold，describeMockRule 带 id', () => {
+  assert.deepEqual(planMockResponse({ urlPattern: '/api/x', action: 'hold', id: 'hold-1' }, 0), { action: 'hold', status: 200, delayMs: 0 })
+  // occurrence 门：非目标次序放行，目标次序挂起
+  assert.deepEqual(planMockResponse({ urlPattern: '/api/x', action: 'hold', id: 'h', occurrence: 2 }, 0).action, 'passthrough')
+  assert.deepEqual(planMockResponse({ urlPattern: '/api/x', action: 'hold', id: 'h', occurrence: 2 }, 1).action, 'hold')
+  const rule = describeMockRule({ urlPattern: '/api/x', action: 'hold', id: 'hold-1' })
+  assert.equal(rule.id, 'hold-1')
+  assert.equal(rule.action, 'hold')
+  // flowUsesNetworkAssertions：hold mock 与 mockRelease 都触发网络板块
+  assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'mock', urlPattern: '/api/x', action: 'hold', id: 'h' }] }), true)
+  assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'mockRelease', id: 'h' }] }), true)
+  assert.equal(flowUsesNetworkAssertions({ steps: [{ op: 'mock', urlPattern: '/api/x', action: 'fulfill', json: {} }] }), false)
 })

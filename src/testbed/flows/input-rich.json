@@ -1,0 +1,26 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "input-rich",
+  "target": "testbed",
+  "viewport": { "width": 1280, "height": 720 },
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "wait", "target": "#rich-input", "state": "visible", "timeout": 2000 },
+    { "op": "evaluate", "js": "() => { window.__richEvents = []; const el = document.querySelector('#rich-input'); el.addEventListener('input', () => { window.__richEvents.push(el.textContent); }); return 'listener-ready'; }", "save": "listener" },
+    { "op": "log", "message": "三态一：input+typeDelay 在空富文本上逐字输入（默认清空分支走键盘兜底，空内容无副作用）" },
+    { "op": "input", "target": "#rich-input", "value": "abc", "typeDelay": 15 },
+    { "op": "evaluate", "js": "() => { const el = document.querySelector('#rich-input'); const ev = window.__richEvents || []; if (el.textContent !== 'abc') throw new Error('expected abc, got ' + JSON.stringify(el.textContent)); if (ev.length !== 3 || ev[0] !== 'a' || ev[1] !== 'ab' || ev[2] !== 'abc') throw new Error('not char-by-char: ' + JSON.stringify(ev)); return 'type-ok'; }", "save": "typeProbe" },
+    { "op": "log", "message": "三态二：clear:false 在富文本末尾追加（键盘置尾逐字敲，不读现值拼接）" },
+    { "op": "input", "target": "#rich-input", "value": "de", "typeDelay": 10, "clear": false },
+    { "op": "evaluate", "js": "() => { const el = document.querySelector('#rich-input'); const ev = window.__richEvents || []; if (el.textContent !== 'abcde') throw new Error('expected abcde, got ' + JSON.stringify(el.textContent)); if (ev.length !== 5 || ev[3] !== 'abcd' || ev[4] !== 'abcde') throw new Error('append not char-by-char at end: ' + JSON.stringify(ev)); return 'append-ok'; }", "save": "appendProbe" },
+    { "op": "log", "message": "三态三：type 默认清空分支在富文本上全选删除后重输（inputValue 报错路径）" },
+    { "op": "evaluate", "js": "() => { window.__richEvents = []; return 'reset-events'; }", "save": "reset" },
+    { "op": "type", "target": "#rich-input", "value": "xy", "delay": 10 },
+    { "op": "evaluate", "js": "() => { const el = document.querySelector('#rich-input'); const ev = window.__richEvents || []; if (el.textContent !== 'xy') throw new Error('expected xy after keyboard clear, got ' + JSON.stringify(el.textContent)); if (ev.length !== 3 || ev[0] !== '' || ev[1] !== 'x' || ev[2] !== 'xy') throw new Error('keyboard clear should emit one empty input event then retype: ' + JSON.stringify(ev)); return 'clear-retype-ok'; }", "save": "clearProbe" },
+    { "op": "log", "message": "附带回归：fill 整段路径在富文本上照常工作（fill 原生支持 contenteditable）" },
+    { "op": "input", "target": "#rich-input", "value": "re-filled" },
+    { "op": "evaluate", "js": "() => { const el = document.querySelector('#rich-input'); if (el.textContent !== 're-filled') throw new Error('expected re-filled, got ' + JSON.stringify(el.textContent)); return 'fill-ok'; }", "save": "fillProbe" },
+    { "op": "assert", "target": "#rich-input", "exists": true }
+  ]
+}

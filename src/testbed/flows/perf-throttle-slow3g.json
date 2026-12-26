@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "perf-throttle-slow3g",
+  "target": "testbed",
+  "throttle": { "profile": "slow-3g" },
+  "perf": true,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "assert", "target": "#title", "exists": true }
+  ]
+}

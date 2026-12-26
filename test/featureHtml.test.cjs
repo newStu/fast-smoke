@@ -159,7 +159,7 @@ test('功能详情：验收表格两行可点选 + 下方两套功能点面板�
   assert.match(html, /class="detail flow-desc">流程说明：MCP 服务器视图/)
   assert.match(html, /data-search="[^"]*mcp 服务器视图/)
   assert.match(html, /id="colFilterBtn"/)
-  assert.equal((html.match(/input type="checkbox" data-col="\d"/g) || []).length, 8)
+  assert.equal((html.match(/input type="checkbox" data-col="\d"/g) || []).length, 9)
   assert.match(html, /table\.feature-table/)
   assert.match(html, /emptyRow\.hidden = !\(q && shown === 0\)/)
   assert.match(html, /td\.colSpan = Math\.max\(1, visible - 1\)/)
@@ -171,4 +171,68 @@ test('功能详情：验收表格两行可点选 + 下方两套功能点面板�
   const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1])
   assert.ok(scripts.length >= 2)
   for (const src of scripts) assert.doesNotThrow(() => new Function(src))
+})
+
+// ---------- V5：功能报告自动聚合（missing 缺失点呈现） ----------
+
+test('feature 报告：missing 清单 → 「尚未跑冒烟」注记行 + 待跑 chip；功能点计数不含缺失', () => {
+  const html = renderFeatureReportHtml(
+    { name: 'A功能' },
+    [{ file: 'point-1', title: '功能点1', report: passReport('point-1') }],
+    { missing: ['point-2', 'point-3'] },
+  )
+  assert.match(html, /class="chip">待跑 <span class="mono">2<\/span>/)
+  assert.match(html, /class="feature-note-row feature-missing-row"[^>]*>.*尚未跑冒烟/s)
+  assert.match(html, /<li>point-2<\/li><li>point-3<\/li>/)
+  // 功能点 chip 仍只计已聚合的
+  assert.match(html, /功能点 <span class="mono">1<\/span>/)
+})
+
+test('feature 报告：不传 missing 渲染零变化（无注记行、无待跑 chip）', () => {
+  const html = renderFeatureReportHtml(
+    { name: 'A功能' },
+    [{ file: 'point-1', report: passReport('point-1') }],
+  )
+  assert.doesNotMatch(html, /尚未跑冒烟/)
+  assert.doesNotMatch(html, /feature-missing-row/)
+  assert.doesNotMatch(html, /待跑 </)
+})
+
+// ---------- V6：验收表格「预期结果」列 ----------
+
+test('feature 报告：预期结果列——expected 文本 + 检查摘要 ✓ N/N，进搜索文本', () => {
+  const withChecks = passReport('point-1', {
+    expected: '点保存后提示已保存且重开回显',
+    steps: [
+      { index: 0, op: 'goto', ok: true, ms: 1, detail: '', phase: 'steps' },
+      { index: 1, op: 'assert', ok: true, ms: 1, detail: '回显正确', phase: 'expected', label: '重开回显一致' },
+      { index: 2, op: 'assert', ok: true, ms: 1, detail: '提示出现', phase: 'expected', label: '保存提示' },
+    ],
+  })
+  const html = renderFeatureReportHtml(
+    { name: 'A功能', pending: ['待定项占位'] },
+    [{ file: 'point-1', title: '功能点1', report: withChecks }],
+  )
+  assert.match(html, /<th>功能点介绍<\/th><th>预期结果<\/th><th>冒烟问题<\/th>/)
+  assert.match(html, /data-label="预期结果">点保存后提示已保存且重开回显<div class="detail">✓ 检查 <span class="mono">2\/2<\/span><\/div>/)
+  assert.match(html, /搜索功能点名称 \/ 介绍 \/ 预期结果/)
+  // 预期结果进行搜索文本
+  assert.match(html, /data-search="[^"]*点保存后提示已保存且重开回显/)
+  // 注记行 colspan 跟随 9 列
+  assert.match(html, /colspan="8"/)
+})
+
+test('feature 报告：预期结果列——检查有失败显示 ✕，无 expected 且无检查给「—」', () => {
+  const partial = passReport('point-1', {
+    steps: [
+      { index: 0, op: 'assert', ok: true, ms: 1, detail: '', phase: 'expected', label: 'a' },
+      { index: 1, op: 'assert', ok: false, ms: 1, detail: '', phase: 'expected', label: 'b' },
+    ],
+  })
+  const html = renderFeatureReportHtml({ name: 'A功能' }, [
+    { file: 'point-1', report: partial },
+    { file: 'point-2', report: passReport('point-2') },
+  ])
+  assert.match(html, /✕ 检查 <span class="mono">1\/2<\/span>/)
+  assert.match(html, /data-label="预期结果"><span class="detail">—<\/span>/)
 })

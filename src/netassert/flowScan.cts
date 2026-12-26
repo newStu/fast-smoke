@@ -42,12 +42,13 @@ function flowUsesTrafficCapture(flow: any): boolean {
   return opListsOf(flow).some((op) => op.op === 'apiCapture' || op.op === 'apiAssert' || op.op === 'paramDep')
 }
 
-/** flow 是否使用网络断言能力（V3 R2/R4）：旧 flow 报告不带 requestSequence、HTML 不渲染网络板块。 */
+/** flow 是否使用网络断言能力（V3 R2/R4 + V4 F2 竞态线）：旧 flow 报告不带 requestSequence、HTML 不渲染网络板块。 */
 function flowUsesNetworkAssertions(flow: any): boolean {
   for (const op of opListsOf(flow)) {
-    if (op.op === 'apiCapture' || op.op === 'apiAssert' || op.op === 'order' || op.op === 'forbid' || op.op === 'paramDep') return true
+    if (op.op === 'apiCapture' || op.op === 'apiAssert' || op.op === 'order' || op.op === 'forbid' || op.op === 'paramDep' || op.op === 'responseOrder') return true
     if (op.op === 'request' && (op.count !== undefined || op.atMost !== undefined || op.not !== undefined)) return true
-    if (op.op === 'mock' && (op.delayMs !== undefined || op.sequence !== undefined || op.failTimes !== undefined)) return true
+    if (op.op === 'mock' && (op.delayMs !== undefined || op.sequence !== undefined || op.failTimes !== undefined || op.action === 'hold')) return true
+    if (op.op === 'mockRelease') return true
   }
   return false
 }

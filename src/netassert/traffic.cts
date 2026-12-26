@@ -145,6 +145,7 @@ export interface ApiAssertSpec {
   requestContains?: string
   headers?: Record<string, unknown>
   requestHeaders?: Record<string, unknown>
+  query?: Record<string, string>
   timeout?: number
 }
 
@@ -187,6 +188,21 @@ function urlMatches(pattern: string, url: string): boolean {
   return String(url).includes(raw)
 }
 
+/** URL query 参数子集断言（V4 F1）：期望的每个参数键值全等（字符串化），缺失或值不同都记 mismatch（side: request）。 */
+function matchQueryParams(url: string, expected: Record<string, unknown>): Mismatch[] {
+  const mismatches: Mismatch[] = []
+  const raw = String(url || '')
+  const qIdx = raw.indexOf('?')
+  const params = new URLSearchParams(qIdx < 0 ? '' : raw.slice(qIdx + 1))
+  for (const key of Object.keys(expected)) {
+    const expectedValue = String(expected[key])
+    const actual = params.get(key)
+    if (actual === null) mismatches.push({ path: 'query.' + key, kind: 'value-mismatch', expected: expectedValue, actual: null })
+    else if (actual !== expectedValue) mismatches.push({ path: 'query.' + key, kind: 'value-mismatch', expected: expectedValue, actual })
+  }
+  return mismatches
+}
+
 /** 评估单条候选流量对 apiAssert 全部断言条件的满足情况（返回 mismatch 列表，空 = 通过）。
  * 每个 mismatch 带 side 标注（headers / requestHeaders / request / response），契约文档按侧着色用。 */
 function evaluateExchangeAgainstSpec(exchange: TrafficExchange, spec: ApiAssertSpec): { mismatches: Mismatch[]; captureError?: string } {
@@ -201,6 +217,9 @@ function evaluateExchangeAgainstSpec(exchange: TrafficExchange, spec: ApiAssertS
   }
   if (spec.requestHeaders !== undefined) {
     push('requestHeaders', matchHeaders(exchange.requestHeaders, spec.requestHeaders as Record<string, unknown>, 'requestHeaders'))
+  }
+  if (spec.query !== undefined) {
+    push('request', matchQueryParams(exchange.url, spec.query as Record<string, unknown>))
   }
   if (spec.requestJson !== undefined) {
     if (exchange.requestBodyText == null) {

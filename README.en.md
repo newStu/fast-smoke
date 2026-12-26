@@ -85,6 +85,8 @@ npx smoke-report
 
 Artifacts are organized **one requirement per folder** (V2): the flow's source location declares its ownership — flows under `scripts/flows/<requirement-slug>/<flow>.json` write to `smoke-out/<requirement-slug>/<flow>/`, while flows at the `scripts/flows/` root are temporary and write to `smoke-out/tmp/<flow>/`. Each flow folder keeps report JSON `<name>.json`, `<name>.report.html`, `<name>.live.jsonl`, `final.png` and screenshots / trace / video; flows using `apiCapture` / `apiAssert` also keep API contract docs `<name>.api.json` + `<name>.api.html` in the same flow folder (the output root is no longer scattered; `--report-name` only changes the base name inside the folder; legacy flat and V1 one-page-per-folder artifacts stay readable).
 
+**Automatic feature report aggregation (V5)**: when a flow run with `--report` belongs to a feature manifest (a `<slug>.feature.json` in the same requirement subfolder whose `points` reference the flow), the run automatically regenerates `smoke-out/<slug>/<slug>.feature.html` when it finishes — run flows one by one and the feature report stays current; after the last flow it is ready for delivery. Points that have not been run yet are skipped leniently and shown as "not yet run" in the report (not counted in the point total); aggregation failures only warn on stderr and never change the run exit code; pass `--no-feature-report` to opt out. The manual aggregator `bin/feature.cjs` (and MCP `smoke_feature_report`) keeps strict all-points-present semantics: any missing report exits 1, for pre-delivery verification.
+
 **View the report list**: `npx smoke-report` starts the local read-only report list server (loopback `127.0.0.1` only, serving `smoke-out/`; the dashboard-style list has a "content intro" column — `description` → `expected` → first `log` / step-summary fallback — with links into single reports / screenshots / videos). Without a server, generate a static dashboard via `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` and open `dashboard.html`, or open a single `smoke-out/<flow>/<name>.report.html`; in an MCP client, `pageBaseUrl` returned by any tool is the same report server.
 
 **No source, only a deployed test environment?** Drop a flow in any empty directory and use the remote line:
@@ -98,7 +100,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 Reports are self-contained HTML (dual theme, no external assets); `npx smoke-report` / MCP `pageBaseUrl` / static `dashboard.html` render the same pages:
 
 - **Report list**: grouped by project and by feature (flows registered in `*.feature.json` manifests — at the flows root or inside requirement subfolders — appear under a feature header — name, count and link to the feature report), with a content-intro column (`description` → `expected` → first `log` / step-summary fallback); click a run row for that run's step details.
-- **Feature detail** (V2 requirement manifest `smoke-out/<slug>/<slug>.feature.html`; V1-compatible manifests keep `smoke-out/<feature>/<feature>.feature.html`; details live in each flow's artifact folder): the acceptance table shows problems / fix status / pending columns right up top (auto-extracted + manifest notes); a name/description search box and a column-visibility menu sit above the table; clicking a point row switches the steps / checks panel below it, and "View details" opens the single report whose back button returns to the feature detail.
+- **Feature detail** (V2 requirement manifest `smoke-out/<slug>/<slug>.feature.html`; V1-compatible manifests keep `smoke-out/<feature>/<feature>.feature.html`; details live in each flow's artifact folder): the acceptance table shows expected result / problems / fix status / pending columns right up top (expected result = the flow's `expected` goal text + a `✓ checks N/N` summary, "—" when the flow declares none; issues auto-extracted + manifest notes); a name/description/expected-result search box and a column-visibility menu sit above the table; clicking a point row switches the steps / checks panel below it, and "View details" opens the single report whose back button returns to the feature detail.
 - **Single-run report detail**: a fixed "check feature intro" section plus a check table with a "pass?" column (`expected` / `expectedChecks`); multiple reports of the same flow (multi-env / repeated runs) share one page with row switching; network `order` checks use a dedicated "request order requirements" table; the step details section can be collapsed / expanded (expanded by default).
 
 | ![Report list: feature grouping and content intro](docs/images/report-list.png) | ![Feature report: problems / fix status / pending columns with search and column filter](docs/images/feature-report.png) | ![Single-run report detail: check intro, pass column, collapsible step details](docs/images/report-detail.png) |
@@ -126,7 +128,7 @@ Reports are self-contained HTML (dual theme, no external assets); `npx smoke-rep
 }
 ```
 
-Common ops: `goto` · `click` · `move` · `input` · `type` · `key` · `selectOption` · `upload` · `assert` · `wait` · `waitGone` · `scroll` · `evaluate` · `request` · `mock` · `apiCapture` · `apiAssert` · `screenshot` · `setViewport` · `sleep` · `log`. `${var}` interpolation comes from an earlier `evaluate.save`, step-library params, or `--param`.
+Common ops: `goto` · `click` · `move` · `input` · `type` · `key` · `selectOption` · `upload` · `assert` · `wait` · `waitGone` · `scroll` · `evaluate` · `request` · `mock` · `mockRelease` · `apiCapture` · `apiAssert` · `clockInstall` · `clockFastForward` · `clockRunFor` · `clockPauseAt` · `clockResume` · `addInitScript` · `screenshot` · `setViewport` · `sleep` · `log`. `${var}` interpolation comes from an earlier `evaluate.save`, step-library params, or `--param`. Input ops (`input` / `type`) also support contenteditable rich text: `typeDelay` types char-by-char, `clear:false` appends at the end, and the default clear is a keyboard select-all + delete.
 
 Selector priority: `text=Button label` → `data-testid` → stable CSS class. The flow-level `description` feeds the report's content-intro column; fallback order is `expected` → first `log` → step summary.
 
@@ -135,12 +137,15 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 | Capability | How to use |
 | --- | --- |
 | Step library | Developers publish reusable nodes in `scripts/steps/*.steps.json`; flows just write `{ "use": "step-name" }`. `--list-steps` lists nodes, `--require-steps` is the test guard |
-| Network assertions | In `expectedChecks`: request order `order` / forbidden request `forbid` / parameter dependency `paramDep`; API contracts via `apiCapture` + `apiAssert` (Ajv JSON + header / text); `request` count assertions; `mock` delay and per-hit branching |
+| Network assertions | In `expectedChecks`: request order `order` / forbidden request `forbid` / parameter dependency `paramDep`; concurrent out-of-order completion via `responseOrder` (overlapping in-flight, alongside `order`'s dependency order); API contracts via `apiCapture` + `apiAssert` (Ajv JSON + header / query / text); `request` count assertions; `mock` delay and per-hit branching, `method` / `occurrence` / `headers` / `query` precise matching, `continue` pass-through to the real backend, `hold` / `mockRelease` suspend and release; fake clock `clock*` ops + flow-level `clock.install` (deterministic polling) |
 | Params / headers | `--param k=v` feeds `${var}` interpolation; `--header "Name: value"` injects request headers (reports keep names only, values `***`) |
 | Environment config | Drop `smoke-env.json` at the project root with `baseUrl` / `headers` / `storageState` / `params`; reference variables via `env:<NAME>`; `envFiles` reuse the project's existing dotenv; switch with `--env <profile>` / `--env-file` |
 | Multi-env reports | `--report-name` / `--env-label` / `--out-dir` give reports an environment identity — same flow, independent reports per environment |
 | Inside an iframe | Locating ops and `request` assertions accept a `frame` field (a flow-level `frame` sets the default); failure diagnostics carry per-frame summaries |
 | Scenario types | Declare `scenarioType` at flow level (inferred from ops when omitted); `expectedChecks` entries accept `label` / `message` readable conclusions |
+| Load performance | Flow-level `perf`: `true` collects only (TTFB / FCP / DCL / LCP / load / resource count / transfer size + slowest topN); write `budget` (e.g. `{ "loadMs": 3000 }`) to turn load metrics into assertions — violations fail that goto step (exit 1); the report shows a "load performance" section per navigation, median under `--repeat` |
+| Transition timing | `transition` op explicitly brackets one soft navigation / interaction transition (SPA route switches have no navigation entry, `perf` cannot cover them): at least one of `settle.quietMs` (quiet window) / `settle.selector` (settle anchor); `budget.settleMs` exceeded fails that step (exit 1); the report shows a "transition timing" section per transition, median under `--repeat` |
+| Pre-navigation injection | Flow-level `initScripts: ["<inline js or file path>"]` or the `addInitScript` op: runs in the page's main world before every navigation (survives `goto` reloads) — replacing `setTimeout` / `Date` / `fetch` or installing test stubs takes effect before the app's first script runs |
 | Screenshot stabilization | Captures wait for fonts / finite animations (≤1.5s) and reset programmatic scrolling; longer animations need an explicit `wait` in the flow |
 
 ## Common Commands
@@ -149,8 +154,8 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 | --- | --- |
 | `npm run smoke -- scripts/flows/<name>.json` | Normal run (batch) |
 | `... --dry-run` | Find targets without dispatching — fast selector check while writing flows |
-| `... --report` | Self-contained HTML report (inside the flow's artifact folder) |
-| `... --report-style data-table` | Smoke results data-table style: one clean table + column manager (hide / reorder / rename in-page); select-all and paste straight into online docs |
+| `... --report` | Self-contained HTML report (inside the flow's artifact folder) + sibling data table `.report.table.html`, cross-linked (V2) |
+| `... --report-style data-table` | Smoke results data-table style: one clean table + column manager (hide / reorder / rename in-page) + copy dialog ("copy" button → pick / drag-reorder columns → straight to the clipboard for this copy only); select-all and paste straight into online docs |
 | `... --report-name <name> --env-label <label> --out-dir <dir>` | Report name, environment label and output directory (independent reports per environment) |
 | `... --repeat 3` | Run 3 times and compare verdicts (flakiness check) |
 | `... --trace` | Write `trace.zip` (replay with `npx playwright show-trace`) |
@@ -160,10 +165,12 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 | `... --param k=v` / `--header "Name: value"` | Runtime params / injected context request headers (reports keep names only, values `***`) |
 | `... --env <profile>` / `--env-file <file>` / `--no-env` | Environment profile / reuse existing project dotenv / disable auto-discovery |
 | `... --steps <file>` / `--require-steps` / `--list-steps` | Explicit step libraries / test guard / list available nodes |
+| `... --probe <flow.json>` | Scenario probe: borrow the flow's baseUrl to scan a page (connection info only, steps not executed; artifacts under `smoke-out/probe/`) |
 | `... --storage-state <file|env:NAME>` / `--save-state <file>` | Inject / save login state |
 | `... --keep` | Keep browser / Electron process after the run for debugging |
-| `npx smoke-init` / `npx smoke-skill` | Scaffold + install skill by project footprint / manage the skill (`--target` / `--skills-dir` / `--print` / `--force`) |
-| `node node_modules/fast-smoke/dist/bin/feature.cjs <feature>.feature.json` | Aggregate multiple flows into a feature report |
+| `npx smoke-probe --url <url>` | Scenario probe: discover what is testable on a page (14 patterns + selector suggestions + recipe node library, for AI cold-start flow writing) |
+| `npx smoke-init` / `npx smoke-skill` | Scaffold + install skills by project footprint (two skills: smoke-flow + smoke-case) / manage skills (`--target` / `--skills-dir` / `--print` / `--force`) |
+| `node node_modules/fast-smoke/dist/bin/feature.cjs <feature>.feature.json` | Aggregate multiple flows into a feature report (manual full aggregation / delivery check; running a manifest flow with `--report` aggregates automatically) |
 | `node node_modules/fast-smoke/dist/bin/dashboard.cjs` | Aggregate all project smoke-outs into a dashboard |
 
 ## Reading failures
@@ -174,7 +181,9 @@ Advanced capabilities (details in the [guide](https://github.com/newStu/fast-smo
 
 ## For AI
 
-**1. Install the skill (automatic on `npm i -D fast-smoke`)**: the postinstall detects the project's client footprint — `.claude/` gets the full skill at `.claude/skills/smoke-flow/`; `AGENTS.md` / `.cursor/` / Copilot / `GEMINI.md` get a pointer block aimed at the packaged skill; nothing detected → defaults to Claude Code. Manage manually with `npx smoke-skill` (`--target` / `--skills-dir` / `--print` / `--force`).
+**1. Install the skill (automatic on `npm i -D fast-smoke`)**: the postinstall detects the project's client footprint — `.claude/` gets the full skills at `.claude/skills/` (**two**: `smoke-flow` for execution & contract, `smoke-case` for case design — scenario probe → recipe node composition cold-start); `AGENTS.md` / `.agents/` additionally get the full copies under `.agents/skills/` plus a pointer block; `.cursor/` / Copilot / `GEMINI.md` get a pointer block aimed at the packaged skill; nothing detected → defaults to Claude Code. Manage manually with `npx smoke-skill` (`--target` / `--skills-dir` / `--print` / `--force`).
+
+**1.5 Scenario probe (AI cold-start for flow writing)**: `npx smoke-probe --url <page>` read-only scans (no clicks, no navigation) and outputs a testable-scenario list — 14 patterns (inputs / rich text / select / tabs / dialogs / upload / form validation / tables / lazy lists / search debounce / date / checkbox groups / pagination / polling), each with confidence and selector suggestions (text= → testid → id → attribute-disambiguated CSS with in-page uniqueness verification), plus 24 built-in recipes materialized into step-library nodes (`smoke-out/probe/<host>-<slug>.steps.json`, real selectors baked in, first dataset row as default). The AI reads only the `nodes` index in probe.json, composes `use` sequences in the flow, and references the library via `--steps`; probe conclusions are **suggestions** — medium / low confidence must be verified with `--dry-run` first.
 
 **2. Connect MCP (optional, recommended)**:
 

@@ -315,3 +315,50 @@ test('renderNetworkSectionHtml：order 检查走专门的请求顺序要求表�
   assert.doesNotMatch(orderOnly, /data-net-checks-table="1"/)
   assert.match(orderOnly, /✓ 通过/)
 })
+
+test('buildRequestSequence held 条目（V4 F2）：held/heldId/released 透传，HTML 挂起徽章黄 / 未释放红', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/mock-target', method: 'GET', status: 200, ts: 100, finishedAt: 200, held: true, heldId: 'hold-a', released: true, releasedBy: 'hold-a' },
+      { seq: 2, url: 'http://h/api/mock-target', method: 'GET', status: null, ts: 300, finishedAt: null, held: true, heldId: 'hold-b', released: false, releasedBy: 'hold-b' },
+    ],
+    mocks: [{ urlPattern: '/api/mock-target', action: 'hold', id: 'hold-a', hits: 1 }],
+  })
+  assert.equal(seq.entries[0].held, true)
+  assert.equal(seq.entries[0].heldId, 'hold-a')
+  assert.equal(seq.entries[0].released, true)
+  assert.equal(seq.entries[0].releasedBy, 'hold-a')
+  assert.equal(seq.entries[1].released, false)
+  assert.equal(seq.mocks[0].id, 'hold-a')
+  const html = renderNetworkSectionHtml(seq)
+  assert.ok(html.includes('挂起→已释放'), '已释放黄色徽章')
+  assert.ok(html.includes('未释放'), '未释放红色徽章')
+  // 非 held 条目无徽章
+  const plain = buildRequestSequence({ entries: [{ seq: 1, url: 'http://h/api/a', method: 'GET', status: 200, ts: 1, finishedAt: 2 }] })
+  assert.ok(!renderNetworkSectionHtml(plain).includes('挂起→已释放'))
+})
+
+test('responseOrder 检查（V4 F5）：违规高亮 + 要求列展示锚点与令牌', () => {
+  const seq = buildRequestSequence({
+    entries: [
+      { seq: 1, url: 'http://h/api/detail?id=1', method: 'GET', status: 200, ts: 100, finishedAt: 200 },
+      { seq: 2, url: 'http://h/api/list-slow', method: 'GET', status: 200, ts: 120, finishedAt: 300 },
+    ],
+    checks: [{
+      op: 'responseOrder',
+      ok: false,
+      expected: { first: { urlPattern: '/api/detail' }, second: { urlPattern: '/api/list-slow' }, expect: ['second-finishes-before-first'] },
+      actual: {
+        first: { seq: 1, ts: 100, finishedAt: 200, url: 'http://h/api/detail?id=1' },
+        second: { seq: 2, ts: 120, finishedAt: 300, url: 'http://h/api/list-slow' },
+        violations: [{ kind: 'response-order-violated', token: 'second-finishes-before-first', detail: 'x' }],
+      },
+    }],
+  })
+  const html = renderNetworkSectionHtml(seq)
+  assert.ok(html.includes('responseOrder 违规'), '违规高亮')
+  assert.ok(html.includes('second-finishes-before-first'), '令牌进要求列')
+  const marks = violationMarksOf(seq.checks[0])
+  assert.equal(marks.length, 1)
+  assert.match(marks[0].label, /responseOrder 违规/)
+})

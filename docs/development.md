@@ -26,7 +26,7 @@ npm run build        # 构建 dist/（pretest 会自动跑）
 npm test             # node --test --test-concurrency=10（392+ 项：真 Edge testbed + 协议层 + live + CLI）
 npm run typecheck    # tsc -p tsconfig.json（types-test/consumer.ts 类型冒烟）
 npm pack --dry-run   # 查看发布包内容
-npm run skill:sync   # skill 契约改动后一键同步：build → npm pack → 遍历项目根装本版 tgz（--no-save）+ install-skill --target claude --force 重装已装副本（缺省 = workspace 根 + tools/ 下已装 smoke-flow 副本的兄弟项目，--roots 可覆盖；项目钉子落后只 stderr 提示、不改项目 package.json）
+npm run skill:sync   # skill 契约改动后一键同步：build → npm pack → 遍历项目根装本版 tgz（--no-save）+ install-skill --target claude --force 重装已装副本（缺省 = workspace 根 + tools/ 下已装 smoke-flow 副本的兄弟项目，--roots 可覆盖；项目钉子落后只 stderr 提示、不改项目 package.json；项目根安装后校验 node_modules/fast-smoke 的版本与包内 SKILL.md 与包源一致，npm 同版本跳过 / 漂移时卸载重装一次，仍不符记 stale 失败）
 ```
 
 CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm run build → npm run typecheck → npm test`（`SMOKE_RUNNER_CHANNEL=msedge`）。
@@ -38,7 +38,7 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 | `bin/run.cts` | CLI 入口：`--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
 | `bin/init.cts` | `smoke-init` 脚手架（适配器样板 / demo / package script / .gitignore / skill） |
 | `bin/install-skill.cts` | `smoke-skill` skill 安装器（postinstall 调用；按项目足迹检测落点：`.claude` 完整 skill / AGENTS.md·Cursor·Copilot·Gemini 指针区块 / `--target`·`--skills-dir`·`--print`） |
-| `bin/skill-sync.cts` | `npm run skill:sync` 一键同步（build → pack → 各项目根装 tgz + `--force` 重装 skill 副本；根清单 / 钉子解析纯函数在 `src/lib/skillSync.cts`） |
+| `bin/skill-sync.cts` | `npm run skill:sync` 一键同步（build → pack → 各项目根装 tgz + `--force` 重装 skill 副本；根清单 / 钉子解析 / 安装后校验纯函数在 `src/lib/skillSync.cts`） |
 | `bin/feature.cts` / `bin/dashboard.cts` | 功能级报告聚合 / 数据看板聚合 CLI |
 | `bin/mcp.cts` | MCP stdio server 入口 |
 | `src/export.cts` | 程序化出口（公共 API） |
@@ -65,5 +65,6 @@ CI（`.github/workflows/ci.yml`）：windows-latest + Node 22，`npm ci → npm 
 - **新增 op**：`src/flowSchema.cts`（`OP_DEFS` + `validateOp`）→ `src/executors/playwright.cts`（执行实现）→ `src/engine/dispatch.cts`（分发）→ 更新 [契约参考](contracts.md) 的 op 表与测试。
 - **改源码后**：`npm test`（pretest 自动 build）→ 同步独立发布仓并 `npm version patch && npm publish`。
 - **改 skill 契约 / 配方后**：`npm run skill:sync` 一次同步包源 build 与各项目已装副本（含 `references/`），不再手工逐项目 `install-skill --force`。
+- **新增能力必须纳入 skill 场景层，不只是契约字段**：能力进包 ≠ 使用方会写。每落地一项能力（新 op / op 新字段 / 新断言面 / 新顶层字段），除了在 `references/flow-contract.md`（或 `network-assertion.md` 等契约页）加字段行，还要在 `references/recipes.md` 补「**什么场景用、怎么编排**」的配方条目（例：竞态挂起 → hold / release / occurrence 编排、轮询确定性推进 → clock、导航前打桩 → initScripts、乱序覆盖断言 → responseOrder 与 order 怎么选），然后 `npm run skill:sync` 同步已装副本。只改字段表不写场景 = 流程 bug，验收按未完成算。
 - **新增文档**：中英两份同步（`docs/xxx.md` + `docs/xxx.en.md`），README 文档表加链接。
 - **Windows**：进程树收尾走 `src/lib/processTree.cts`（`taskkill /T /F`）；测试用真 Edge（`msedge`）。

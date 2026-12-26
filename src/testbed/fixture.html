@@ -62,6 +62,9 @@
 <div id="name-echo"></div>
 <div id="key-echo"></div>
 
+<!-- 富文本输入修复单（2026-12-26）场景：contenteditable 无 .value，input/type 两条辅助路径都读不得 -->
+<div id="rich-input" contenteditable="true" role="textbox" aria-label="富文本输入" style="min-height:1.2em;border:1px solid #999;padding:2px 6px"></div>
+
 <button id="upload-btn">选择文件上传</button>
 <input id="upload-input" type="file" multiple style="display:none">
 <div id="upload-result"></div>
@@ -102,6 +105,17 @@
 <div id="retry-result"></div>
 <button id="panel-btn">加载面板</button>
 <div id="panel-result"></div>
+<!-- SPA 软导航（软导航度量方案 testbed 场景）：点击切换视图——拉接口 + 延迟后渲染落定锚点 -->
+<button id="route-btn">切到设置页</button>
+<div id="route-view"></div>
+<button id="post-btn">POST 请求</button>
+<div id="post-result"></div>
+<button id="twice-btn">同地址连发两次</button>
+<div id="twice-result"></div>
+
+<button id="shift-btn">注入布局抖动</button>
+<button id="longtask-btn">制造长任务</button>
+<div id="longtask-result"></div>
 
 <script>
 (function () {
@@ -294,6 +308,66 @@
       .then(function (r) { return r.json() })
       .then(function (body) { out.textContent = 'panel:' + body.name })
       .catch(function () { out.textContent = 'panel-failed' })
+  })
+  // 软导航场景：路由切换三段——请求在途 → 渲染 loading 文案 → 接口回来 + 250ms 后视图落定
+  //（.settings-panel 出现即 settle.selector 锚点；网络 + DOM 活动后接静默窗，settle.quietMs 可测）
+  document.getElementById('route-btn').addEventListener('click', function () {
+    var view = document.getElementById('route-view')
+    view.textContent = 'loading'
+    fetch('/api/panel-a')
+      .then(function (r) { return r.json() })
+      .then(function (body) {
+        setTimeout(function () {
+          view.textContent = ''
+          var panel = document.createElement('div')
+          panel.className = 'settings-panel'
+          panel.textContent = '设置面板:' + body.name
+          view.appendChild(panel)
+        }, 250)
+      })
+      .catch(function () { view.textContent = 'route-failed' })
+  })
+  // V4 F1 场景：POST + 自定义头（mock 的 method / headers 匹配面）；真实端点同 /api/mock-target
+  document.getElementById('post-btn').addEventListener('click', function () {
+    var out = document.getElementById('post-result')
+    fetch('/api/mock-target', { method: 'POST', headers: { 'x-smoke-probe': 'probe-yes' } })
+      .then(function (r) { return r.json() })
+      .then(function (body) { out.textContent = 'post:' + (body && body.title ? body.title : '') })
+      .catch(function () { out.textContent = 'post-failed' })
+  })
+  // V4 F1 场景：同 URL 连发两次（mock 的 occurrence 接管第 N 次）
+  document.getElementById('twice-btn').addEventListener('click', function () {
+    var out = document.getElementById('twice-result')
+    out.textContent = 'loading'
+    fetch('/api/echo?n=1')
+      .then(function (r) { return r.json() })
+      .then(function (first) {
+        return fetch('/api/echo?n=2')
+          .then(function (r) { return r.json() })
+          .then(function (second) { out.textContent = 'occ:' + first.q + ',' + second.q })
+      })
+      .catch(function () { out.textContent = 'occ-failed' })
+  })
+
+  // perf V2 F-B 场景：点击后延迟注入 DOM——布局抖动发生在输入之外（hadRecentInput=false），
+  // 才会被 CLS 求和采到；直接在 click 回调里改布局会计入 recent input 被排除，且注入必须
+  // 晚于点击后 500ms（layout-shift 的 recent input 判定窗口就是 500ms）。flow 在定时器触发前
+  // 先滚回页顶再注入：滚动态下页顶插入会被 Chrome scroll anchoring 的滚动补偿吸收、视口内无
+  // 可见位移；scrollY=0 时补偿无处可调，整屏位移原样进 layout-shift。
+  document.getElementById('shift-btn').addEventListener('click', function () {
+    setTimeout(function () {
+      var injected = document.createElement('div')
+      injected.id = 'shift-injected'
+      injected.style.height = '160px'
+      injected.textContent = '抖动注入块'
+      document.body.insertBefore(injected, document.getElementById('title'))
+    }, 800)
+  })
+  // perf V2 F-B 场景：点击后跑 ~150ms 忙循环——event timing（durationThreshold 40）与 longtask 的样本源
+  document.getElementById('longtask-btn').addEventListener('click', function () {
+    var deadline = performance.now() + 150
+    while (performance.now() < deadline) { /* 忙等 */ }
+    document.getElementById('longtask-result').textContent = 'busy-done'
   })
 })()
 </script>

@@ -14,6 +14,14 @@ const DISPATCH_OPS = new Set([
   'click', 'move', 'input', 'type', 'key', 'selectOption', 'upload', 'scroll', 'evaluate', 'request', 'mock',
   // 网络断言板块（V3 R2/R4）：apiCapture / apiAssert / order / forbid / paramDep
   'apiCapture', 'apiAssert', 'order', 'forbid', 'paramDep',
+  // 竞态确定性（V4 F2）：mockRelease 释放 mock hold 挂起的请求
+  'mockRelease',
+  // SPA 软导航度量（方案 F1/F4）：transition 显式圈定一次软导航；dry-run 只跳过不执行（不起真实导航）
+  'transition',
+  // 假时钟（V4 F3）：透出 Playwright page.clock（install / fastForward / runFor / pauseAt / resume）
+  'clockInstall', 'clockFastForward', 'clockRunFor', 'clockPauseAt', 'clockResume',
+  // 导航前注入（V4 F4）：addInitScript
+  'addInitScript',
 ])
 
 /**
@@ -43,6 +51,7 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
   switch (op.op) {
     case 'goto': return executor.goto(op, ctx)
     case 'click': return executor.click(op, ctx)
+    case 'transition': return executor.transition(op, ctx)
     case 'move': return executor.move(op, ctx)
     case 'input': return executor.input(op, ctx)
     case 'type': return executor.type(op, ctx)
@@ -64,6 +73,13 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     }
     case 'request': return executor.request(op, ctx)
     case 'mock': return executor.mock(op, ctx)
+    case 'mockRelease': return executor.mockRelease(op, ctx)
+    case 'clockInstall': return executor.clockInstall(op, ctx)
+    case 'clockFastForward': return executor.clockFastForward(op, ctx)
+    case 'clockRunFor': return executor.clockRunFor(op, ctx)
+    case 'clockPauseAt': return executor.clockPauseAt(op, ctx)
+    case 'clockResume': return executor.clockResume(ctx)
+    case 'addInitScript': return executor.addInitScript(op, ctx)
     case 'apiCapture':
     case 'apiAssert': {
       if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
@@ -71,7 +87,8 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     }
     case 'order':
     case 'forbid':
-    case 'paramDep': {
+    case 'paramDep':
+    case 'responseOrder': {
       if (typeof executor.netAssert !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持网络断言检查 ' + op.op)
       return executor.netAssert(op, ctx)
     }

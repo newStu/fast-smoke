@@ -53,6 +53,22 @@ const DEFAULTS = Object.freeze({
   HUGE_BODY_WARN_BYTES: 100 * 1024 * 1024,
   /** 请求时间轴报告节流：requestSequence.entries 上限（防止长会话报告爆炸） */
   REQUEST_SEQUENCE_LIMIT: 200,
+  /** 页面加载性能（perf 方案 F2）：slowest 资源表默认条数（flow.perf.slowestTopN 未配时） */
+  DEFAULT_PERF_SLOWEST_TOP_N: 5,
+  /** 页面加载性能（perf 方案 F1）：goto 后 paint 指标（FCP / LCP）未出现时的补采等待上限——
+   * 脚本渲染的 SPA 首屏常在 load 事件之后才绘制，即刻采集会漏；有限等待不拖死流程 */
+  PERF_PAINT_WAIT_MS: 1500,
+  /** 节流仿真（perf V2 方案 F-A）：内置档位单源，对齐 Chrome DevTools 弱网预设。
+   * 吞吐单位字节/秒（400kbps = 400 * 1024 / 8；1.6Mbps ≈ 200000，上传取 DevTools Fast 3G 的 750kbps ≈ 93750）；
+   * offline 是真断网语义（Network.emulateNetworkConditions offline:true），mock abort 只挡被 mock 的请求。 */
+  THROTTLE_PROFILES: {
+    'slow-3g': { latency: 400, download: 51200, upload: 51200 },
+    'fast-3g': { latency: 150, download: 200000, upload: 93750 },
+    'offline': { offline: true },
+  },
+  /** SPA 软导航（方案 F2）：settle.quietMs 静默窗口的轮询间隔——网络静默（无 in-flight / 无新活动）
+   * 与 DOM 静默（progressProbe 的 mutation 计数不变）双条件满 quietMs 即落定 */
+  TRANSITION_QUIET_POLL_MS: 100,
 })
 
 export = DEFAULTS

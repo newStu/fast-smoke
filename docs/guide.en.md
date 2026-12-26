@@ -35,7 +35,7 @@ Event stream JSONL goes to stdout, summary to stderr; reports / screenshots / ev
 | Option | Description |
 | --- | --- |
 | `--report` | Self-contained HTML report (inside the flow's artifact folder; the CLI reminds when missing) |
-| `--report-style <name>` | Report style: `full` (default, full report) / `data-table` (smoke results data table: one clean table + column manager; select-all and paste straight into online docs) |
+| `--report-style <name>` | Report style: `full` (default, full report) / `data-table` (smoke results data table: one clean table + column manager + copy dialog; copy or select-all and paste straight into online docs) |
 | `--report-columns <a,b>` | data-table default columns (comma-separated column keys; all columns by default; the in-page "columns" menu can still hide / reorder / rename) |
 | `--report-rows <mode>` | data-table row mode: `detail` (expected checks + failed step, default) / `summary` (single flow summary row) |
 | `--report-name <name>` | Report file base name and title (defaults to flow name); keeps multiple-environment reports apart inside the artifact folder |
@@ -65,6 +65,15 @@ Exit codes: `0` pass / `1` feature failure, dry-run suspect, flow validation err
 
 Programmatic entry: `require('fast-smoke/dist/src/export.cjs')` (`defineAdapter` / `runFlow` / `validateFlow` / report helpers / error types, with TypeScript types).
 
+## Scenario probe & recipe library (AI cold-start for flow writing)
+
+Probe a page before writing the first flow: `npx smoke-probe --url <page>` (or `npm run smoke -- --probe <existing-flow>` on a project line to borrow its baseUrl) — a read-only scan (no clicks, no navigation) that produces:
+
+- `smoke-out/probe/<host>-<slug>.probe.json`: scenario list — 14 patterns (input-text / input-rich / select / tab-switch / dialog / upload / form-validate / table-sort / list-lazy / search-debounce / date-picker / checkbox-group / pagination / poll-status), each with confidence (high / medium / low), matched selectors and attached recipe ids, plus a `nodes[]` materialized node index;
+- `smoke-out/probe/<host>-<slug>.steps.json`: recipe-materialized node library (24 recipes / 16 families, real selectors baked in, first dataSets row as default, `meta.probe` provenance); flows compose `use` sequences and reference the library via `--steps`.
+
+Discipline: probe conclusions are **suggestions** — medium / low confidence must be verified with `--dry-run` first; expected assertions are always authored by AI / humans per business; `null` business params (submitApi / hintTarget ...) are provided by flow use entries. See the packaged `skills/smoke-case/SKILL.md` for the full chain and `skills/smoke-case/references/families.md` for the family table; running the same node with multiple use entries overriding `caseValue` renders a per-dataset group in the report (verdicts unchanged).
+
 ## Writing flows: ops
 
 Flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`, executed in order.
@@ -73,8 +82,8 @@ Flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`, executed in order.
 | --- | --- | --- |
 | `goto` | `url` or `path` | Navigate + wait for load |
 | `click` | `target`, optional `double` / `button:'right'` / `offset` / `frame` | Real click (auto-waits for actionability; `frame` see "Inside an iframe" below) |
-| `input` | `target`, `value`, optional `clear:false` / `pressEnter` / `typeDelay` / `frame` | Fill input; default bulk fill; `typeDelay` (ms, non-negative integer) types char-by-char (keydown/input per char; `clear:false` appends at end) |
-| `type` | `target`, `value`, optional `clear:false` / `pressEnter` / `delay` / `frame` | Character-by-character typing op (keydown/input per char); `delay` ms between chars (default 0); `clear:false` appends; the old `input` op is unchanged |
+| `input` | `target`, `value`, optional `clear:false` / `pressEnter` / `typeDelay` / `frame` | Fill input; default bulk fill; `typeDelay` (ms, non-negative integer) types char-by-char (keydown/input per char; `clear:false` appends at end); contenteditable rich text is supported too (inputs/textareas keep the value fast path; rich text types / appends via keyboard, default clear = select-all + delete) |
+| `type` | `target`, `value`, optional `clear:false` / `pressEnter` / `delay` / `frame` | Character-by-character typing op (keydown/input per char); `delay` ms between chars (default 0); `clear:false` appends; the old `input` op is unchanged; contenteditable rich text is supported too |
 | `key` | `key`, `modifiers?` | Keyboard (`ArrowUp` / `Enter` / `Control+a`…) |
 | `selectOption` | `target`, `label`, `optionTarget?`, `frame?` | Dropdown option (default `[role="option"]`; naive-ui uses `.n-base-select-option`) |
 | `upload` | `target`, `files` (paths relative to cwd or absolute), `frame?` | Native file upload (click → filechooser → setFiles) |
@@ -204,6 +213,28 @@ When you don't want addresses / tokens on the command line or handed to an AI, a
 - **Precedence**: explicit CLI flags > profile (`.local` > base) > flow; variable lookup: process environment (non-empty) > CLI `--env-file` (later wins) > profile `envFiles` (later wins) — the local environment always wins.
 - Resolved values never appear in reports / events / logs (headers keep names only, values `***`).
 
+## Page load performance (`perf` + `throttle`)
+
+Write `"perf": true` at flow level (collect only) or `"perf": { "budget": { "loadMs": 3000 } }` (collect + budget assertions); declare throttling at flow level with `"throttle"`:
+
+- Each navigation samples TTFB / FCP / DCL / load / LCP / resource count / transfer size plus the slowest resources; budget keys are whitelisted (`ttfbMs / fcpMs / dclMs / loadMs / lcpMs / resourceCount / transferKB` plus interaction-level `cls / inpMs`); navigation-level violations fail that goto step (reason `perf-budget`, exit 1), interaction-level budgets are judged at flow end and fail the whole run.
+- Interaction metrics: CLS (sum of input-free layout shifts, simplified), INP (p75 of event durations, always null without real interactions) and longtask count, under `perf.interaction`, sampled once at flow end.
+- Throttling: `"throttle": "slow-3g"` string shorthand or `{ "profile": "slow-3g", "cpu": 4 }`; profiles `slow-3g / fast-3g / offline`, or custom `{ download, upload, latency }` (mutually exclusive with profile); CDP network-layer emulation, mock fulfill unaffected; the report top level carries the throttle signature — performance numbers without the profile are meaningless.
+- The report's "load performance" section shows metric tiles, ✓ / ✗ budget verdicts and the slowest-resource table per navigation plus an interaction sub-block; under `--repeat` the display takes the median while budget verdicts stay per-run.
+- Caveats: transfer sizes for cross-origin and mock-fulfilled resources are approximate (`transferKBApprox`); combined with the `page.clock` fake clock metrics are distorted (`clockDistorted`) and budget verdicts are advisory; Electron offscreen windows produce no rendering frames, so `interaction` shows null; on the remote `--url` line write generous budgets (metrics follow the target network). See "Load performance" in the [contracts reference](contracts.en.md).
+
+## Transition timing (`transition`: SPA soft navigation / interaction transitions)
+
+New op `transition`: explicitly brackets one soft navigation / interaction transition (SPA route switches have no navigation entry so `perf` cannot cover them; dialog opens and tab switches use the same shape):
+
+```json
+{ "op": "transition", "target": "text=Settings", "settle": { "quietMs": 500, "selector": ".settings-panel" }, "budget": { "settleMs": 2000 } }
+```
+
+- Semantics: click target → wait until the settle condition holds → record one duration (in-page `performance.now()` marks). `settle` is required with at least one of `quietMs` / `selector` (both absent is a validation error); both written = both must hold.
+- `budget.settleMs` exceeded fails that step (reason `transition-budget`, exit 1); a settle that never satisfies times out (`transition-settle-timeout`); combined with `page.clock` the duration is distorted (`clockDistorted`) and budget is skipped; **on apps with background polling `quietMs` never settles** (e.g. revision heartbeat polling) — use a selector anchor for settle.
+- The report's "transition timing" section shows trigger / settleMs / settle conditions and ✓ / ✗ budget verdicts per transition; under `--repeat` the display takes the median while budget verdicts stay per-run; `--dry-run` skips execution. See "Transition timing" in the [contracts reference](contracts.en.md).
+
 ## Reading failures
 
 - **Exit 2 (environment)**: follow each `hint` in `envChecks[]` (missing Edge, missing entry page, unreachable test env…); do not edit the flow.
@@ -216,6 +247,8 @@ When you don't want addresses / tokens on the command line or handed to an AI, a
 
 ## Aggregating flows
 
+**Automatic aggregation (V5)**: running a manifest flow with `--report` (a `<slug>.feature.json` under `scripts/flows/<slug>/` whose points reference the flow) regenerates `smoke-out/<slug>/<slug>.feature.html` automatically at the end of the run — no manual aggregator step; points not yet run are skipped leniently and shown as "not yet run" in the report; aggregation failures only warn on stderr without touching the exit code; `--no-feature-report` opts out. Manual aggregation keeps strict all-points-present semantics (any missing report exits 1).
+
 ```bash
 # Feature report: reads <slug>.feature.json → 5-section HTML
 # V2: manifest inside the requirement subfolder scripts/flows/<slug>/<slug>.feature.json → report at smoke-out/<slug>/<slug>.feature.html
@@ -227,11 +260,11 @@ node node_modules/fast-smoke/dist/bin/dashboard.cjs [--roots <project roots...>]
 node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 ```
 
-Feature manifest: `{ "kind":"smoke-feature", "version":1, "name":"Feature", "description":"what this feature smoke verifies (shown under the feature title)", "points":[ { "file":"<flow>", "title":"Point", "desc":"what is tested / verified (shown in the table)", "fix":"fix note", "pending":"pending item" } ], "pending":[], "issues":[], "fixes":[] }` (`description` and per-point `fix` / `pending` are optional). **Requirement ownership = flows directory structure**: keep the manifest and its flows in one requirement subfolder `scripts/flows/<slug>/` (English slug; Chinese `name` becomes the report title) — the feature report is written to `smoke-out/<slug>/<slug>.feature.html` at the same level as the flow folders (same-level relative detail links); flows at the flows root are temporary smokes (artifacts under `smoke-out/tmp/`). The acceptance table has "problems / fix status / pending" columns (auto-extracted + manifest notes, no need to scroll to the bottom sections), clicking a point row switches the steps / checks panel below it, and "View details" opens the single report with `?from=` so its back button returns to this feature detail. **Always spell out the smoke details**: flow `description` (which page/feature + actions + what is verified), `expected` + multiple `expectedChecks` when a goal exists, and feature `description` / point `desc`.
+Feature manifest: `{ "kind":"smoke-feature", "version":1, "name":"Feature", "description":"what this feature smoke verifies (shown under the feature title)", "points":[ { "file":"<flow>", "title":"Point", "desc":"what is tested / verified (shown in the table)", "fix":"fix note", "pending":"pending item" } ], "pending":[], "issues":[], "fixes":[] }` (`description` and per-point `fix` / `pending` are optional). **Requirement ownership = flows directory structure**: keep the manifest and its flows in one requirement subfolder `scripts/flows/<slug>/` (English slug; Chinese `name` becomes the report title) — the feature report is written to `smoke-out/<slug>/<slug>.feature.html` at the same level as the flow folders (same-level relative detail links); flows at the flows root are temporary smokes (artifacts under `smoke-out/tmp/`). The acceptance table has "expected result / problems / fix status / pending" columns (expected result = the flow expected goal text + a checks N/N summary, "—" when none; issues auto-extracted + manifest notes, no need to scroll to the bottom sections), clicking a point row switches the steps / checks panel below it, and "View details" opens the single report with `?from=` so its back button returns to this feature detail. **Always spell out the smoke details**: flow `description` (which page/feature + actions + what is verified), `expected` + multiple `expectedChecks` when a goal exists, and feature `description` / point `desc`.
 
 **Report list server**: `npx smoke-report [--cwd <project-root>] [--port N]` starts a read-only loopback static server over `<cwd>/smoke-out/`; open the printed URL in a browser for the dashboard-style report list (`/`, with each flow's `expected` description and links to single reports / screenshots / videos); Ctrl+C to stop. Shares the same implementation as the MCP `pageBaseUrl` (`src/mcp/reportServer.cts`).
 
-**Data-table export (delivery / summary)**: `npm run smoke -- <flow> --report --report-style data-table` produces one clean data table (same `.report.html`) — column manager ("columns" menu: hide / reorder / rename; state remembered across opens), then select-all in the browser and paste into Tencent Docs etc. (table + screenshots preserved; hidden columns are not copied). Row mode `--report-rows detail|summary`; default columns via `--report-columns flow,pass,durationMs` or the project `scripts/report-export.json`:
+**Data-table export (delivery / summary)**: `npm run smoke -- <flow> --report --report-style data-table` produces one clean data table (same `.report.html`) — the **copy dialog** (the "copy" button: check columns + drag-reorder → confirm → the table HTML goes straight to the clipboard, paste as a ready table; affects this copy only, never the page view or its memory), plus the column manager ("columns" menu: hide / reorder / rename; state remembered across opens) and plain browser select-all both still work. **Dual artifacts cross-linked** (V2): the table page gets a "full report" button and the full report's topbar gets a "▦ 数据表" button — each `--report` run always writes both styles. Row mode `--report-rows detail|summary`; default columns via `--report-columns flow,pass,durationMs` or the project `scripts/report-export.json`:
 
 ```json
 { "kind": "smoke-export", "version": 1, "html": {

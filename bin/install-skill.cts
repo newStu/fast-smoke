@@ -22,6 +22,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const SKILL_REL = path.join('.claude', 'skills', 'smoke-flow', 'SKILL.md')
+/** 随包分发的 skill 清单（场景探测方案 F4）：完整复制按清单逐份装；指针区块统一指包内路径。 */
+const SKILL_NAMES = ['smoke-flow', 'smoke-case']
 const SKILL_NAME = 'smoke-flow'
 const TARGETS = ['claude', 'agents', 'cursor', 'copilot', 'gemini'] as const
 type TargetName = typeof TARGETS[number]
@@ -33,7 +35,7 @@ const POINTER_BLOCK = [
   MARKER_START,
   '## UI 冒烟（fast-smoke）',
   '',
-  '写 / 跑 UI 冒烟 flow、步骤库或查看报告前，先读完整规范 `node_modules/fast-smoke/skills/smoke-flow/SKILL.md`（flow JSON ops、步骤库、网络断言、场景类型、live 诊断、验收与交付选项）。该路径不存在时用 `npx smoke-skill --print` 查询。',
+  '写 / 跑 UI 冒烟 flow、步骤库或查看报告前，先读完整规范 `node_modules/fast-smoke/skills/smoke-flow/SKILL.md`（flow JSON ops、步骤库、网络断言、场景类型、live 诊断、验收与交付选项）；给页面设计冒烟用例（场景探测 probe → 配方节点组合）读 `node_modules/fast-smoke/skills/smoke-case/SKILL.md`。该路径不存在时用 `npx smoke-skill --print` 查询。',
   MARKER_END,
 ].join('\n')
 
@@ -55,12 +57,15 @@ const PKG_NAME: string = (() => {
   }
 })()
 
-function skillSource(): string {
+function packageRoot(): string {
   // B 档构建链：本文件可能从 dist/bin/ 运行（安装后），也可能从 bin/ 运行（源码仓）——skills/ 恒在包根
-  const root = fs.existsSync(path.join(__dirname, '..', 'skills'))
+  return fs.existsSync(path.join(__dirname, '..', 'skills'))
     ? path.join(__dirname, '..')
     : path.join(__dirname, '..', '..')
-  return path.join(root, 'skills', 'smoke-flow', 'SKILL.md')
+}
+
+function skillSource(skillName: string = SKILL_NAME): string {
+  return path.join(packageRoot(), 'skills', skillName, 'SKILL.md')
 }
 
 interface SkillArgs {
@@ -111,12 +116,12 @@ function parseArgs(argv: string[]): SkillArgs {
   return parsed
 }
 
-/** 按项目根已有足迹检测应安装的客户端目标（只认已存在的目录 / 文件，不猜）。 */
+/** 按项目根已有足迹检测应安装的客户端目标（只认已存在的目录 / 文件，不猜）；.agents/skills 也算 agents 足迹。 */
 function detectTargets(root: string): TargetName[] {
   const found: TargetName[] = []
   const exists = (rel: string): boolean => fs.existsSync(path.join(root, rel))
   if (exists('.claude')) found.push('claude')
-  if (exists(POINTER_TARGETS.agents)) found.push('agents')
+  if (exists(POINTER_TARGETS.agents) || exists('.agents')) found.push('agents')
   if (exists('.cursor')) found.push('cursor')
   if (exists(POINTER_TARGETS.copilot)) found.push('copilot')
   if (exists(POINTER_TARGETS.gemini)) found.push('gemini')
@@ -203,7 +208,6 @@ function relPosix(root: string, abs: string): string {
 
 function installSkill(root: string | null | undefined, options: InstallOptions = {}): InstallSummary {
   const targetRoot = path.resolve(root || process.cwd())
-  const src = skillSource()
   const detected = detectTargets(targetRoot)
   const requested = options.targets && options.targets.length ? parseTargetList(options.targets.join(',')) : { ok: true, targets: [] as TargetName[], errors: [] as string[] }
   if (!requested.ok) {
@@ -213,33 +217,41 @@ function installSkill(root: string | null | undefined, options: InstallOptions =
   if (!targets.length) targets = detected.length ? detected : ['claude']
   const skillsDirs = (options.skillsDirs || []).map((dir) => String(dir || '').trim()).filter(Boolean)
 
-  if (!fs.existsSync(src)) {
-    return { ok: false, installed: false, skipped: true, path: path.join(targetRoot, SKILL_REL), results: [], detected, targets, error: '包内缺少 skills/smoke-flow/SKILL.md' }
+  // 包内 skill 清单齐全性：缺任何一份直接报错（skill 清单与 skills/ 目录由防漂移测试锁）
+  const missing = SKILL_NAMES.filter((name) => !fs.existsSync(skillSource(name)))
+  if (missing.length) {
+    return { ok: false, installed: false, skipped: true, path: path.join(targetRoot, SKILL_REL), results: [], detected, targets, error: '包内缺少 skill: ' + missing.map((n) => 'skills/' + n + '/SKILL.md').join(', ') }
   }
-  const skillText = fs.readFileSync(src, 'utf8')
   const results: InstallResult[] = []
   const force = options.force === true
 
-  const copyFullSkill = (dstDirAbs: string, targetName: string): void => {
-    const dst = path.join(dstDirAbs, SKILL_NAME, 'SKILL.md')
+  const copyFullSkill = (dstDirAbs: string, targetName: string, skillName: string): void => {
+    const src = skillSource(skillName)
+    const dst = path.join(dstDirAbs, skillName, 'SKILL.md')
     const rel = relPosix(targetRoot, dst)
     const refSrcDir = path.join(path.dirname(src), 'references')
     const refEntries = fs.existsSync(refSrcDir) ? fs.readdirSync(refSrcDir).filter((f) => f.toLowerCase().endsWith('.md')) : []
-    if (fs.existsSync(dst) && !force && refEntries.every((f) => fs.existsSync(path.join(dstDirAbs, SKILL_NAME, 'references', f)))) {
+    if (fs.existsSync(dst) && !force && refEntries.every((f) => fs.existsSync(path.join(dstDirAbs, skillName, 'references', f)))) {
       results.push({ target: targetName, kind: 'skill', path: dst, rel, status: 'skipped' })
       return
     }
-    fs.mkdirSync(path.join(dstDirAbs, SKILL_NAME, 'references'), { recursive: true })
-    fs.writeFileSync(dst, skillText, 'utf8')
+    fs.mkdirSync(path.join(dstDirAbs, skillName, 'references'), { recursive: true })
+    fs.writeFileSync(dst, fs.readFileSync(src, 'utf8'), 'utf8')
     // SKILL.md 已拆 references/ 按需加载（渐进式披露），装包要把参考文件一起带上
     for (const f of refEntries) {
-      fs.copyFileSync(path.join(refSrcDir, f), path.join(dstDirAbs, SKILL_NAME, 'references', f))
+      fs.copyFileSync(path.join(refSrcDir, f), path.join(dstDirAbs, skillName, 'references', f))
     }
     results.push({ target: targetName, kind: 'skill', path: dst, rel, status: 'installed' })
   }
 
-  if (targets.includes('claude')) copyFullSkill(path.join(targetRoot, '.claude', 'skills'), 'claude')
-  for (const dir of skillsDirs) copyFullSkill(path.resolve(targetRoot, dir), 'skills-dir')
+  const copyAllSkills = (dstDirAbs: string, targetName: string): void => {
+    for (const name of SKILL_NAMES) copyFullSkill(dstDirAbs, targetName, name)
+  }
+
+  if (targets.includes('claude')) copyAllSkills(path.join(targetRoot, '.claude', 'skills'), 'claude')
+  // agents 目标（Codex / Cursor / Gemini CLI / OpenCode 等原生读 .agents/skills）：AGENTS.md 指针之外补全量 skill 真本
+  if (targets.includes('agents')) copyAllSkills(path.join(targetRoot, '.agents', 'skills'), 'agents')
+  for (const dir of skillsDirs) copyAllSkills(path.resolve(targetRoot, dir), 'skills-dir')
 
   const installPointerFile = (targetName: TargetName, rel: string): void => {
     const abs = path.join(targetRoot, rel)
@@ -329,12 +341,14 @@ function postinstallTarget(env: Record<string, string | undefined> = process.env
 }
 
 const USAGE = '用法: smoke-skill [--root <dir>] [--force] [--target <名字>] [--skills-dir <dir>] [--print]\n'
-  + '  缺省按项目足迹自动检测落点：.claude/ → .claude/skills/smoke-flow/SKILL.md（完整 skill）；\n'
-  + '  AGENTS.md / .cursor/ / .github/copilot-instructions.md / GEMINI.md → 对应位置写入指针区块（指向包内 SKILL.md）；\n'
-  + '  都未检测到时默认装到 Claude Code（.claude/skills/smoke-flow/SKILL.md）。\n'
+  + '  随包 skill 清单（场景探测方案 F4）：' + SKILL_NAMES.join('、') + '——完整复制按清单逐份装。\n'
+  + '  缺省按项目足迹自动检测落点：.claude/ → .claude/skills/<skill>/SKILL.md（完整 skill）；\n'
+  + '  AGENTS.md / .agents/ → AGENTS.md 指针区块 + .agents/skills/<skill>/ 全量真本；\n'
+  + '  .cursor/ / .github/copilot-instructions.md / GEMINI.md → 对应位置写入指针区块（指向包内 SKILL.md）；\n'
+  + '  都未检测到时默认装到 Claude Code（.claude/skills/）。\n'
   + '  --target <名字>  指定目标：' + TARGETS.join(' / ') + ' / all / auto（可逗号分隔或多次）\n'
-  + '  --skills-dir <目录>  复制完整 skill 到 <目录>/smoke-flow/SKILL.md（其它客户端自定义目录，可多次）\n'
-  + '  --print          只打印包内 SKILL.md 绝对路径（给任意 agent / 人引用）\n'
+  + '  --skills-dir <目录>  复制全部 skill 到 <目录>/<skill>/SKILL.md（其它客户端自定义目录，可多次）\n'
+  + '  --print          只打印包内 smoke-flow SKILL.md 绝对路径（给任意 agent / 人引用）\n'
   + '  --force          覆盖已存在的完整 skill 文件 / 非 fast-smoke 的 Cursor rule\n'
   + '  postinstall 自动运行；SMOKE_RUNNER_NO_SKILL=1 可关闭自动安装\n'
 
@@ -391,6 +405,7 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2))
 
 export {
   SKILL_REL,
+  SKILL_NAMES,
   TARGETS,
   POINTER_TARGETS,
   MARKER_START,

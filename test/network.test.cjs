@@ -10,6 +10,8 @@ const {
   compileUrlPattern,
   countMatchedRequests,
   recentRequests,
+  headersSubsetMatch,
+  querySubsetMatch,
 } = require('../dist/src/lib/network.cjs')
 
 test('redactUrl：只打码 query 值，保留 path / 参数名 / hash', () => {
@@ -82,6 +84,27 @@ test('countMatchedRequests：pattern + method + status 过滤，status 未指定
   assert.equal(countMatchedRequests(entries, { urlPattern: '/api/echo', method: 'GET', status: 200 }), 2)
   assert.equal(countMatchedRequests(entries, { urlPattern: '/\\/api\\/echo/i', status: 500 }), 1)
   assert.equal(countMatchedRequests(entries, { urlPattern: '/api/none' }), 0)
+})
+
+test('headersSubsetMatch（V4 F1）：键名大小写不敏感子集匹配，其余头不参与', () => {
+  const actual = { 'Content-Type': 'application/json', 'X-Smoke-Probe': 'probe-yes' }
+  assert.equal(headersSubsetMatch(actual, { 'x-smoke-probe': 'probe-yes' }), true)
+  assert.equal(headersSubsetMatch(actual, { 'content-type': 'application/json', 'X-SMOKE-PROBE': 'probe-yes' }), true)
+  assert.equal(headersSubsetMatch(actual, { 'x-smoke-probe': 'other' }), false)
+  assert.equal(headersSubsetMatch(actual, { 'x-missing': 'a' }), false)
+  assert.equal(headersSubsetMatch({}, {}), true, '空期望恒过')
+  assert.equal(headersSubsetMatch(null, { 'x-a': 'b' }), false, '无头时非空期望不过')
+  assert.equal(headersSubsetMatch(actual, undefined), true, '未指定期望不过滤')
+})
+
+test('querySubsetMatch（V4 F1）：参数键值全等子集匹配，无 query 串不过', () => {
+  assert.equal(querySubsetMatch('http://h/api/detail?id=7&src=list', { id: '7' }), true)
+  assert.equal(querySubsetMatch('http://h/api/detail?id=7', { id: '7', src: 'x' }), false, '期望的键缺失不过')
+  assert.equal(querySubsetMatch('http://h/api/detail?id=8', { id: '7' }), false)
+  assert.equal(querySubsetMatch('http://h/api/detail', { id: '7' }), false, '无 query 串不过')
+  assert.equal(querySubsetMatch('http://h/api/detail?id=7', {}), true, '空期望恒过')
+  assert.equal(querySubsetMatch('/api/detail?id=7', { id: '7' }), true, '相对 URL 同样可匹配')
+  assert.equal(querySubsetMatch('http://h/api/detail?id=a%20b', { id: 'a b' }), true, 'URL 编码解码后比较')
 })
 
 test('recentRequests：取尾部 limit 条并打码 URL，按原顺序', () => {

@@ -1,0 +1,16 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-response-order-fail",
+  "target": "testbed",
+  "expected": "responseOrder 违规（V4 F5）：expect second-finishes-before-first 但 list-slow 后于 detail 完成 → response-order-violation，actual 带两锚点 seq/ts/finishedAt 对照",
+  "steps": [
+    { "op": "click", "target": "#parallel-btn" }
+  ],
+  "expectedChecks": [
+    { "op": "responseOrder",
+      "first": { "urlPattern": "/api/detail" },
+      "second": { "urlPattern": "/api/list-slow" },
+      "expect": ["second-finishes-before-first"] }
+  ]
+}

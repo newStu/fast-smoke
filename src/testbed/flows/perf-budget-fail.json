@@ -1,0 +1,11 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "perf-budget-fail",
+  "target": "testbed",
+  "perf": { "budget": { "ttfbMs": 0.001, "loadMs": 0.001 } },
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "assert", "target": "#title", "text": "Testbed Fixture" }
+  ]
+}

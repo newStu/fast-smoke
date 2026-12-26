@@ -30,11 +30,24 @@ export interface RequestSequenceEntry {
   retryOf?: number
   /** 重试序号（1 起始） */
   retryAttempt?: number
+  /** V4 F2：被 mock hold 挂起过（响应由 mockRelease 提供） */
+  held?: boolean
+  heldId?: string
+  /** 挂起请求释放三态：true 已释放（finishedAt 补在释放后）/ false 收尾统一放行（未走 mockRelease） */
+  released?: boolean
+  releasedBy?: string
 }
 
 export interface RequestSequenceMock {
   urlPattern: string
   action?: string
+  /** V4 F2：hold 规则的 id（mockRelease 按它释放） */
+  id?: string
+  /** V4 F1 匹配面：method / occurrence / headers·query 只记存在性（hasHeaders / hasQuery），值不进报告 */
+  method?: string
+  occurrence?: number
+  hasHeaders?: boolean
+  hasQuery?: boolean
   status?: number
   delayMs?: number
   sequence?: number
@@ -144,10 +157,16 @@ function buildRequestSequence(input: { entries?: any[]; mocks?: any[]; checks?: 
     ...(typeof entry.duplicateOf === 'number' ? { duplicateOf: entry.duplicateOf } : {}),
     ...(typeof entry.retryOf === 'number' ? { retryOf: entry.retryOf } : {}),
     ...(typeof entry.retryAttempt === 'number' ? { retryAttempt: entry.retryAttempt } : {}),
+    ...(entry.held ? { held: true, ...(entry.heldId !== undefined ? { heldId: String(entry.heldId) } : {}), released: entry.released === true, ...(entry.releasedBy !== undefined ? { releasedBy: String(entry.releasedBy) } : {}) } : {}),
   }))
   const mocks: RequestSequenceMock[] = (Array.isArray(input.mocks) ? input.mocks : []).map((m: any) => ({
     urlPattern: String(m.urlPattern || ''),
     ...(m.action ? { action: m.action } : {}),
+    ...(m.id !== undefined ? { id: String(m.id) } : {}),
+    ...(m.method !== undefined ? { method: m.method } : {}),
+    ...(m.occurrence !== undefined ? { occurrence: m.occurrence } : {}),
+    ...(m.hasHeaders ? { hasHeaders: true } : {}),
+    ...(m.hasQuery ? { hasQuery: true } : {}),
     ...(m.status !== undefined ? { status: m.status } : {}),
     ...(m.delayMs !== undefined ? { delayMs: m.delayMs } : {}),
     ...(m.sequence !== undefined ? { sequence: m.sequence } : {}),
@@ -228,6 +247,19 @@ function violationMarksOf(check: RequestSequenceCheck): ViolationMark[] {
   if (check.op === 'paramDep') {
     const patterns = [expected.request, expected.from].filter(Boolean).map(String)
     marks.push({ label: 'paramDep 违规：' + patterns.join(' → '), urlPatterns: patterns })
+    return marks
+  }
+  if (check.op === 'responseOrder') {
+    const patterns = [expected.first && expected.first.urlPattern, expected.second && expected.second.urlPattern].filter(Boolean).map(String)
+    const violations: any[] = Array.isArray(actual.violations) ? actual.violations : []
+    if (violations.length) {
+      for (const v of violations) {
+        if (!v || typeof v !== 'object') continue
+        marks.push({ label: 'responseOrder 违规：' + String(v.token || '') + '（' + patterns.join(' → ') + '）', urlPatterns: patterns })
+      }
+    } else if (patterns.length) {
+      marks.push({ label: 'responseOrder 违规：' + patterns.join(' → '), urlPatterns: patterns })
+    }
     return marks
   }
   if (check.op === 'apiAssert') {
@@ -311,8 +343,9 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
 
   const mockHtml = mocks.length
     ? '<div class="net-mocks"><table class="net-table"><thead><tr><th>mock 规则</th><th>动作</th><th>配置</th><th>命中</th></tr></thead><tbody>' +
-      mocks.map((m) => {
+      mocks.map((m: any) => {
         const cfg: string[] = []
+        if (m.id !== undefined) cfg.push('id=' + m.id)
         if (m.status !== undefined) cfg.push('status=' + m.status)
         if (m.delayMs !== undefined) cfg.push('delayMs=' + m.delayMs)
         if (m.sequence !== undefined) cfg.push('sequence×' + m.sequence)
@@ -331,6 +364,11 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
   const requirementOf = (c: RequestSequenceCheck): string => {
     const exp: any = c.expected && typeof c.expected === 'object' ? c.expected : {}
     if (c.op === 'order' && Array.isArray(exp.urls) && exp.urls.length) return exp.urls.map(String).join(ARROW)
+    if (c.op === 'responseOrder' && exp.first && exp.second) {
+      const fmt = (a: any): string => String(a && a.urlPattern ? a.urlPattern : '?') + (a.occurrence ? '#o' + a.occurrence : '')
+      const tokens = Array.isArray(exp.expect) && exp.expect.length ? exp.expect.map(String).join(' + ') : '全部令牌'
+      return 'first ' + fmt(exp.first) + ARROW + 'second ' + fmt(exp.second) + '（' + tokens + '）'
+    }
     if (c.op === 'forbid' && exp.urlPattern) return '禁止请求 ' + String(exp.urlPattern)
     if (c.op === 'paramDep') {
       const bits: string[] = []
@@ -417,6 +455,12 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
       : repeatKind === 'duplicate'
         ? ' <span class="badge" title="前次同 URL 请求 #' + escapeHtml(entry.duplicateOf) + '">重复 第' + escapeHtml(entry.occurrence) + '次</span>'
         : ''
+    // V4 F2：挂起请求徽章——已释放黄色（挂起 → mockRelease 补响应），收尾放行未释放红色
+    const holdBadge = entry.held
+      ? (entry.released
+        ? ' <span class="badge warn" title="mock hold 挂起，由 mockRelease 释放">挂起→已释放' + (entry.heldId ? ' ' + escapeHtml(entry.heldId) : '') + '</span>'
+        : ' <span class="badge bad" title="mock hold 挂起，flow 结束未走 mockRelease，收尾统一放行">未释放' + (entry.heldId ? ' ' + escapeHtml(entry.heldId) : '') + '</span>')
+      : ''
     return '<tr' + cls + (repeatKind ? ' data-repeat="' + repeatKind + '"' : '') + '>' +
       '<td class="mono">' + escapeHtml(entry.seq) + '</td>' +
       '<td class="mono">' + escapeHtml(fmtRelative(entry.ts, baseTs)) + '</td>' +
@@ -425,6 +469,7 @@ function renderNetworkSectionHtml(sequence: RequestSequence | null | undefined, 
       '<td class="mono">' + escapeHtml(fmtStatus(entry.status)) + '</td>' +
       '<td>' + (entry.mockHit ? '<span class="badge">mock</span>' : '') +
       repeatBadge +
+      holdBadge +
       (mark ? ' <span class="badge bad">' + escapeHtml(mark.label) + '</span>' : '') + '</td></tr>'
   }).join('')
 

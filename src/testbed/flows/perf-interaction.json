@@ -1,0 +1,16 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "perf-interaction",
+  "target": "testbed",
+  "perf": true,
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "assert", "target": "#title", "exists": true },
+    { "op": "click", "target": "#shift-btn" },
+    { "op": "scroll", "target": "#title", "x": 0, "y": -2000 },
+    { "op": "sleep", "ms": 1200 },
+    { "op": "click", "target": "#longtask-btn" },
+    { "op": "sleep", "ms": 500 }
+  ]
+}

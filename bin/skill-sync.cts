@@ -10,7 +10,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName } from '../src/lib/skillSync.cjs'
+import { defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName, verifyInstalledFastSmoke } from '../src/lib/skillSync.cjs'
 
 const IS_WIN = process.platform === 'win32'
 const USAGE = '用法: npm run skill:sync [-- --roots <目录>[,<目录>...]]（可多次 --roots；相对路径按 cwd 解析；缺省 = workspace 兄弟项目）\n'
@@ -47,7 +47,7 @@ function parseArgs(argv: string[]): { rootsRaw: string[]; help: boolean; error: 
 interface RootOutcome {
   root: string
   label: string
-  tgz: 'ok' | 'skipped' | 'failed'
+  tgz: 'ok' | 'skipped' | 'failed' | 'stale'
   skill: 'ok' | 'failed'
   note: string
 }
@@ -126,7 +126,30 @@ function main(argv: string[]): number {
         failed = true
         process.stderr.write('[skill-sync] ' + label + ' npm install 失败:\n' + (install.stderr + install.stdout).slice(-2000) + '\n')
       } else {
-        outcome.tgz = 'ok'
+        // 同版本跳过防护（修复单 2026-12-25）：npm 按 name@version 去重可能静默不重装 tgz（内容更新、版本没 bump），
+        // 退出码 0 是假成功——安装后校验实装版本与包内 skill 内容，不符则卸载重装一次再校验，仍不符记 stale 失败
+        const skillSourceText = fs.readFileSync(path.join(repoRoot, 'skills', 'smoke-flow', 'SKILL.md'), 'utf8')
+        const expected = { version: pkg.version, skillText: skillSourceText }
+        let verified = verifyInstalledFastSmoke(root, expected)
+        if (!verified.ok) {
+          outcome.note = (outcome.note ? outcome.note + '；' : '') + '实装校验不符（' + verified.reason + (verified.detail ? '：' + verified.detail : '') + '），强制重装'
+          const uninstall = runCapture(IS_WIN ? 'npm.cmd' : 'npm', ['uninstall', '--no-save', 'fast-smoke'], root)
+          const reinstall = uninstall.status === 0
+            ? runCapture(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--no-save', shellQuote(tgzPath)], root)
+            : uninstall
+          verified = reinstall.status === 0
+            ? verifyInstalledFastSmoke(root, expected)
+            : { ok: false, reason: 'not-installed', detail: '重装 install 失败' }
+          if (!verified.ok) {
+            outcome.tgz = 'stale'
+            failed = true
+            outcome.note = (outcome.note ? outcome.note + '；' : '') + '强制重装后仍不符（' + verified.reason + (verified.detail ? '：' + verified.detail : '') + '）'
+            process.stderr.write('[skill-sync] ' + label + ' node_modules/fast-smoke 与本版 tgz 不一致（重装后仍不符），请人工检查\n')
+          } else {
+            outcome.note = (outcome.note ? outcome.note + '；' : '') + '强制重装后校验通过'
+          }
+        }
+        if (outcome.tgz !== 'stale') outcome.tgz = 'ok'
       }
       if (pinVersion && pinVersion !== pkg.version) {
         outcome.note = (outcome.note ? outcome.note + '；' : '') + '钉子 ' + pinRaw + ' 落后本版 ' + pkg.version + '（改钉子是项目自己的提交，未代改）'

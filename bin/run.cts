@@ -19,6 +19,7 @@ import { loadEnvConfig, expandEnvRefs, wholeEnvRefName, mergeHeaderEntries } fro
 import { ABSOLUTE_URL_RE, SAFE_FILE_NAME_RE } from '../src/lib/patterns.cjs'
 import { stripBaseUrlQuery } from '../src/lib/navigation.cjs'
 import { groupOfFlowPath } from '../src/lib/flowGroup.cjs'
+import { autoFeatureReportForRun } from '../src/lib/featureAggregate.cjs'
 
 const STEPS_DIR = 'scripts/steps'
 
@@ -52,6 +53,7 @@ function loadStepLibraryFiles(cwd: string, files: string[]): { ok: boolean; libr
 
 const USAGE = [
   '用法: node bin/run.cjs (--adapter <adapter.cjs>|--url <baseUrl>) <flow.json> [--steps <steps.json>] [--require-steps] [--param k=v] [--header "K: V"] [--env <file>] [--env-file <file>] [--no-env] [--keep] [--repeat N] [--dry-run|--live] [--control-port N] [--trace] [--video] [--step-interval N] [--report] [--report-name <名>] [--out-dir <目录>] [--env-label <标签>] [--skip-preflight]',
+  '      node bin/run.cjs --probe <flow.json> [--url <baseUrl>] —— 场景探测：借 flow 的 baseUrl 起探（只取连接信息，不执行步骤；产物 smoke-out/probe/）',
   '  --adapter <path>       项目适配器（defineAdapter 的导出）',
   '  --url <baseUrl>        远程线：直连测试环境（不写 --adapter 时也可用 flow.baseUrl）',
   '                         --url 与 flow.baseUrl 同时存在时 --url 胜出（换环境跑同一个 flow）',
@@ -80,6 +82,9 @@ const USAGE = [
   '  --report               跑完产自包含 HTML 报告（与截图同文件夹；单元格内 ‹/› 切换）',
   '                        产物布局（V2 按需求分文件夹）：scripts/flows/<需求>/<flow>.json → smoke-out/<需求>/<flow>/；',
   '                        flows 根目录的临时 flow → smoke-out/tmp/<flow>/；--report-name 只改夹内基名',
+  '                        功能报告自动聚合（V5）：flow 属于 scripts/flows/<需求>/<需求>.feature.json 清单时，',
+  '                        跑完自动重产 smoke-out/<需求>/<需求>.feature.html（宽容缺失：清单里还没跑的点标「尚未跑」）',
+  '  --no-feature-report    关闭上述功能报告自动聚合（手动聚合用 bin/feature.cjs，全齐严格语义）',
   '  --report-style <名>    报告版式：full（默认，完整报告）/ data-table（冒烟结果数据表：单张干净表格 + 列管理器，全选可复制进在线文档）',
   '  --report-columns <a,b> data-table 默认列集（逗号分隔可用列键，覆盖 scripts/report-export.json；缺省全部列；页面上仍可用「列」菜单显隐 / 调序 / 改名）',
   '  --report-rows <粒度>   data-table 行粒度：detail（检查项 + 失败步，默认）/ summary（flow 汇总单行）',
@@ -117,15 +122,23 @@ function parseArgs(argv: string[]): any {
     reportStyle: null,
     reportColumns: null,
     reportRows: null,
+    noFeatureReport: false,
     outDir: null,
     envLabel: null,
     controlPort: undefined,
+    probeFlow: null,
     help: false,
   }
   const args = argv.slice()
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]
     if (arg === '--help' || arg === '-h') { parsed.help = true; continue }
+    if (arg === '--probe' || arg.startsWith('--probe=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (!value) return { error: '--probe 需要一个 flow.json 路径（只取其 baseUrl 做探测起点）' }
+      parsed.probeFlow = value
+      continue
+    }
     if (arg === '--keep') { parsed.keep = true; continue }
     if (arg === '--dry-run') { parsed.dryRun = true; continue }
     if (arg === '--live') { parsed.live = true; continue }
@@ -164,6 +177,7 @@ function parseArgs(argv: string[]): any {
       continue
     }
     if (arg === '--report') { parsed.report = true; continue }
+    if (arg === '--no-feature-report') { parsed.noFeatureReport = true; continue }
     if (arg === '--report-style' || arg.startsWith('--report-style=')) {
       const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
       if (!value) return { error: '--report-style 需要版式名（full / data-table）' }
@@ -266,13 +280,16 @@ function parseArgs(argv: string[]): any {
     parsed.flow = arg
   }
   if (parsed.help) return parsed
+  if (parsed.probeFlow && (parsed.adapter || parsed.dryRun || parsed.live || parsed.repeat !== 1 || parsed.report)) {
+    return { error: '--probe 是独立模式：只探测页面，不执行 flow 步骤（不能与 --adapter / --dry-run / --live / --repeat / --report 同用）' }
+  }
   if (parsed.dryRun && parsed.live) return { error: '--dry-run 与 --live 不能同时使用' }
   if (parsed.live && parsed.repeat > 1) return { error: '--live 不支持 --repeat（live 为交互会话）' }
   if (parsed.controlPort !== undefined && !parsed.live) return { error: '--control-port 只能与 --live 一起用' }
   if (parsed.adapter && parsed.url) return { error: '--adapter 与 --url 不能同时使用（项目适配器与远程线二选一）' }
   if (parsed.envProfile && parsed.noEnv) return { error: '--env 与 --no-env 不能同时使用' }
-  // --list-steps 只看步骤库，不需要 flow；其余情况必须有 flow。
-  if (!parsed.flow && !parsed.listSteps) return { error: '缺少 <flow.json>' }
+  // --list-steps 只看步骤库、--probe 只借 flow 的连接信息；其余情况必须有 flow。
+  if (!parsed.flow && !parsed.listSteps && !parsed.probeFlow) return { error: '缺少 <flow.json>' }
   // 缺 --adapter / --url 不在语法层报错：远程线可从 flow.baseUrl 回退，决策在 main 里读到 flow 之后做。
   return parsed
 }
@@ -316,21 +333,31 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(describeStepLibrary(loaded.library) + '\n')
     return 0
   }
-  const flowPath = path.resolve(cwd, parsed.flow)
-  // V2 需求分组：flow 源码位置 = 归属声明（flowGroup.cts 单源）——scripts/flows/<需求>/<flow>.json 落
-  // smoke-out/<需求>/<flow>/，flows 根目录的临时 flow 落 smoke-out/tmp/<flow>/，flows 之外不分组（V1 布局）。
-  const flowRel = path.relative(cwd, flowPath).split(path.sep).join('/')
-  const groupOf = groupOfFlowPath(flowRel)
-  if (!groupOf.ok) {
-    process.stderr.write('[smoke-run] ' + groupOf.error + '\n')
-    return 1
-  }
-  let flow: any
-  try {
-    flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'))
-  } catch (err: any) {
-    process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
-    return 1
+  // --probe 模式（场景探测方案 F1）：flow 只取连接信息（baseUrl），不执行步骤；产物落 smoke-out/probe/。
+  // 分支放在环境配置 / --url / headers 解析之后（本文件下方），复用同一套 baseUrl 优先级
+  // （--url > profile baseUrl > flow.baseUrl）。
+  // --probe 模式不走 flow 读取 / 分组（flow 只取连接信息，分支在下面 mergedHeaders 之后）；
+  // 这里先按模式声明 flow / groupOf，正常模式立刻赋值。
+  let flow: any = null
+  let groupOf: { ok: true, group: string | null } | null = null
+  let flowPath: string | null = null
+  if (!parsed.probeFlow) {
+    flowPath = path.resolve(cwd, parsed.flow)
+    // V2 需求分组：flow 源码位置 = 归属声明（flowGroup.cts 单源）——scripts/flows/<需求>/<flow>.json 落
+    // smoke-out/<需求>/<flow>/，flows 根目录的临时 flow 落 smoke-out/tmp/<flow>/，flows 之外不分组（V1 布局）。
+    const flowRel = path.relative(cwd, flowPath).split(path.sep).join('/')
+    const checked = groupOfFlowPath(flowRel)
+    if (!checked.ok) {
+      process.stderr.write('[smoke-run] ' + checked.error + '\n')
+      return 1
+    }
+    groupOf = checked
+    try {
+      flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'))
+    } catch (err: any) {
+      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+      return 1
+    }
   }
   // V3 R15：环境配置（JSON profile 自动发现 / --env，原项目 dotenv 环境文件 --env-file / profile.envFiles）
   const envConfig = loadEnvConfig({
@@ -379,6 +406,44 @@ async function main(argv: string[]): Promise<number> {
     cliHeaders.push({ name: header.name, value: resolved })
   }
   const mergedHeaders = mergeHeaderEntries(envConfig.headers, cliHeaders)
+  // --probe 模式（场景探测方案 F1）：flow 只取连接信息（baseUrl），不执行步骤；产物落 smoke-out/probe/。
+  // 复用上面同一套 baseUrl 优先级（--url > profile baseUrl > flow.baseUrl）与 --header 注入。
+  if (parsed.probeFlow) {
+    let probeFlow: any
+    try {
+      probeFlow = JSON.parse(fs.readFileSync(path.resolve(cwd, parsed.probeFlow), 'utf8'))
+    } catch (err: any) {
+      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.probeFlow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+      return 1
+    }
+    const remoteBase = cliUrl || envConfig.baseUrl || probeFlow.baseUrl
+    if (!remoteBase) {
+      process.stderr.write('[smoke-run] --probe 需要探测起点：--url <baseUrl>、环境配置 baseUrl 或 flow 里写 baseUrl\n')
+      return 1
+    }
+    if (cliUrl && probeFlow.baseUrl && probeFlow.baseUrl !== cliUrl) {
+      process.stderr.write('[smoke-run] --url 覆盖 flow.baseUrl: ' + probeFlow.baseUrl + ' → ' + cliUrl + '\n')
+    }
+    const skipPreflight = parsed.skipPreflight || process.env.SMOKE_PROBE_SKIP_PREFLIGHT === '1'
+    const headerObject: Record<string, string> = {}
+    for (const header of mergedHeaders) headerObject[header.name] = header.value
+    const { runProbe } = require('../src/probe/runProbe.cjs')
+    const probeResult = await runProbe({
+      url: remoteBase,
+      cwd,
+      outDir: parsed.outDir || undefined,
+      skipPreflight,
+      extraHeaders: Object.keys(headerObject).length ? headerObject : undefined,
+    })
+    if (!probeResult.ok) {
+      process.stderr.write('[smoke-run] probe 失败: ' + (probeResult.message || '') + '\n')
+      return probeResult.errorKind === 'env' ? 2 : 1
+    }
+    process.stdout.write('[smoke-run] probe ' + probeResult.url + '「' + (probeResult.title || '') + '」\n')
+    for (const line of probeResult.summaryLines || []) process.stdout.write('  ' + line + '\n')
+    process.stdout.write('[smoke-run] probe 场景清单: ' + path.relative(cwd, probeResult.probePath || '').split(path.sep).join('/') + '\n')
+    return 0
+  }
   const cliParams: Record<string, string> = {}
   for (const key of Object.keys(parsed.params)) {
     const resolved = resolveCliEnvRefs(String(parsed.params[key]), '--param ' + key)
@@ -398,6 +463,7 @@ async function main(argv: string[]): Promise<number> {
   const flowEntries: any[] = [].concat(Array.isArray(flow.steps) ? flow.steps : [], Array.isArray(flow.setup) ? flow.setup : []) as any[]
   const hasUse = flowEntries.some((entry) => entry && typeof entry === 'object' && typeof entry.use === 'string')
   let stepLibrary: any = null
+  let stepProvenance: any = null
   const stepFiles = parsed.steps.length ? parsed.steps : ((hasUse || parsed.requireSteps) ? discoverStepLibraries(cwd) : [])
   if (stepFiles.length) {
     const loaded = loadStepLibraryFiles(cwd, stepFiles)
@@ -454,6 +520,8 @@ async function main(argv: string[]): Promise<number> {
       return 1
     }
     flow = expanded.flow
+    // F5 provenance：展开后的 op 由哪个 use 条目产出（setup + steps 拼接对齐 allOps 前缀；expectedChecks 在后不参与）
+    stepProvenance = [...expanded.provenance.setup, ...expanded.provenance.steps]
   }
   // 适配器选择：--adapter 项目线优先；否则远程线（--url > 环境配置 baseUrl > flow.baseUrl 回退），两者皆无才报用法错。
   let adapter: any
@@ -541,7 +609,7 @@ async function main(argv: string[]): Promise<number> {
       adapter,
       cwd,
       outDir: parsed.outDir ? path.resolve(cwd, parsed.outDir) : undefined,
-      group: groupOf.group,
+      group: groupOf ? groupOf.group : null,
       reportName: parsed.reportName || undefined,
       envLabel: parsed.envLabel || undefined,
       keep: parsed.keep,
@@ -568,6 +636,8 @@ async function main(argv: string[]): Promise<number> {
       skipPreflight: parsed.skipPreflight,
       // 网络断言板块 R13：报告网络板块顶部追溯本次运行配置（步骤库来源文件）
       stepLibraryFiles: parsed.steps.length ? parsed.steps : ((hasUse || parsed.requireSteps) ? stepFiles : []),
+      // 场景探测方案 F5：use 展开溯源（record.use / useSeq / useParams / useMeta 报告数据档分组与 probe 溯源）
+      stepProvenance,
       onControlReady: (info: any) => {
         // token 只走 stderr（不进 URL query、不进报告）；后台任务读这行拿控制入口。
         process.stderr.write(
@@ -578,7 +648,7 @@ async function main(argv: string[]): Promise<number> {
     })
   } catch (err: any) {
     if (err instanceof FlowValidationError) {
-      process.stderr.write('[smoke-run] flow 校验失败 (' + flowPath + '):\n' + formatValidationErrors(err.errors) + '\n')
+      process.stderr.write('[smoke-run] flow 校验失败 (' + (flowPath || parsed.flow) + '):\n' + formatValidationErrors(err.errors) + '\n')
       return 1
     }
     process.stderr.write('[smoke-run] 运行失败: ' + (err && err.message ? err.message : String(err)) + '\n')
@@ -606,6 +676,24 @@ async function main(argv: string[]): Promise<number> {
       '[smoke-run] 未生成 HTML 报告：需要交付 HTML 报告时加 --report（产 ' + reportDir + '/'
       + (parsed.reportName || report.flow) + '.report.html）\n',
     )
+  }
+  // V5 F2 功能报告自动聚合：batch + --report 跑完属于功能清单的 flow，自动重产 <slug>.feature.html。
+  // 只在 batch 生效（dry-run / live / probe 的报告不是交付结论，聚合会污染功能报告）；聚合失败只告警，不动退出码。
+  if (parsed.report && !parsed.noFeatureReport && mode === 'batch' && groupOf && groupOf.group) {
+    try {
+      const auto = autoFeatureReportForRun({
+        cwd,
+        flowPath: flowPath as string,
+        group: groupOf.group,
+        reportPath,
+      })
+      if (auto.triggered && auto.message) {
+        process.stderr.write('[smoke-run] ' + auto.message + '\n')
+      }
+    } catch (err: any) {
+      process.stderr.write('[smoke-run] 功能报告自动聚合失败（不影响本次冒烟结论）: '
+        + (err && err.message ? err.message : String(err)) + '\n')
+    }
   }
   if (parsed.keep) {
     process.stderr.write('[smoke-run] --keep：环境进程保留中，按 Ctrl+C 结束本进程\n')

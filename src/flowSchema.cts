@@ -9,8 +9,10 @@ import { classifyEvaluateJs, isValidVarName, findVarRefs, isVarPlaceholder, INTE
 import { SAFE_FILE_NAME_RE, ABSOLUTE_URL_RE } from './lib/patterns.cjs'
 import { validateTarget } from './lib/targetSelector.cjs'
 import { validateUrlPattern } from './lib/network.cjs'
-import { EXPECTED_NETWORK_CHECK_OPS, validateNetAssertOp, validateRequestCountFields, validateMockPlanFields } from './netassert/schema.cjs'
+import { EXPECTED_NETWORK_CHECK_OPS, validateNetAssertOp, validateRequestCountFields, validateMockPlanFields, validateMockMatcherFields, validateMockReleaseOp } from './netassert/schema.cjs'
 import { normalizeScenarioTypes } from './lib/scenarioTypes.cjs'
+import { PERF_BUDGET_ALL_KEYS, THROTTLE_PROFILE_NAMES } from './perf/metrics.cjs'
+import { TRANSITION_BUDGET_KEYS } from './transition/metrics.cjs'
 
 export interface ValidationError {
   path: string
@@ -22,7 +24,7 @@ const FLOW_VERSION = 1
 
 const FLOW_NAME_RE = SAFE_FILE_NAME_RE
 const SHOT_NAME_RE = SAFE_FILE_NAME_RE
-const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'description', 'target', 'locale', 'baseUrl', 'viewport', 'frame', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'expected', 'expectedChecks', 'scenarioType', 'trace', 'setup', 'steps']
+const TOP_LEVEL_FIELDS = ['kind', 'version', 'name', 'description', 'target', 'locale', 'baseUrl', 'viewport', 'frame', 'stopOnFailure', 'waitTimeout', 'stallAfter', 'settledQuiet', 'stepInterval', 'expected', 'expectedChecks', 'scenarioType', 'trace', 'perf', 'throttle', 'clock', 'initScripts', 'setup', 'steps']
 /** expectedChecks 条目额外面（V3 R10）：label 短结论 / message 说明，报告优先展示可读结论。 */
 const EXPECTED_CHECK_EXTRA_FIELDS = ['label', 'message']
 const KEY_MODIFIERS = ['Control', 'Ctrl', 'Shift', 'Alt', 'Meta']
@@ -46,17 +48,31 @@ const OP_DEFS: Record<string, { fields: string[] }> = {
   assert: { fields: ['target', 'exists', 'hidden', 'text', 'contains', 'count', 'index', 'frame'] },
   evaluate: { fields: ['js', 'save', 'frame'] },
   request: { fields: ['urlPattern', 'method', 'status', 'atLeast', 'timeout', 'frame', 'count', 'atMost', 'not'] },
-  mock: { fields: ['urlPattern', 'action', 'status', 'json', 'bodyFile', 'clear', 'delayMs', 'sequence', 'failTimes'] },
+  mock: { fields: ['urlPattern', 'action', 'status', 'json', 'bodyFile', 'clear', 'delayMs', 'sequence', 'failTimes', 'method', 'occurrence', 'headers', 'query', 'id'] },
+  // mockRelease（V4 F2）：释放 mock hold 挂起的请求（按 id 找规则，释放该规则当前挂起的第一个请求）
+  mockRelease: { fields: ['id', 'status', 'json', 'bodyFile', 'headers', 'delayMs'] },
   // 网络断言板块（V3 R2/R4）：校验委托 netassert/schema.cts
   apiCapture: { fields: ['urlPattern', 'method'] },
-  apiAssert: { fields: ['urlPattern', 'method', 'status', 'atLeast', 'timeout', 'mode', 'responseJson', 'requestJson', 'responseContains', 'requestContains', 'headers', 'requestHeaders'] },
+  apiAssert: { fields: ['urlPattern', 'method', 'status', 'atLeast', 'timeout', 'mode', 'responseJson', 'requestJson', 'responseContains', 'requestContains', 'headers', 'requestHeaders', 'query'] },
   order: { fields: ['urls', 'strict', 'frame'] },
+  responseOrder: { fields: ['first', 'second', 'expect'] },
   forbid: { fields: ['urlPattern', 'method', 'frame'] },
   paramDep: { fields: ['request', 'from', 'field', 'in', 'frame'] },
   sleep: { fields: ['ms'] },
+  // 假时钟（V4 F3）：透出 Playwright page.clock（playwright-core ≥1.45）；安装期 Date/performance/定时器全被控
+  clockInstall: { fields: ['time'] },
+  clockFastForward: { fields: ['ms'] },
+  clockRunFor: { fields: ['ms'] },
+  clockPauseAt: { fields: ['time'] },
+  clockResume: { fields: [] },
+  // initScript（V4 F4）：导航前主世界注入（page.addInitScript，goto 刷新不丢）；js / file 二选一
+  addInitScript: { fields: ['js', 'file'] },
   screenshot: { fields: ['name', 'frame'] },
   setViewport: { fields: ['width', 'height'] },
   log: { fields: ['message'] },
+  // SPA 软导航度量（SPA软导航度量方案 F1）：显式圈定一次软导航 / 交互过渡——target 点击触发 →
+  // settle 条件满足 → 计一次耗时；settle.quietMs / settle.selector 至少其一（都不写校验拒绝）
+  transition: { fields: ['target', 'index', 'frame', 'waitTimeout', 'settle', 'budget'] },
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {
@@ -203,7 +219,9 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
     case 'input': {
       checkTargetField(op, path, errors, opts.allowPlaceholders === true)
       if (op.value === undefined) pushError(errors, path + '.value', '缺少必填字段 value')
-      else if (typeof op.value !== 'string') pushError(errors, path + '.value', 'value 必须是字符串')
+      // 数字也收（场景探测方案 F2：步骤库整项占位会把「99999999999999」这类数据档值自动转型成 number——
+      // 输入语义上仍是文本，这里放宽为 string | number，执行器统一 String() 化）
+      else if (typeof op.value !== 'string' && typeof op.value !== 'number') pushError(errors, path + '.value', 'value 必须是字符串或数字')
       if (op.clear !== undefined) checkBoolean(op.clear, path + '.clear', errors, 'clear', opts.allowPlaceholders === true)
       if (op.pressEnter !== undefined) checkBoolean(op.pressEnter, path + '.pressEnter', errors, 'pressEnter', opts.allowPlaceholders === true)
       if (op.typeDelay !== undefined) checkNonNegativeInteger(op.typeDelay, path + '.typeDelay', errors, 'typeDelay', opts.allowPlaceholders === true)
@@ -214,7 +232,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       // 新 op：逐字输入（每字触发 keydown/input）；input 原样保留（默认整段 fill）
       checkTargetField(op, path, errors, opts.allowPlaceholders === true)
       if (op.value === undefined) pushError(errors, path + '.value', '缺少必填字段 value')
-      else if (typeof op.value !== 'string') pushError(errors, path + '.value', 'value 必须是字符串')
+      else if (typeof op.value !== 'string' && typeof op.value !== 'number') pushError(errors, path + '.value', 'value 必须是字符串或数字')
       if (op.clear !== undefined) checkBoolean(op.clear, path + '.clear', errors, 'clear', opts.allowPlaceholders === true)
       if (op.pressEnter !== undefined) checkBoolean(op.pressEnter, path + '.pressEnter', errors, 'pressEnter', opts.allowPlaceholders === true)
       if (op.delay !== undefined) checkNonNegativeInteger(op.delay, path + '.delay', errors, 'delay', opts.allowPlaceholders === true)
@@ -334,10 +352,10 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
         const problem = validateUrlPattern(op.urlPattern)
         if (problem) pushError(errors, path + '.urlPattern', problem)
       }
-      // sequence（V3 R4）按命中次序自携 action，顶层 action 可省；其余情况必填
+      // sequence（V3 R4）按命中次序自携 action，顶层 action 可省；其余情况必填；continue（V4 F1）透传真实响应；hold（V4 F2）挂起等 mockRelease
       const hasSequence = Array.isArray(op.sequence) && op.sequence.length > 0
-      if (op.action !== 'abort' && op.action !== 'fulfill' && !hasSequence && !ph('action')) {
-        pushError(errors, path + '.action', 'action 只能是 abort 或 fulfill（或用 sequence 按命中次数分支）')
+      if (op.action !== 'abort' && op.action !== 'fulfill' && op.action !== 'continue' && op.action !== 'hold' && !hasSequence && !ph('action')) {
+        pushError(errors, path + '.action', 'action 只能是 abort / fulfill / continue / hold（或用 sequence 按命中次数分支）')
       }
       if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || op.status < 0)) {
         pushError(errors, path + '.status', 'status 必须是非负整数')
@@ -348,6 +366,11 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       }
       if (op.clear !== undefined) checkBoolean(op.clear, path + '.clear', errors, 'clear', opts.allowPlaceholders === true)
       validateMockPlanFields(op, path, errors, opts)
+      validateMockMatcherFields(op, path, errors, opts)
+      break
+    }
+    case 'mockRelease': {
+      validateMockReleaseOp(op, path, errors, opts)
       break
     }
     case 'apiCapture':
@@ -355,12 +378,42 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
     case 'order':
     case 'forbid':
     case 'paramDep':
+    case 'responseOrder':
       validateNetAssertOp(op, path, errors, opts)
       break
     case 'sleep': {
       if (!ph('ms') && (typeof op.ms !== 'number' || !Number.isFinite(op.ms) || op.ms < 0)) {
         pushError(errors, path + '.ms', 'ms 必须是非负数')
       }
+      break
+    }
+    // 假时钟 op（V4 F3）：time 接受 epoch 毫秒数或时间字符串（透传 page.clock）；ms 必须是正数
+    case 'clockInstall':
+    case 'clockPauseAt': {
+      if (op.time !== undefined && !ph('time') && typeof op.time !== 'number' && typeof op.time !== 'string') {
+        pushError(errors, path + '.time', 'time 必须是 epoch 毫秒数或时间字符串（透传 page.clock）')
+      }
+      break
+    }
+    case 'clockFastForward':
+    case 'clockRunFor': {
+      if (!ph('ms') && (typeof op.ms !== 'number' || !Number.isFinite(op.ms) || op.ms <= 0)) {
+        pushError(errors, path + '.ms', 'ms 必须是正数（推进被控时钟的毫秒数）')
+      }
+      break
+    }
+    case 'addInitScript': {
+      const hasJs = op.js !== undefined
+      const hasFile = op.file !== undefined
+      if (hasJs && hasFile) pushError(errors, path, 'addInitScript 的 js 与 file 只能二选一')
+      if (!hasJs && !hasFile) pushError(errors, path, 'addInitScript 需要 js（内联脚本）或 file（脚本文件路径，相对 cwd）其一')
+      // 内联 js 与 evaluate 同款 new Function 只编译不执行（dry-run / 校验期就能抓语法错）
+      if (hasJs && typeof op.js === 'string' && op.js.trim()) {
+        const probe = op.js.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '__SMOKE_VAR__')
+        const compiled = classifyEvaluateJs(probe)
+        if (!compiled.ok) pushError(errors, path + '.js', 'addInitScript 的 js 编译失败: ' + compiled.error)
+      }
+      if (hasFile) checkNonEmptyString(op.file, path + '.file', errors, 'file')
       break
     }
     case 'screenshot': {
@@ -379,6 +432,39 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
     }
     case 'log': {
       if (typeof op.message !== 'string') pushError(errors, path + '.message', 'message 必须是字符串')
+      break
+    }
+    // SPA 软导航（方案 F1）：settle 必须对象且 quietMs / selector 至少其一；budget 键白名单只认 settleMs
+    case 'transition': {
+      checkTargetField(op, path, errors, opts.allowPlaceholders === true)
+      if (op.waitTimeout !== undefined) checkPositiveNumber(op.waitTimeout, path + '.waitTimeout', errors, 'waitTimeout', opts.allowPlaceholders === true)
+      if (!isPlainObject(op.settle)) {
+        pushError(errors, path + '.settle', 'settle 必须是对象且 quietMs / selector 至少其一（没有落定定义的计时没有意义）')
+      } else {
+        for (const key of Object.keys(op.settle)) {
+          if (key !== 'quietMs' && key !== 'selector') pushError(errors, path + '.settle.' + key, 'settle 不支持未知字段 ' + key)
+        }
+        const hasQuiet = op.settle.quietMs !== undefined
+        const hasSelector = op.settle.selector !== undefined
+        if (!hasQuiet && !hasSelector) {
+          pushError(errors, path + '.settle', 'settle 的 quietMs / selector 至少其一（都写 = 都满足）')
+        }
+        if (hasQuiet) checkPositiveNumber(op.settle.quietMs, path + '.settle.quietMs', errors, 'settle.quietMs', opts.allowPlaceholders === true)
+        if (hasSelector) checkNonEmptyString(op.settle.selector, path + '.settle.selector', errors, 'settle.selector')
+      }
+      if (op.budget !== undefined) {
+        if (!isPlainObject(op.budget)) {
+          pushError(errors, path + '.budget', 'budget 必须是对象（键：' + TRANSITION_BUDGET_KEYS.join(' / ') + '，值正数）')
+        } else {
+          for (const key of Object.keys(op.budget)) {
+            if (!TRANSITION_BUDGET_KEYS.includes(key)) {
+              pushError(errors, path + '.budget.' + key, 'budget 不支持未知指标 ' + key + '（可用：' + TRANSITION_BUDGET_KEYS.join(' / ') + '）')
+            } else if (typeof op.budget[key] !== 'number' || !Number.isFinite(op.budget[key]) || op.budget[key] <= 0) {
+              pushError(errors, path + '.budget.' + key, 'budget.' + key + ' 必须是正数')
+            }
+          }
+        }
+      }
       break
     }
     default:
@@ -506,6 +592,109 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
     }
   }
   if (flow.trace !== undefined) checkBoolean(flow.trace, 'trace', errors, 'trace')
+  // 假时钟顶层安装（V4 F3）：{ install: true, time? }——executor 创建后、步骤执行前经 page.clock.install 安装，
+  // 被控时钟跨导航持续生效（init-script 机制）；契约注记：sleep op 恒为真实时间（driver 侧等待，不归被控时钟）
+  if (flow.clock !== undefined) {
+    if (!isPlainObject(flow.clock)) {
+      pushError(errors, 'clock', 'clock 必须是 { install: true, time? } 对象')
+    } else {
+      for (const key of Object.keys(flow.clock)) {
+        if (key !== 'install' && key !== 'time') pushError(errors, 'clock.' + key, 'clock 不支持未知字段 ' + key)
+      }
+      if (flow.clock.install !== true) pushError(errors, 'clock.install', 'clock.install 必须是 true（不装时钟就直接省略 clock 字段）')
+      if (flow.clock.time !== undefined && typeof flow.clock.time !== 'number' && typeof flow.clock.time !== 'string') {
+        pushError(errors, 'clock.time', 'clock.time 必须是 epoch 毫秒数或时间字符串')
+      }
+    }
+  }
+  // initScripts（V4 F4）：导航前主世界注入；以 .js 结尾的项按文件路径（相对 cwd，运行期读取不编译），其余内联 js 校验期编译
+  if (flow.initScripts !== undefined) {
+    if (!Array.isArray(flow.initScripts) || flow.initScripts.length === 0) {
+      pushError(errors, 'initScripts', 'initScripts 必须是非空字符串数组（内联 js 或 .js 文件路径，相对 cwd）')
+    } else {
+      flow.initScripts.forEach((item: any, i: number) => {
+        if (typeof item !== 'string' || !item.trim()) {
+          pushError(errors, 'initScripts[' + i + ']', 'initScripts[' + i + '] 必须是非空字符串（内联 js 或 .js 文件路径）')
+          return
+        }
+        if (item.trim().endsWith('.js')) return
+        const probe = item.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '__SMOKE_VAR__')
+        const compiled = classifyEvaluateJs(probe)
+        if (!compiled.ok) pushError(errors, 'initScripts[' + i + ']', 'initScripts[' + i + '] 内联 js 编译失败: ' + compiled.error)
+      })
+    }
+  }
+
+  // 页面加载性能（perf 方案 F2）：true 或对象；budget 键白名单 + 正数；slowestTopN 正整数。
+  // 顶层声明无 ${var} 占位语义（与 trace 同级），不做占位放行。
+  if (flow.perf !== undefined) {
+    if (flow.perf !== true && !isPlainObject(flow.perf)) {
+      pushError(errors, 'perf', 'perf 必须是 true 或对象（{ budget?, slowestTopN? }）')
+    } else if (isPlainObject(flow.perf)) {
+      for (const key of Object.keys(flow.perf)) {
+        if (key !== 'budget' && key !== 'slowestTopN') pushError(errors, 'perf.' + key, 'perf 不支持未知字段 ' + key)
+      }
+      if (flow.perf.budget !== undefined) {
+        if (!isPlainObject(flow.perf.budget)) {
+          pushError(errors, 'perf.budget', 'budget 必须是对象（键：' + PERF_BUDGET_ALL_KEYS.join(' / ') + '，值正数）')
+        } else {
+          for (const key of Object.keys(flow.perf.budget)) {
+            if (!PERF_BUDGET_ALL_KEYS.includes(key)) {
+              pushError(errors, 'perf.budget.' + key, 'budget 不支持未知指标 ' + key + '（可用：' + PERF_BUDGET_ALL_KEYS.join(' / ') + '）')
+            } else {
+              const value = flow.perf.budget[key]
+              if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+                pushError(errors, 'perf.budget.' + key, 'budget.' + key + ' 必须是正数')
+              }
+            }
+          }
+        }
+      }
+      if (flow.perf.slowestTopN !== undefined && (!Number.isInteger(flow.perf.slowestTopN) || flow.perf.slowestTopN <= 0)) {
+        pushError(errors, 'perf.slowestTopN', 'slowestTopN 必须是正整数')
+      }
+    }
+  }
+
+  // 节流仿真（perf V2 方案 F-A）：字符串档位简写（Q1）或对象；档位白名单、cpu 正数、
+  // profile 与 download/upload/latency 自定义互斥（Q1 与方案正文）。
+  if (flow.throttle !== undefined) {
+    const raw = flow.throttle
+    const profiles = THROTTLE_PROFILE_NAMES
+    if (typeof raw === 'string') {
+      if (!profiles.includes(raw)) {
+        pushError(errors, 'throttle', 'throttle 未知档位 ' + raw + '（可用：' + profiles.join(' / ') + '）')
+      }
+    } else if (!isPlainObject(raw)) {
+      pushError(errors, 'throttle', 'throttle 必须是档位字符串或对象（{ profile? / download? / upload? / latency? / cpu? }）')
+    } else {
+      const THROTTLE_FIELDS = ['profile', 'download', 'upload', 'latency', 'cpu']
+      for (const key of Object.keys(raw)) {
+        if (!THROTTLE_FIELDS.includes(key)) pushError(errors, 'throttle.' + key, 'throttle 不支持未知字段 ' + key)
+      }
+      const hasProfile = raw.profile !== undefined
+      const customKeys = ['download', 'upload', 'latency'].filter((key) => raw[key] !== undefined)
+      if (hasProfile) {
+        if (typeof raw.profile !== 'string' || !profiles.includes(raw.profile)) {
+          pushError(errors, 'throttle.profile', 'throttle.profile 未知档位（可用：' + profiles.join(' / ') + '）')
+        }
+        if (customKeys.length) {
+          pushError(errors, 'throttle.' + customKeys[0], 'throttle.profile 与自定义 ' + customKeys.join('/') + ' 互斥，二选一')
+        }
+      } else if (!customKeys.length) {
+        pushError(errors, 'throttle', 'throttle 需要 profile 档位或 download/upload/latency 自定义（至少其一）')
+      }
+      for (const key of customKeys) {
+        const value = raw[key]
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+          pushError(errors, 'throttle.' + key, 'throttle.' + key + ' 必须是正数')
+        }
+      }
+      if (raw.cpu !== undefined && (typeof raw.cpu !== 'number' || !Number.isFinite(raw.cpu) || raw.cpu <= 0)) {
+        pushError(errors, 'throttle.cpu', 'throttle.cpu 必须是正数（降速倍率）')
+      }
+    }
+  }
 
   // 自动变量（pageUrl / lastFile，引擎运行时写入）视为已定义；V3 R7：--param 键同样视为已定义；
   // 步骤库参数已在展开期代入

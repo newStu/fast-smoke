@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-init-file",
+  "target": "testbed",
+  "initScripts": ["init-stub.js"],
+  "expected": "顶层 initScripts 文件注入（V4 F4）：.js 文件相对 cwd 读取，导航前主世界生效",
+  "steps": [
+    { "op": "goto", "path": "/poll-page.html" },
+    { "op": "assert", "target": "#init-stub", "text": "stub:file-ok" }
+  ]
+}

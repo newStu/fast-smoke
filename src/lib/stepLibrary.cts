@@ -19,8 +19,10 @@ const STEP_LIB_KIND = 'smoke-steps'
 const STEP_LIB_VERSION = 1
 const STEP_NAME_RE = SAFE_FILE_NAME_RE
 const STEP_LIB_TOP_FIELDS = ['kind', 'version', 'name', 'description', 'steps']
-/** checks（V3 R11）：步骤定义内声明的只读校验 op，use 展开时追加进 flow 的 expectedChecks。 */
-const STEP_DEF_FIELDS = ['description', 'params', 'requires', 'checks', 'steps']
+/** checks（V3 R11）：步骤定义内声明的只读校验 op，use 展开时追加进 flow 的 expectedChecks。
+ *  meta（场景探测方案 F2）：节点可选元数据（现仅 meta.probe 溯源：recipeId / patternId / selector），
+ *  引擎零消费、报告渲染层读取做「probe 节点 · 配方 <id>」来源标注。 */
+const STEP_DEF_FIELDS = ['description', 'params', 'requires', 'checks', 'steps', 'meta']
 
 function isPlainObject(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -114,6 +116,24 @@ function validateStepLibrary(lib: any, pathPrefix = 'stepsLib'): { ok: boolean; 
         for (const err of result.errors) errors.push(err)
       }
     }
+    // meta（场景探测方案 F2）：现只认 meta.probe 溯源形状；引擎零消费、报告层标注用
+    if (def.meta !== undefined) {
+      if (!isPlainObject(def.meta)) {
+        pushError(errors, defPath + '.meta', 'meta 必须是对象')
+      } else {
+        for (const key of Object.keys(def.meta)) {
+          if (key !== 'probe') pushError(errors, defPath + '.meta.' + key, 'meta 未知字段: ' + key + '（现只支持 probe 溯源）')
+        }
+        if (def.meta.probe !== undefined) {
+          const probeMeta = def.meta.probe
+          if (!isPlainObject(probeMeta)) {
+            pushError(errors, defPath + '.meta.probe', 'meta.probe 必须是对象（recipeId 必填）')
+          } else if (typeof probeMeta.recipeId !== 'string' || !probeMeta.recipeId.trim()) {
+            pushError(errors, defPath + '.meta.probe.recipeId', 'meta.probe.recipeId 必须是非空配方 id')
+          }
+        }
+      }
+    }
     if (def.checks !== undefined) {
       if (!Array.isArray(def.checks) || def.checks.length === 0) {
         pushError(errors, defPath + '.checks', 'checks 必须是非空检查 op 数组（assert / evaluate / request / order / forbid / paramDep）')
@@ -166,26 +186,36 @@ export interface ExpandFlowStepsOptions {
   env?: Record<string, string | undefined>
 }
 
+/** 展开溯源（场景探测方案 F5）：一条展开后 op 由哪个 use 条目产出；非 use 产出的 op 是 null。
+ *  seq 是 use 条目的全局序号（同参相邻两条 use 也算两档）；meta 透传节点 meta（probe 溯源用）。 */
+export interface StepProvenanceEntry {
+  use: string
+  seq: number
+  params: Record<string, string>
+  meta?: any
+}
+
 /**
  * 把 flow 里 setup / steps 的 { use: 步骤名, ...参数 } 展开成纯 op 数组。
  * options: { paramOverrides?: {k:String}, env?: object }
- * 返回 { ok, flow: 展开后的 flow, errors: [{ path, message }] }。
+ * 返回 { ok, flow: 展开后的 flow, provenance: { setup, steps }（与展开后数组同长逐位对齐）, errors: [{ path, message }] }。
  */
-function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOptions = {}): { ok: boolean; flow: any; errors: ValidationError[] } {
+function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOptions = {}): { ok: boolean; flow: any; provenance: { setup: Array<StepProvenanceEntry | null>; steps: Array<StepProvenanceEntry | null> }; errors: ValidationError[] } {
   const errors: ValidationError[] = []
   const stepsLib: Record<string, any> = library && library.steps ? library.steps : {}
   const paramOverrides = options.paramOverrides || {}
   const defaultParams = options.defaultParams || {}
   const env: Record<string, string | undefined> = options.env || {}
   const usedSteps = new Set<string>()
+  let useEntrySeq = 0
 
-  function expandEntry(entry: any, path: string): { ops: any[]; checks: any[] } {
-    if (!isPlainObject(entry) || typeof entry.use !== 'string') return { ops: [entry], checks: [] }
+  function expandEntry(entry: any, path: string): { ops: any[]; checks: any[]; prov: Array<StepProvenanceEntry | null> } {
+    if (!isPlainObject(entry) || typeof entry.use !== 'string') return { ops: [entry], checks: [], prov: [null] }
     const name = entry.use
     const def = stepsLib[name]
     if (!def) {
       pushError(errors, path + '.use', '未知步骤 "' + name + '"（步骤库未定义；用 --steps <file> 提供步骤库）')
-      return { ops: [], checks: [] }
+      return { ops: [], checks: [], prov: [] }
     }
     for (const req of def.requires || []) {
       if (!usedSteps.has(req)) {
@@ -228,38 +258,51 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
       paramMap[key] = value
     }
     usedSteps.add(name)
+    const seq = ++useEntrySeq
+    const meta = isPlainObject(def.meta) && isPlainObject(def.meta.probe) ? { probe: { ...def.meta.probe } } : undefined
+    const prov: StepProvenanceEntry = { use: name, seq, params: { ...paramMap }, ...(meta ? { meta } : {}) }
     // checks（V3 R11）：节点内声明的只读校验随参数一起代入，按 use 出现顺序追加进 expectedChecks
     const checks = Array.isArray(def.checks)
       ? def.checks.map((check: any) => substituteStepParams(check, paramMap))
       : []
-    return { ops: def.steps.map((op: any) => substituteStepParams(op, paramMap)), checks }
+    const ops = def.steps.map((op: any) => substituteStepParams(op, paramMap))
+    return { ops, checks, prov: ops.map(() => prov) }
   }
 
-  function expandOps(ops: any, prefix: string): { out: any[]; checks: any[] } {
+  function expandOps(ops: any, prefix: string): { out: any[]; checks: any[]; prov: Array<StepProvenanceEntry | null> } {
     const out: any[] = []
     const checks: any[] = []
-    if (!Array.isArray(ops)) return { out, checks }
+    const prov: Array<StepProvenanceEntry | null> = []
+    if (!Array.isArray(ops)) return { out, checks, prov }
     for (let i = 0; i < ops.length; i += 1) {
       const expanded = expandEntry(ops[i], prefix + '[' + i + ']')
       for (const op of expanded.ops) out.push(op)
       for (const check of expanded.checks) checks.push(check)
+      for (const entry of expanded.prov) prov.push(entry)
     }
-    return { out, checks }
+    return { out, checks, prov }
   }
 
   const expandedFlow: any = { ...flow }
   const checksFromLib: any[] = []
-  if (flow && Array.isArray(flow.setup)) expandedFlow.setup = expandOps(flow.setup, 'setup').out
+  let setupProv: Array<StepProvenanceEntry | null> = []
+  let stepsProv: Array<StepProvenanceEntry | null> = []
+  if (flow && Array.isArray(flow.setup)) {
+    const setupResult = expandOps(flow.setup, 'setup')
+    expandedFlow.setup = setupResult.out
+    setupProv = setupResult.prov
+  }
   if (flow && Array.isArray(flow.steps)) {
     const stepsResult = expandOps(flow.steps, 'steps')
     expandedFlow.steps = stepsResult.out
+    stepsProv = stepsResult.prov
     for (const check of stepsResult.checks) checksFromLib.push(check)
   }
   // 节点 checks（V3 R11）追加在 flow 自带 expectedChecks 之后，按 use 出现顺序
   if (checksFromLib.length) {
     expandedFlow.expectedChecks = [...(Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []), ...checksFromLib]
   }
-  return { ok: errors.length === 0, flow: expandedFlow, errors }
+  return { ok: errors.length === 0, flow: expandedFlow, provenance: { setup: setupProv, steps: stepsProv }, errors }
 }
 
 /** --list-steps 输出：步骤名 + 说明 + 参数默认 + requires。 */

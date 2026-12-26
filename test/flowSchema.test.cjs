@@ -113,7 +113,9 @@ test('各 op 的必填字段与枚举校验', () => {
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'move', target: '#a', x: 1, y: 2 }] })), 'steps[0]', '不能同时'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'move', x: 1 }] })), 'steps[0].y'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a' }] })), 'value', '缺少'))
-  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: 1 }] })), 'value'))
+  // 场景探测方案 F2：value 放宽收数字（步骤库整项占位会把数字样数据档值转型成 number）——非数字非字符串仍拒
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: true }] })), 'value'))
+  assert.strictEqual(hasError(errorsOf(baseFlow({ steps: [{ op: 'input', target: '#a', value: 1 }] })), 'value'), false, '数字 value 放宽为合法')
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'key' }] })), 'key', '非空'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'key', key: 'a', modifiers: ['Hyper'] }] })), 'modifiers[0]'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'selectOption', target: '#a' }] })), 'label'))
@@ -322,10 +324,98 @@ test('type op：逐字输入新 op（value 必填、delay 非负整数可省）�
   assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'abc' }] })), { ok: true, errors: [] })
   assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'abc', delay: 0, clear: false, pressEnter: true }] })), { ok: true, errors: [] })
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a' }] })), 'value', '缺少'))
-  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 1 }] })), 'value', '字符串'))
+  // F2 放宽：数字 value 合法（输入语义仍是文本，执行器 String() 化）；布尔等仍拒
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: true }] })), 'value', '字符串或数字'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', delay: -1 }] })), 'delay'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', delay: 1.5 }] })), 'delay'))
   assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'type', target: '#a', value: 'x', typeDelay: 5 }] })), 'typeDelay', '不支持'))
   // 旧 input 仍默认 fill（无 typeDelay 合法）
   assert.deepEqual(validateFlow(baseFlow({ steps: [{ op: 'input', target: '#a', value: 'abc' }] })), { ok: true, errors: [] })
+})
+
+test('perf 顶层字段（perf 方案 F2）：true / 对象放行，budget 键白名单 + 正数、slowestTopN 正整数', () => {
+  assert.deepEqual(validateFlow(baseFlow({ perf: true }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ perf: {} }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ perf: { budget: { ttfbMs: 500, fcpMs: 1500, dclMs: 1500, loadMs: 3000, lcpMs: 2500, resourceCount: 80, transferKB: 2048 } } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  // V2 F-B：budget 白名单扩交互指标 cls / inpMs（Q2/Q3 简化口径可断言）
+  assert.deepEqual(validateFlow(baseFlow({ perf: { budget: { cls: 0.1, inpMs: 200 } } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { cls: 0 } } })), 'perf.budget.cls', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { inpMs: -1 } } })), 'perf.budget.inpMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { inpMs: 'fast' } } })), 'perf.budget.inpMs', '必须是正数'))
+  assert.deepEqual(validateFlow(baseFlow({ perf: { slowestTopN: 10 } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  // 非法类型
+  assert.ok(hasError(errorsOf(baseFlow({ perf: 'yes' })), 'perf', '必须是 true 或对象'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: 1 })), 'perf', '必须是 true 或对象'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: ['a'] })), 'perf', '必须是 true 或对象'))
+  // 未知字段
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { nope: 1 } })), 'perf.nope', '不支持未知字段'))
+  // budget：未知键 / 非正数
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { loadMs: 3000, speed: 1 } } })), 'perf.budget.speed', '不支持未知指标'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { loadMs: 0 } } })), 'perf.budget.loadMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { loadMs: -1 } } })), 'perf.budget.loadMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: { loadMs: '3s' } } })), 'perf.budget.loadMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { budget: [] } })), 'perf.budget', '必须是对象'))
+  // slowestTopN 非正整数
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { slowestTopN: 0 } })), 'slowestTopN', '正整数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { slowestTopN: 1.5 } })), 'slowestTopN', '正整数'))
+  assert.ok(hasError(errorsOf(baseFlow({ perf: { slowestTopN: '5' } })), 'slowestTopN', '正整数'))
+  // 不带 perf 的旧 flow 形状零变化
+  assert.deepEqual(validateFlow(baseFlow(), { adapterName: 'testbed' }), { ok: true, errors: [] })
+})
+
+test('throttle 顶层字段（perf V2 方案 F-A）：字符串简写 / 档位对象 / 自定义互斥 / cpu 正数', () => {
+  // Q1：字符串简写等价 { profile }
+  assert.deepEqual(validateFlow(baseFlow({ throttle: 'slow-3g' }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ throttle: { profile: 'slow-3g', cpu: 4 } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ throttle: { profile: 'fast-3g' } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ throttle: { profile: 'offline' } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  // 自定义覆盖（与 profile 互斥）
+  assert.deepEqual(validateFlow(baseFlow({ throttle: { download: 100000, upload: 50000, latency: 200 } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(baseFlow({ throttle: { latency: 100 } }), { adapterName: 'testbed' }), { ok: true, errors: [] })
+  // 未知档位 / 简写未知
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: 'super-fast' })), 'throttle', '未知档位'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'nope' } })), 'throttle.profile', '未知档位'))
+  // profile 与自定义互斥（Q1 / 方案正文）
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'slow-3g', download: 1 } })), 'throttle', '互斥'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'slow-3g', latency: 100, upload: 1 } })), 'throttle', '互斥'))
+  // 两者都缺
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: {} })), 'throttle', '至少其一'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { cpu: 2 } })), 'throttle', '至少其一'))
+  // cpu / 自定义值类型
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'slow-3g', cpu: 0 } })), 'throttle.cpu', '正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'slow-3g', cpu: -2 } })), 'throttle.cpu', '正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { download: '1mbps' } })), 'throttle.download', '正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { latency: 0 } })), 'throttle.latency', '正数'))
+  // 未知字段
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: { profile: 'slow-3g', mode: 'wifi' } })), 'throttle.mode', '不支持'))
+  // 类型不对
+  assert.ok(hasError(errorsOf(baseFlow({ throttle: 42 })), 'throttle', '档位字符串或对象'))
+  // 不带 throttle 的旧 flow 形状零变化
+  assert.deepEqual(validateFlow(baseFlow(), { adapterName: 'testbed' }), { ok: true, errors: [] })
+})
+
+test('transition op（SPA软导航度量方案 F1）：target / settle / budget 校验', () => {
+  const tr = (extra = {}) => baseFlow({ steps: [{ op: 'transition', target: '#route-btn', settle: { selector: '.settings-panel' }, ...extra }] })
+  // 合法：selector-only / quietMs-only / 双条件 + budget / 带 frame / index / waitTimeout
+  assert.deepEqual(validateFlow(tr()), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(tr({ settle: { quietMs: 500 } })), { ok: true, errors: [] })
+  assert.deepEqual(validateFlow(tr({ settle: { quietMs: 500, selector: '.panel' }, budget: { settleMs: 2000 }, frame: 'main', index: 0, waitTimeout: 8000 })), { ok: true, errors: [] })
+  // target 必填
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', settle: { selector: '.s' } }] })), 'target', '缺少必填字段 target'))
+  // settle 必填且至少其一
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a' }] })), 'settle', '必须是对象'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: {} }] })), 'settle', '至少其一'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: 'quiet' }] })), 'settle', '必须是对象'))
+  // settle 未知字段 / 非法值
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: { quietMs: 500, state: 'visible' } }] })), 'settle.state', '不支持未知字段'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: { quietMs: 0 } }] })), 'settle.quietMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: { quietMs: -1 } }] })), 'settle.quietMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(baseFlow({ steps: [{ op: 'transition', target: '#a', settle: { selector: '' } }] })), 'settle.selector', '必须是非空字符串'))
+  // budget：未知键 / 非正数
+  assert.ok(hasError(errorsOf(tr({ budget: { settleMs: 2000, loadMs: 1 } })), 'budget.loadMs', '不支持未知指标'))
+  assert.ok(hasError(errorsOf(tr({ budget: { settleMs: 0 } })), 'budget.settleMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(tr({ budget: { settleMs: '2s' } })), 'budget.settleMs', '必须是正数'))
+  assert.ok(hasError(errorsOf(tr({ budget: [] })), 'budget', '必须是对象'))
+  // waitTimeout 沿用通用校验
+  assert.ok(hasError(errorsOf(tr({ waitTimeout: -5 })), 'waitTimeout', '必须是正数'))
 })

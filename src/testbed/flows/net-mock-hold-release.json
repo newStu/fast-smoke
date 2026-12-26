@@ -1,0 +1,20 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-hold-release",
+  "target": "testbed",
+  "expected": "mock hold/release（V4 F2）：挂起 /api/mock-target 后 flow 立即继续（页面停在 loading）；第一次 mockRelease 无响应配置透传真实后端（data:真实标题），第二次挂起后带 json 释放（data:假数据）",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/mock-target", "action": "hold", "id": "hold-a" },
+    { "op": "click", "target": "#mock-btn" },
+    { "op": "assert", "target": "#mock-result", "text": "loading" },
+    { "op": "mockRelease", "id": "hold-a" },
+    { "op": "wait", "target": "text=data:真实标题" },
+    { "op": "click", "target": "#mock-btn" },
+    { "op": "mockRelease", "id": "hold-a", "status": 200, "json": { "title": "假数据" } },
+    { "op": "wait", "target": "text=data:假数据" }
+  ],
+  "expectedChecks": [
+    { "op": "request", "urlPattern": "/api/mock-target", "count": 2 }
+  ]
+}

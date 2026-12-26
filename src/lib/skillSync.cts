@@ -80,5 +80,42 @@ function tgzFileName(pkg: { name: string; version: string }): string {
   return pkg.name + '-' + pkg.version + '.tgz'
 }
 
-export { discoverSiblingProjects, defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName }
+export interface InstalledVerifyResult {
+  ok: boolean
+  /** not-installed：node_modules 里没有 fast-smoke；version-mismatch / skill-content-mismatch：同版本跳过或装坏 */
+  reason: 'ok' | 'not-installed' | 'version-mismatch' | 'skill-content-mismatch'
+  actualVersion?: string
+  detail?: string
+}
+
+/**
+ * 安装后校验（同版本跳过防护）：项目根 node_modules 里的 fast-smoke 是否真的是本版——
+ * npm 按 name@version 去重，tgz 内容更新、版本号没 bump 时可能静默不重装，只看退出码会假成功。
+ * 校验两件事：package.json 版本号一致 + 包内 skills/smoke-flow/SKILL.md 与包源逐字节一致。
+ */
+function verifyInstalledFastSmoke(root: string, expected: { version: string; skillText: string }): InstalledVerifyResult {
+  const pkgPath = path.join(root, 'node_modules', 'fast-smoke', 'package.json')
+  let installedPkg: any = null
+  try {
+    installedPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
+  } catch (_err) {
+    return { ok: false, reason: 'not-installed', detail: 'node_modules/fast-smoke/package.json 不存在或读不了' }
+  }
+  if (installedPkg.version !== expected.version) {
+    return { ok: false, reason: 'version-mismatch', actualVersion: String(installedPkg.version), detail: '期望 ' + expected.version + '，实装 ' + String(installedPkg.version) }
+  }
+  const skillPath = path.join(root, 'node_modules', 'fast-smoke', 'skills', 'smoke-flow', 'SKILL.md')
+  let installedSkill: string
+  try {
+    installedSkill = fs.readFileSync(skillPath, 'utf8')
+  } catch (_err) {
+    return { ok: false, reason: 'skill-content-mismatch', actualVersion: String(installedPkg.version), detail: '包内缺 skills/smoke-flow/SKILL.md' }
+  }
+  if (installedSkill !== expected.skillText) {
+    return { ok: false, reason: 'skill-content-mismatch', actualVersion: String(installedPkg.version), detail: '包内 SKILL.md 与包源不一致（同版本 tgz 未重装）' }
+  }
+  return { ok: true, reason: 'ok', actualVersion: String(installedPkg.version) }
+}
+
+export { discoverSiblingProjects, defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName, verifyInstalledFastSmoke }
 export type { SyncRoots, FastSmokePin }

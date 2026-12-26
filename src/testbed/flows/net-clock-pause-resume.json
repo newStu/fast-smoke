@@ -1,0 +1,16 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-clock-pause-resume",
+  "target": "testbed",
+  "expected": "clockInstall op 形式 + pauseAt / resume（V4 F3）：运行中安装被控时钟并跨导航生效；pauseAt 把 Date 钉死在指定时刻，resume 后时间恢复流动",
+  "steps": [
+    { "op": "clockInstall", "time": 1700000000000 },
+    { "op": "goto", "path": "/poll-page.html" },
+    { "op": "evaluate", "js": "() => { const now = Date.now(); if (now < 1700000000000 || now > 1700000001500) throw new Error('install 后时间不在被控纪元附近: ' + now); return 'install-ok' }" },
+    { "op": "clockPauseAt", "time": 1800000000000 },
+    { "op": "evaluate", "js": "() => { const now = Date.now(); if (now !== 1800000000000) throw new Error('pauseAt 后 Date 未钉死: ' + now); return 'paused-ok' }" },
+    { "op": "clockResume" },
+    { "op": "evaluate", "js": "() => { const now = Date.now(); if (now < 1800000000000) throw new Error('resume 后时间未恢复流动: ' + now); return 'resumed-ok' }" }
+  ]
+}

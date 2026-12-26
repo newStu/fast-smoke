@@ -35,7 +35,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 | 选项 | 说明 |
 | --- | --- |
 | `--report` | 产自包含 HTML 报告（落该 flow 的产物文件夹；未带时结束会提示） |
-| `--report-style <名>` | 报告版式：`full`（默认完整报告）/ `data-table`（冒烟结果数据表：单张干净表格 + 列管理器，全选复制可直接粘贴进在线文档） |
+| `--report-style <名>` | 报告版式：`full`（默认完整报告）/ `data-table`（冒烟结果数据表：单张干净表格 + 列管理器 + 复制弹窗，复制 / 全选复制可直接粘贴进在线文档） |
 | `--report-columns <a,b>` | data-table 默认列集（逗号分隔可用列键；缺省全部列；页面上仍可用「列」菜单显隐 / 调序 / 改名） |
 | `--report-rows <粒度>` | data-table 行粒度：`detail`（检查项 + 失败步，默认）/ `summary`（flow 汇总单行） |
 | `--report-name <名>` | 报告文件基名与标题（默认 flow 名）；同 flow 多环境跑时在产物文件夹内产出独立报告不互相覆盖 |
@@ -65,6 +65,15 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 程序化入口：`require('fast-smoke/dist/src/export.cjs')`（`defineAdapter` / `runFlow` / `validateFlow` / 报告纯函数 / 错误类型，带 TypeScript 类型）。
 
+## 场景探测与配方库（AI 写 flow 冷启动）
+
+写第一条 flow 前先探页面：`npx smoke-probe --url <页面>`（或项目线 `npm run smoke -- --probe <已有flow>` 借 baseUrl）——只读扫描（不点击不导航）产出：
+
+- `smoke-out/probe/<host>-<slug>.probe.json`：场景清单——14 模式（input-text / input-rich / select / tab-switch / dialog / upload / form-validate / table-sort / list-lazy / search-debounce / date-picker / checkbox-group / pagination / poll-status），每条带置信度（high / medium / low）、匹配选择器与挂的配方 id，另有 `nodes[]` 物化节点索引；
+- `smoke-out/probe/<host>-<slug>.steps.json`：配方物化节点库（24 配方 / 16 族，真实 selector 已代入、dataSets 首档默认、`meta.probe` 溯源），flow 写 `use` 序列组合、`--steps` 显式选库引用。
+
+纪律：探测结论是**建议**——medium / low 置信度必须先 `--dry-run` 验证；expected 判定永远由 AI / 人按业务补；`params` 为 `null` 的业务参数（submitApi / hintTarget 等）由 flow use 条目给。链路细节见随包 `skills/smoke-case/SKILL.md`；配方族总表 `skills/smoke-case/references/families.md`；同节点多条 use 覆盖 `caseValue` 逐档跑，报告按「节点 × 数据档」分组展示（判定语义不变）。
+
 ## 写 flow：ops 速查
 
 flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执行。
@@ -73,8 +82,8 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 | --- | --- | --- |
 | `goto` | `url` 或 `path` | 导航 + 等 load |
 | `click` | `target`，可选 `double` / `button:'right'` / `offset` / `frame` | 真实点击（自动等元素可点；`frame` 见下「iframe 内元素」） |
-| `input` | `target`、`value`，可选 `clear:false` / `pressEnter` / `typeDelay` / `frame` | 填输入框；默认整段 fill；`typeDelay`（ms，非负整数）= 逐字输入（每字触发 keydown/input 事件，`clear:false` 从末尾追加） |
-| `type` | `target`、`value`，可选 `clear:false` / `pressEnter` / `delay` / `frame` | 逐字输入 op（每字触发 keydown/input 事件，模拟真人打字）；`delay` 每字间隔 ms（缺省 0）；`clear:false` 末尾追加；旧 `input` 保留不变 |
+| `input` | `target`、`value`，可选 `clear:false` / `pressEnter` / `typeDelay` / `frame` | 填输入框；默认整段 fill；`typeDelay`（ms，非负整数）= 逐字输入（每字触发 keydown/input 事件，`clear:false` 从末尾追加）；contenteditable 富文本同样支持（`<input>`/`<textarea>` 走 value 快路径，富文本逐字 / 追加 / 默认清空=键盘全选删除，2026-12-26 起） |
+| `type` | `target`、`value`，可选 `clear:false` / `pressEnter` / `delay` / `frame` | 逐字输入 op（每字触发 keydown/input 事件，模拟真人打字）；`delay` 每字间隔 ms（缺省 0）；`clear:false` 末尾追加；旧 `input` 保留不变；contenteditable 富文本同样支持 |
 | `key` | `key`、`modifiers?` | 键盘（`ArrowUp` / `Enter` / `Control+a`…） |
 | `selectOption` | `target`、`label`、`optionTarget?`、`frame?` | 下拉选项（默认 `[role="option"]`；naive-ui 用 `.n-base-select-option`） |
 | `upload` | `target`、`files`（路径数组，相对 cwd 或绝对）、`frame?` | 原生文件上传（点击 → filechooser → setFiles） |
@@ -206,6 +215,28 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 - **优先级**：显式 CLI 参数 > profile（`.local` > 基础）> flow；变量取值：进程环境变量（非空）> CLI `--env-file`（后者优先）> profile `envFiles`（后者优先）——本地真实环境永远最高。
 - 报告 / 事件流 / 日志不出现解析后的明文值（headers 只记头名、值 `***`）。
 
+## 页面加载性能（`perf` + `throttle`）
+
+flow 顶层写 `"perf": true`（只采集）或 `"perf": { "budget": { "loadMs": 3000 } }`（采集 + 预算断言）；顶层 `"throttle"` 声明弱网 / 低端机仿真：
+
+- 每次导航采 TTFB / FCP / DCL / load / LCP / 资源数 / 体积与最慢资源 topN；budget 键白名单 `ttfbMs / fcpMs / dclMs / loadMs / lcpMs / resourceCount / transferKB` + 交互级 `cls / inpMs`，导航级任一超标该 goto 步判失败（reason `perf-budget`，exit 1），交互级在 flow 收尾判定、超预算整个 run 判失败。
+- 交互指标：CLS（无输入布局抖动求和，简化口径）、INP（事件耗时 p75 近似，无真实交互恒 null）、longtask 计数，挂在 `perf.interaction` 下、flow 收尾统一采一次。
+- 节流仿真：`"throttle": "slow-3g"` 字符串简写或 `{ "profile": "slow-3g", "cpu": 4 }`；档位 `slow-3g / fast-3g / offline`，或自定义 `{ download, upload, latency }`（与 profile 互斥）；CDP 网络层仿真、mock fulfill 不受影响；报告顶层署名档位——性能数据不看档位就是耍流氓。
+- 报告「加载性能」板块逐导航出指标格子、✓ / ✗ 预算判定与最慢资源表 + 交互性能子块；`--repeat` 下展示取中位数、budget 按遍判定。
+- 口径注意：跨域资源与 mock fulfill 的体积是近似（`transferKBApprox`）；与 `page.clock` 假时钟同用指标失真（`clockDistorted`），budget 判定仅供参考；Electron 离屏窗口无渲染帧，`interaction` 按 null 展示；remote `--url` 线预算写宽松值（指标随目标环境网络）。详见[契约参考](contracts.md)「加载性能」。
+
+## 过渡耗时（`transition`：SPA 软导航 / 交互过渡）
+
+新 op `transition`：显式圈定一次软导航 / 交互过渡（SPA 路由切换没有 navigation entry，`perf` 覆盖不到；弹窗打开、tab 切换同款）：
+
+```json
+{ "op": "transition", "target": "text=设置", "settle": { "quietMs": 500, "selector": ".settings-panel" }, "budget": { "settleMs": 2000 } }
+```
+
+- 语义：点击 target → 等 settle 条件满足 → 计一次耗时（页面内 `performance.now()` 打点）。`settle` 必填且 `quietMs` / `selector` 至少其一（都不写校验拒绝）；都写 = 都满足。
+- `budget.settleMs` 超标该步判失败（reason `transition-budget`，exit 1）；settle 永不满足超时（`transition-settle-timeout`）；与 `page.clock` 同用耗时失真（`clockDistorted`），budget 跳过；**有后台轮询的应用 quietMs 永不落定**（如 revision 心跳轮询），settle 用 selector 锚点。
+- 报告「过渡耗时」板块逐条出 trigger / settleMs / settle 条件与 ✓ / ✗ 预算判定；`--repeat` 下展示取中位数、budget 按遍判定；`--dry-run` 跳过不执行。详见[契约参考](contracts.md)「过渡耗时」。
+
 ## 失败怎么读
 
 - **退 2（环境）**：报告 `envChecks[]` 每项带 `hint`（缺 Edge、入口页不存在、远程线不可达等），照着修环境，**不要改 flow**。
@@ -218,6 +249,8 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 
 ## 多条 flow 聚合
 
+**自动聚合（V5）**：带 `--report` 跑一条属于功能清单的 flow（`scripts/flows/<slug>/` 下有 `<slug>.feature.json` 且 points 引用它），跑完自动重产 `smoke-out/<slug>/<slug>.feature.html`——不用手动跑聚合器；清单里还没跑的点宽容跳过、报告里标「尚未跑」；聚合失败只 stderr 告警不动退出码；`--no-feature-report` 关闭。手动聚合仍是全齐严格语义（缺任一点退出 1）。
+
 ```bash
 # 功能级报告：读 <slug>.feature.json 清单 → 五板块 HTML（整体效果/验收表格/待确定项/问题/修复）
 # V2：清单放需求子目录 scripts/flows/<slug>/<slug>.feature.json → 报告产 smoke-out/<slug>/<slug>.feature.html
@@ -229,11 +262,11 @@ node node_modules/fast-smoke/dist/bin/dashboard.cjs [--roots <项目根...>] [--
 node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 ```
 
-功能清单格式：`{ "kind":"smoke-feature", "version":1, "name":"A功能", "description":"本功能冒烟验证什么（显示在功能详情标题下）", "points":[ { "file":"<flow名>", "title":"功能点", "desc":"测什么 / 验证点（写清楚，报告表直接展示）", "fix":"标注修复", "pending":"待确认项" } ], "pending":[], "issues":[] , "fixes":[] }`（`description` 与功能点 `fix` / `pending` 为可选字段）。**需求归属 = flows 目录结构**：清单与它的 flow 放同一个需求子目录 `scripts/flows/<slug>/`（slug 用英文，`name` 用中文作报告标题），功能报告产 `smoke-out/<slug>/<slug>.feature.html` 并与各 flow 产物文件夹同层（详情链接同层相对路径）；flows 根目录 flow = 临时冒烟（产物落 `smoke-out/tmp/`）。验收表格列含「冒烟问题 / 修复情况 / 待确定项」（自动提取 + 清单注记，不用滚到底部板块），点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进单报告页并带 `?from=` 返回本功能详情。**冒烟详情必须说清楚**：flow 顶层写 `description`（测哪个页面/功能 + 操作 + 验证什么），有目标写 `expected` + 多条 `expectedChecks`，功能清单写 `description` 与各 `points[].desc`。
+功能清单格式：`{ "kind":"smoke-feature", "version":1, "name":"A功能", "description":"本功能冒烟验证什么（显示在功能详情标题下）", "points":[ { "file":"<flow名>", "title":"功能点", "desc":"测什么 / 验证点（写清楚，报告表直接展示）", "fix":"标注修复", "pending":"待确认项" } ], "pending":[], "issues":[] , "fixes":[] }`（`description` 与功能点 `fix` / `pending` 为可选字段）。**需求归属 = flows 目录结构**：清单与它的 flow 放同一个需求子目录 `scripts/flows/<slug>/`（slug 用英文，`name` 用中文作报告标题），功能报告产 `smoke-out/<slug>/<slug>.feature.html` 并与各 flow 产物文件夹同层（详情链接同层相对路径）；flows 根目录 flow = 临时冒烟（产物落 `smoke-out/tmp/`）。验收表格列含「预期结果 / 冒烟问题 / 修复情况 / 待确定项」（预期结果 = flow expected 目标文本 + 检查 N/N 摘要，无目标给「—」；冒烟问题自动提取 + 清单注记，不用滚到底部板块），点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进单报告页并带 `?from=` 返回本功能详情。**冒烟详情必须说清楚**：flow 顶层写 `description`（测哪个页面/功能 + 操作 + 验证什么），有目标写 `expected` + 多条 `expectedChecks`，功能清单写 `description` 与各 `points[].desc`。
 
 **报告列表服务**：`npx smoke-report [--cwd <项目根>] [--port N]` 起只绑 `127.0.0.1` 的只读静态服务挂载 `<cwd>/smoke-out/`，打印地址后浏览器打开就是看板式报告列表（`/`，含每条 flow 的 `expected` 用例说明与单份报告 / 截图 / 视频链接）；Ctrl+C 退出。与 MCP 的 `pageBaseUrl` 共用同一实现（`src/mcp/reportServer.cts`）。
 
-**数据表导出（交付 / 汇总）**：`npm run smoke -- <flow> --report --report-style data-table` 产单张干净数据表（同名 `.report.html`）——列管理器（「列 ▾」：显隐 / ↑↓ 调序 / 显示名改名，状态记忆重开保持）→ 浏览器全选复制即可粘贴进腾讯在线文档等（表格 + 截图保留，隐藏列不进剪贴板）。行粒度 `--report-rows detail|summary`；列默认集 `--report-columns flow,pass,durationMs` 或项目 `scripts/report-export.json`：
+**数据表导出（交付 / 汇总）**：`npm run smoke -- <flow> --report --report-style data-table` 产单张干净数据表（同名 `.report.html`）——「复制」按钮弹**选列弹窗**（勾列 + 拖拽排序 → 确定 → 表格 HTML 直接进剪贴板，粘贴即现成表格；只影响本次复制，不动页面视图与记忆），「列 ▾」列管理器（显隐 / ↑↓ 调序 / 显示名改名，状态记忆重开保持）与浏览器全选复制两条路仍在。**双产物互链**（V2）：跑完数据表页有「完整报告」按钮、完整报告页 topbar 有「▦ 数据表」按钮，互相跳转（`--report` 总是两种版式各落一份）。行粒度 `--report-rows detail|summary`；列默认集 `--report-columns flow,pass,durationMs` 或项目 `scripts/report-export.json`：
 
 ```json
 { "kind": "smoke-export", "version": 1, "html": {

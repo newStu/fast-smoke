@@ -1,0 +1,13 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-showstatic",
+  "target": "testbed",
+  "description": "showStaticRequests 默认态（静态资源默认不进报告时间轴）：页面加载 /probe.css 与 /probe.js 静态资源后，报告时间轴剔除 script/stylesheet 条目、staticHidden 记剔除数，xhr/document 条目带 resourceType 保留；排查前端加载问题时显式设 showStaticRequests: true 看全量",
+  "steps": [
+    { "op": "goto", "path": "/fixture.html" },
+    { "op": "click", "target": "#parallel-btn" },
+    { "op": "wait", "target": "text=detail:detail-1" },
+    { "op": "apiAssert", "urlPattern": "/api/detail", "responseJson": { "id": "1" } }
+  ]
+}

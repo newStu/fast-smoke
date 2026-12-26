@@ -8,6 +8,7 @@ import { validateUrlPattern } from '../lib/network.cjs'
 import { isVarPlaceholder } from '../lib/vars.cjs'
 import { compileExpectedSchema } from './assertJson.cjs'
 import { parseInSelector } from './order.cjs'
+import { RESPONSE_ORDER_TOKENS } from './responseOrder.cjs'
 
 export interface SchemaError {
   path: string
@@ -16,7 +17,7 @@ export interface SchemaError {
 
 export const NETWORK_OPS: readonly string[] = Object.freeze(['apiCapture', 'apiAssert', 'order', 'forbid', 'paramDep'])
 /** expectedChecks 允许的网络断言检查 op（只读：不派发动作，只判定）。 */
-export const EXPECTED_NETWORK_CHECK_OPS: readonly string[] = Object.freeze(['order', 'forbid', 'paramDep'])
+export const EXPECTED_NETWORK_CHECK_OPS: readonly string[] = Object.freeze(['order', 'forbid', 'paramDep', 'responseOrder'])
 
 function isPlainObject(value: unknown): value is Record<string, any> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -134,7 +135,7 @@ function validateMockPlanFields(op: any, path: string, errors: SchemaError[], op
     for (const key of Object.keys(entry)) {
       if (!MOCK_SEQUENCE_ENTRY_FIELDS.includes(key)) err(errors, p + '.' + key, 'sequence 项不支持未知字段 ' + key)
     }
-    if (entry.action !== 'abort' && entry.action !== 'fulfill') err(errors, p + '.action', 'sequence 项的 action 只能是 abort 或 fulfill')
+    if (entry.action !== 'abort' && entry.action !== 'fulfill' && entry.action !== 'continue') err(errors, p + '.action', 'sequence 项的 action 只能是 abort / fulfill / continue')
     if (entry.status !== undefined && (!Number.isInteger(entry.status) || entry.status < 0)) err(errors, p + '.status', 'sequence 项的 status 必须是非负整数')
     if (entry.bodyFile !== undefined) checkNonEmptyString(entry.bodyFile, p + '.bodyFile', errors, 'bodyFile')
     if (entry.json !== undefined && entry.bodyFile !== undefined) err(errors, p, 'sequence 项的 json 与 bodyFile 不能同时出现')
@@ -142,7 +143,74 @@ function validateMockPlanFields(op: any, path: string, errors: SchemaError[], op
   })
 }
 
-const API_ASSERT_CONDITION_FIELDS = ['status', 'responseJson', 'requestJson', 'responseContains', 'requestContains', 'headers', 'requestHeaders']
+const API_ASSERT_CONDITION_FIELDS = ['status', 'responseJson', 'requestJson', 'responseContains', 'requestContains', 'headers', 'requestHeaders', 'query']
+
+/** query 匹配面字段校验（V4 F1）：{ 参数名: 字符串 } 对象，URL query 参数子集匹配。 */
+function checkQueryField(op: any, path: string, errors: SchemaError[]): void {
+  const value = op.query
+  if (value === undefined) return
+  if (!isPlainObject(value)) {
+    err(errors, path + '.query', 'query 必须是 { 参数名: 字符串 } 对象')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (typeof value[key] !== 'string') err(errors, path + '.query.' + key, 'query.' + key + ' 必须是字符串')
+  }
+}
+
+/** mock 匹配面扩展字段校验（V4 F1：method / occurrence / headers / query + continue 透传约束）。 */
+function validateMockMatcherFields(op: any, path: string, errors: SchemaError[], opts: { allowPlaceholders?: boolean } = {}): void {
+  const ph = (field: string): boolean => opts.allowPlaceholders === true && isVarPlaceholder(op[field])
+  if (op.method !== undefined) checkNonEmptyString(op.method, path + '.method', errors, 'method')
+  if (op.occurrence !== undefined && !ph('occurrence')) {
+    if (!Number.isInteger(op.occurrence) || op.occurrence < 1) err(errors, path + '.occurrence', 'occurrence 必须是 ≥ 1 的整数（按本规则命中序号接管）')
+  }
+  checkHeadersField(op, 'headers', path, errors)
+  checkQueryField(op, path, errors)
+  // continue（透传真实响应）不能带响应体字段：透传时它们永远不会被使用，写上是死配置
+  if (op.action === 'continue') {
+    if (op.json !== undefined) err(errors, path + '.json', 'action continue 透传真实响应，不能带 json')
+    if (op.bodyFile !== undefined) err(errors, path + '.bodyFile', 'action continue 透传真实响应，不能带 bodyFile')
+    if (op.status !== undefined) err(errors, path + '.status', 'action continue 透传真实响应，status 不生效')
+  }
+  // hold（V4 F2 挂起）必须带 id；响应字段全部是死配置——响应由 mockRelease 决定，不是规则本身
+  if (op.action === 'hold') {
+    if (op.id === undefined || typeof op.id !== 'string' || !op.id.trim()) {
+      err(errors, path + '.id', 'action hold 挂起规则必须带 id（mockRelease 按它释放）')
+    }
+    if (op.json !== undefined) err(errors, path + '.json', 'action hold 挂起规则不能带 json（响应由 mockRelease 提供）')
+    if (op.bodyFile !== undefined) err(errors, path + '.bodyFile', 'action hold 挂起规则不能带 bodyFile（响应由 mockRelease 提供）')
+    if (op.status !== undefined) err(errors, path + '.status', 'action hold 挂起规则不能带 status（响应由 mockRelease 提供）')
+    if (op.delayMs !== undefined) err(errors, path + '.delayMs', 'action hold 挂起规则不能带 delayMs（释放时机由 mockRelease 决定）')
+    if (Array.isArray(op.sequence)) err(errors, path + '.sequence', 'action hold 不能与 sequence 同时出现（挂起不按次数分支）')
+    if (op.failTimes !== undefined) err(errors, path + '.failTimes', 'action hold 不能与 failTimes 同时出现（挂起不按次数分支）')
+  }
+  if (Array.isArray(op.sequence)) {
+    op.sequence.forEach((entry: any, i: number) => {
+      if (entry && entry.action === 'continue') {
+        const p = path + '.sequence[' + i + ']'
+        if (entry.json !== undefined) err(errors, p + '.json', 'sequence 项 action continue 透传真实响应，不能带 json')
+        if (entry.bodyFile !== undefined) err(errors, p + '.bodyFile', 'sequence 项 action continue 透传真实响应，不能带 bodyFile')
+        if (entry.status !== undefined) err(errors, p + '.status', 'sequence 项 action continue 透传真实响应，status 不生效')
+      }
+    })
+  }
+}
+
+/** mockRelease（V4 F2）校验：id 必填；json / bodyFile / status / headers / delayMs 是释放响应配置。 */
+function validateMockReleaseOp(op: any, path: string, errors: SchemaError[], opts: { allowPlaceholders?: boolean } = {}): void {
+  const ph = (field: string): boolean => opts.allowPlaceholders === true && isVarPlaceholder(op[field])
+  if (op.id === undefined || (!ph('id') && (typeof op.id !== 'string' || !op.id.trim()))) {
+    err(errors, path + '.id', 'mockRelease 必须带 id（对应 mock hold 规则的 id）')
+  }
+  if (op.json !== undefined && op.bodyFile !== undefined) err(errors, path, 'mockRelease 的 json 与 bodyFile 不能同时出现')
+  if (op.bodyFile !== undefined) checkNonEmptyString(op.bodyFile, path + '.bodyFile', errors, 'bodyFile')
+  if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || op.status < 0)) {
+    err(errors, path + '.status', 'status 必须是非负整数')
+  }
+  checkHeadersField(op, 'headers', path, errors)
+  if (op.delayMs !== undefined && !ph('delayMs')) checkNonNegativeNumber(op.delayMs, path + '.delayMs', errors, 'delayMs')
+}
 
 /** 校验网络断言 op（apiCapture / apiAssert / order / forbid / paramDep；opts 允许步骤库参数占位放行）。 */
 function validateNetAssertOp(op: any, path: string, errors: SchemaError[], opts: { allowPlaceholders?: boolean } = {}): void {
@@ -156,6 +224,7 @@ function validateNetAssertOp(op: any, path: string, errors: SchemaError[], opts:
     case 'apiAssert': {
       checkUrlPatternField(op, path, errors, true)
       if (op.method !== undefined) checkNonEmptyString(op.method, path + '.method', errors, 'method')
+      checkQueryField(op, path, errors)
       if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || op.status < 0)) err(errors, path + '.status', 'status 必须是非负整数')
       if (op.atLeast !== undefined && !ph('atLeast') && (!Number.isInteger(op.atLeast) || op.atLeast < 1)) err(errors, path + '.atLeast', 'atLeast 必须是 ≥ 1 的整数')
       if (op.timeout !== undefined && !ph('timeout')) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout')
@@ -191,6 +260,38 @@ function validateNetAssertOp(op: any, path: string, errors: SchemaError[], opts:
       }
       if (op.strict !== undefined) checkBoolean(op.strict, path + '.strict', errors, 'strict')
       if (op.frame !== undefined) checkNonEmptyString(op.frame, path + '.frame', errors, 'frame')
+      break
+    }
+    case 'responseOrder': {
+      // 锚点（V4 F5）：{ urlPattern 必填, method?, occurrence? }；expect 缺省三条全查
+      for (const side of ['first', 'second']) {
+        const anchor = op[side]
+        if (!isPlainObject(anchor)) {
+          err(errors, path + '.' + side, 'responseOrder 需要 ' + side + ' 锚点对象（{ urlPattern, method?, occurrence? }）')
+          continue
+        }
+        for (const key of Object.keys(anchor)) {
+          if (key !== 'urlPattern' && key !== 'method' && key !== 'occurrence') err(errors, path + '.' + side + '.' + key, 'responseOrder 锚点不支持未知字段 ' + key)
+        }
+        const problem = validateUrlPattern(anchor.urlPattern)
+        if (anchor.urlPattern === undefined) err(errors, path + '.' + side + '.urlPattern', '缺少必填字段 urlPattern')
+        else if (problem) err(errors, path + '.' + side + '.urlPattern', problem)
+        if (anchor.method !== undefined) checkNonEmptyString(anchor.method, path + '.' + side + '.method', errors, 'method')
+        if (anchor.occurrence !== undefined && (!Number.isInteger(anchor.occurrence) || anchor.occurrence < 1)) {
+          err(errors, path + '.' + side + '.occurrence', 'occurrence 必须是 ≥ 1 的整数（按 ts 序取第 N 条命中）')
+        }
+      }
+      if (op.expect !== undefined) {
+        if (!Array.isArray(op.expect) || op.expect.length === 0) {
+          err(errors, path + '.expect', 'expect 必须是非空令牌数组（缺省三条全查）')
+        } else {
+          for (let i = 0; i < op.expect.length; i += 1) {
+            if (!RESPONSE_ORDER_TOKENS.includes(op.expect[i])) {
+              err(errors, path + '.expect[' + i + ']', 'expect 令牌只接受 ' + RESPONSE_ORDER_TOKENS.join(' / '))
+            }
+          }
+        }
+      }
       break
     }
     case 'forbid': {
@@ -230,4 +331,6 @@ export {
   validateNetAssertOp,
   validateRequestCountFields,
   validateMockPlanFields,
+  validateMockMatcherFields,
+  validateMockReleaseOp,
 }

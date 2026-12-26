@@ -15,6 +15,7 @@ import { resolvePlaywrightFfmpeg } from '../lib/ffmpeg.cjs'
 
 const FIXTURE_PATH = path.join(__dirname, 'fixture.html')
 const IFRAME_PAGE_PATH = path.join(__dirname, 'iframe-page.html')
+const POLL_PAGE_PATH = path.join(__dirname, 'poll-page.html')
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
 
 function sendJson(res: http.ServerResponse, status: number, body: any): void {
@@ -45,6 +46,22 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('iframe page read failed: ' + (err && err.message ? err.message : String(err)))
     }
+    return
+  }
+  if (url.pathname === '/poll-page.html') {
+    try {
+      const html = fs.readFileSync(POLL_PAGE_PATH, 'utf8')
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(html)
+    } catch (err: any) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('poll page read failed: ' + (err && err.message ? err.message : String(err)))
+    }
+    return
+  }
+  if (url.pathname === '/api/poll-state') {
+    // V4 F3 轮询端点：固定 v1；「状态覆盖」路径由 mock sequence 按命中次序改答
+    sendJson(res, 200, { state: 'v1' })
     return
   }
   if (url.pathname === '/api/echo') {

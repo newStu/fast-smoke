@@ -1,0 +1,47 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-query",
+  "target": "testbed",
+  "expected": "mock 匹配面 query（V4 F1）：只有 id=7 的 detail 请求被接管（伪响应），id=1 的请求透传真实；apiAssert 也能按 query 参数断言",
+  "steps": [
+    {
+      "op": "mock",
+      "urlPattern": "/api/detail",
+      "query": {
+        "id": "7"
+      },
+      "action": "fulfill",
+      "json": {
+        "id": "7",
+        "name": "query-mock"
+      }
+    },
+    {
+      "op": "click",
+      "target": "#parallel-btn"
+    },
+    {
+      "op": "wait",
+      "target": "text=detail:detail-1"
+    },
+    {
+      "op": "click",
+      "target": "#dep-btn"
+    },
+    {
+      "op": "wait",
+      "target": "text=detail:query-mock"
+    },
+    {
+      "op": "apiAssert",
+      "urlPattern": "/api/detail",
+      "query": {
+        "id": "1"
+      },
+      "responseJson": {
+        "id": "1"
+      }
+    }
+  ]
+}

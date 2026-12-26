@@ -1,0 +1,10 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "transition-timeout",
+  "target": "testbed",
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "transition", "target": "#route-btn", "waitTimeout": 700, "settle": { "selector": "#never-appears" } }
+  ]
+}

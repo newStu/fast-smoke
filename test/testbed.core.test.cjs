@@ -119,6 +119,15 @@ test('select-option：selectOption 宏（点击开 → 等浮层 → 按 label �
   assert.equal(report.consoleErrors.length, 0)
 })
 
+test('input-rich：contenteditable 富文本逐字 / 追加 / 键盘清空三态（富文本修复单 2026-12-26）', async (t) => {
+  const { report, exitCode } = await runTestbed(t, 'input-rich')
+  assert.equal(exitCode, 0, JSON.stringify(report && report.steps ? report.steps.filter((s) => !s.ok) : null))
+  assert.equal(report.pass, true)
+  assert.ok(report.steps.every((s) => s.ok), JSON.stringify(report.steps.filter((s) => !s.ok)))
+  // 三态一步全在 evaluate 探针里断言（逐字事件序列 / 末尾追加 / 全选删除后重输 / fill 回归）
+  assert.equal(report.consoleErrors.length, 0)
+})
+
 test('console-error：console.error / pageerror 全程自动收集且不打断流程', async (t) => {
   const { report, exitCode, events } = await runTestbed(t, 'console-error')
   assert.equal(exitCode, 0)

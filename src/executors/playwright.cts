@@ -27,11 +27,34 @@ import { describeValue } from '../report.cjs'
 import C from '../constants.cjs'
 // 网络断言板块（V3 R2/R3/R4/R13 + 接口契约断言线）：独立模块，不混入定位 / 交互数据面
 import { planMockResponse, describeMockRule } from '../netassert/mockPlan.cjs'
+import { headersSubsetMatch, querySubsetMatch } from '../lib/network.cjs'
 import { evaluateOrder, evaluateForbid, evaluateRequestCount, evaluateParamDep, describeSequence } from '../netassert/order.cjs'
+import { evaluateResponseOrder } from '../netassert/responseOrder.cjs'
 import { evaluateApiAssert, maskHeaders, bodySizeFlags, isTextualContentType, trafficDirFor, writeTrafficExchange, urlMatches } from '../netassert/traffic.cjs'
 import { flowUsesTrafficCapture, collectImplicitCaptureRules } from '../netassert/flowScan.cjs'
+// 页面加载性能板块（perf 方案 F1/F2 + V2 F-A/F-B）：init 注入源 / 页面内采集 / budget 判定 /
+// 节流仿真规格化，纯函数在 perf/metrics.cjs
+import { perfSpecOf, throttleSpecOf, buildPerfInitScript, collectPerfInPage, collectInteractionRawInPage, interactionMetricsOf, budgetViolationsOf } from '../perf/metrics.cjs'
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 节流仿真（V2 F-A）：CDP Network.emulateNetworkConditions + Emulation.setCPUThrottlingRate，
+ * 首个 goto 前调用一次生效、跨导航持续（CDP 会话跟随 page）。作用于真实网络层——mock 的
+ * route.fulfill 不经网络不受影响（弱网 + mock 可组合）。仅 Chromium 线可用（本执行器两条线都是）。
+ */
+async function applyThrottleConditions(page: any, spec: any): Promise<void> {
+  const session = await page.context().newCDPSession(page)
+  await session.send('Network.emulateNetworkConditions', {
+    offline: spec.offline === true,
+    latency: spec.offline === true ? 0 : Math.max(0, spec.latency || 0),
+    downloadThroughput: spec.offline === true ? -1 : (typeof spec.download === 'number' ? spec.download : -1),
+    uploadThroughput: spec.offline === true ? -1 : (typeof spec.upload === 'number' ? spec.upload : -1),
+  })
+  if (typeof spec.cpu === 'number' && spec.cpu > 1) {
+    await session.send('Emulation.setCPUThrottlingRate', { rate: spec.cpu })
+  }
+}
 
 /** 截图前稳定化上限：等字体 / 有限动画过渡结束（超出不再等）；无限动画忽略。 */
 const SCREENSHOT_SETTLE_TIMEOUT_MS = 1500
@@ -208,6 +231,23 @@ function headerOf(headers: Record<string, unknown>, name: string): string {
   return ''
 }
 
+/** mock / mockRelease 共用的 bodyFile 读取：路径相对 base（cwd），按扩展名定 content-type。 */
+function readBodyFile(file: string, base: string, label = 'mock'): { body: any; contentType: string } {
+  const abs = path.isAbsolute(file) ? file : path.resolve(base, file)
+  let body: any
+  try {
+    body = fs.readFileSync(abs)
+  } catch (err: any) {
+    throw new SmokeError('page-error', label + ' bodyFile 读取失败: ' + file + ' (' + (err && err.message ? err.message : err) + ')')
+  }
+  const ext = path.extname(abs).toLowerCase()
+  let contentType = 'application/octet-stream'
+  if (ext === '.json') contentType = 'application/json; charset=utf-8'
+  else if (ext === '.html' || ext === '.htm') contentType = 'text/html; charset=utf-8'
+  else if (ext === '.txt' || ext === '.md') contentType = 'text/plain; charset=utf-8'
+  return { body, contentType }
+}
+
 /**
  * 创建 Playwright 执行器。
  */
@@ -225,6 +265,35 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
   const mockRoutes = new Map<string, any[]>()
   /** mock 规则摘要历史（报告 R13：规则清单 + 命中次数；clear 后仍保留命中统计）。 */
   const mockHistory: any[] = []
+  /** mock hold 挂起队列（V4 F2）：规则 id → [{ route, entry }]；mockRelease 取队首，收尾统一放行。 */
+  const heldByRule = new Map<string, Array<{ route: any; entry: any }>>()
+
+  // ── 页面加载性能（perf 方案 F1）──────────────────────────────────────────
+  // flow 带 perf 才启用（不带零开销：不注入 initScript、不采集）；首个导航前 addInitScript
+  // 注册 buffered PerformanceObserver——本适配器接到的 page 可能已有 launch 期导航，init 脚本
+  // 只对其后的导航生效，正好覆盖 executor 里的每次 goto。
+  const perfSpec = perfSpecOf(flow)
+  const perfNavigations: any[] = []
+  let perfClockDistorted = false
+  // 工厂保持同步（runFlow 的 executorFactory 不 await），注入 promise 记下、首个 goto 前等它落定
+  const perfInitReady: Promise<void> | null = perfSpec
+    ? Promise.resolve(page.addInitScript(buildPerfInitScript())).catch(() => { /* 注入失败按无 perf 数据处理 */ })
+    : null
+
+  // ── 节流仿真（perf V2 方案 F-A）──────────────────────────────────────────
+  // flow 带 throttle 才启用；首个 goto 前应用（与 perf init 注入同款「工厂同步 + goto 前等落定」），
+  // 应用失败记下、在首个 goto 步报错（弱网声明跑成无节流会出假结论，不能静默吞掉）
+  const throttleSpec = throttleSpecOf(flow)
+  let throttleError: any = null
+  const throttleReady: Promise<void> | null = throttleSpec
+    ? applyThrottleConditions(page, throttleSpec).catch((err) => { throttleError = err })
+    : null
+
+  // ── SPA 软导航度量（SPA软导航度量方案 F2）──────────────────────────────────
+  // transition op 显式圈定一次软导航 / 交互过渡：页面内 performance.now() 打点（Q3 拍板口径），
+  // 每次 transition 记一条 { stepIndex, trigger, settle, settleMs, budget?, violation? }。
+  const transitionEntries: any[] = []
+  let transitionClockDistorted = false
 
   // ── 网络断言板块 · 流量捕获（V3 R2/R4 + 接口契约断言线）────────────────────
   const captureRules: Array<{ urlPattern?: string; method?: string; all?: boolean; source: string }> = Array.isArray(flow) ? [] : collectImplicitCaptureRules(flow)
@@ -469,37 +538,110 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
     return index === undefined ? base : base.nth(index)
   }
 
+  /**
+   * settle.quietMs 静默检测（方案 F2，Q2 拍板口径）：网络（无 in-flight / 无新活动）+
+   * DOM（progressProbe 的 mutation 计数不变）双静默持续满 quietMs 窗口即落定；轮询间隔
+   * TRANSITION_QUIET_POLL_MS。mock fulfill 响应计入网络活动（沿用 stalled 检测同款口径）。
+   * quiet 窗口本身计入 settleMs（落定 = 安静满 quietMs 的那一刻，契约注记）。
+   */
+  const waitForQuiet = async (quietMs: number, deadlineMs: number): Promise<void> => {
+    let lastChangeAt = Date.now()
+    let lastMutations: number | null = null
+    let lastNetActivity: number | null = null
+    for (;;) {
+      let probe: any = null
+      let net: any = null
+      try { probe = await executor.progressProbe() } catch (_err) { probe = null }
+      try { net = await executor.getNetworkState() } catch (_err) { net = null }
+      const now = Date.now()
+      if (probe) {
+        if (lastMutations !== null && probe.mutations !== lastMutations) lastChangeAt = now
+        lastMutations = probe.mutations
+      }
+      if (net) {
+        if (net.inFlight > 0) lastChangeAt = now
+        if (net.lastActivityAt != null && (lastNetActivity === null || net.lastActivityAt > lastNetActivity)) {
+          lastChangeAt = now
+          lastNetActivity = net.lastActivityAt
+        }
+      }
+      if (now - lastChangeAt >= quietMs) return
+      if (Date.now() >= deadlineMs) {
+        throw new SmokeError('transition-settle-timeout', 'transition settle.quietMs 等待超时：网络 / DOM 双静默持续 ' + quietMs + 'ms 未满足（waitTimeout 到期）')
+      }
+      await delay(C.TRANSITION_QUIET_POLL_MS)
+    }
+  }
+
   /** input / type 共用实现：mode='fill' 整段 fill；mode='type' 逐字 pressSequentially（每字触发 keydown/input）。 */
   const doInputOp = async (op: any, ctx: any, mode: 'fill' | 'type', perCharDelay: number): Promise<void> => {
     const timeout = timeoutOf(op.waitTimeout, ctx)
     const frame = await resolveFrameHandle(frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
     try {
       const locator = await locatorOf(op.target, op.index, frame)
+      // contenteditable 富文本没有 .value，locator.inputValue 直接报「Node is not an <input>」（富文本逐字输入修复单，
+      // 2026-12-26）：两条辅助路径都以 inputValue 作快路径，元素无 .value 时退化键盘操作；input/textarea 仍走
+      // 原路径，行为零变化。键盘手法已真机验证（msedge headless）：全选+Backspace 清空、全选+ArrowRight 折叠
+      // 选区到末尾不改内容——contenteditable focus() 后光标落在开头（Chromium 实测），不能只靠 focus 置尾。
+      const inputValueOrNone = async (): Promise<string | null> => {
+        try {
+          return await locator.inputValue({ timeout })
+        } catch (_err) {
+          return null // 无 .value 的元素（contenteditable 等）
+        }
+      }
       if (mode === 'type') {
         if (op.clear === false) {
           await locator.focus({ timeout })
+          // 光标置末尾：input/textarea 用 setSelectionRange（与旧版一致，零额外按键）；contenteditable
+          // 没有 setSelectionRange，退化键盘全选 + ArrowRight（折叠到末尾，不改内容）
+          let ranged = false
           try {
-            await locator.evaluate((el: any) => {
+            ranged = await locator.evaluate((el: any) => {
               try {
                 if (el && typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
                   el.setSelectionRange(el.value.length, el.value.length)
+                  return true
                 }
               } catch (_err) { /* 非文本输入控件忽略 */ }
+              return false
             })
-          } catch (_err) { /* focus/evaluate 失败按默认光标位置输入 */ }
+          } catch (_err) { /* evaluate 失败按下面键盘兜底 */ }
+          if (!ranged) {
+            await page.keyboard.press('ControlOrMeta+a')
+            await page.keyboard.press('ArrowRight')
+          }
         } else {
-          const current = await locator.inputValue({ timeout })
-          if (current) await locator.fill('', { timeout })
+          // 默认清空：input/textarea 走读现值 + fill('') 快路径；无 .value 时键盘全选 + 删除
+          const current = await inputValueOrNone()
+          if (current === null) {
+            await locator.focus({ timeout })
+            await page.keyboard.press('ControlOrMeta+a')
+            await page.keyboard.press('Backspace')
+          } else if (current) {
+            await locator.fill('', { timeout })
+          }
         }
         const text = String(op.value)
         if (text.length > 0) await locator.pressSequentially(text, { delay: perCharDelay })
       } else {
-        let value = op.value
+        let value = typeof op.value === 'string' ? op.value : String(op.value)
         if (op.clear === false) {
-          const current = await locator.inputValue({ timeout })
-          value = current + value
+          // 追加：input/textarea 保持读现值拼接 + fill（行为零变化）；contenteditable 无 .value，
+          // 改 focus 后键盘置尾逐字敲——追加语义靠键盘而非拼接，不读现值
+          const current = await inputValueOrNone()
+          if (current !== null) {
+            value = current + value
+            await locator.fill(value, { timeout })
+          } else {
+            await locator.focus({ timeout })
+            await page.keyboard.press('ControlOrMeta+a')
+            await page.keyboard.press('ArrowRight')
+            await locator.pressSequentially(value, { delay: 0 })
+          }
+        } else {
+          await locator.fill(value, { timeout })
         }
-        await locator.fill(value, { timeout })
       }
       if (op.pressEnter) await locator.press('Enter', { timeout })
     } catch (err) {
@@ -518,9 +660,60 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
         throw new SmokeError('invalid-url', 'goto 无法解析 URL：' + (op.url !== undefined ? op.url : op.path) + '（缺少 baseUrl？）')
       }
       try {
+        if (throttleReady) {
+          await throttleReady
+          if (throttleError) {
+            throw new SmokeError('throttle-failed', '节流仿真应用失败：' + errorMessage(throttleError), { target: url })
+          }
+        }
+        if (perfInitReady) await perfInitReady
         await page.goto(url, { waitUntil: 'load', timeout: timeoutOf(op.waitTimeout, ctx) })
       } catch (err) {
         throw wrap(err, { target: url, timeoutKind: 'page-error' })
+      }
+      // perf 采集（perf 方案 F1/F2）：goto（load）完成后 page.evaluate 采一次；超预算按功能失败
+      // 判到本 goto 步（reason 'perf-budget' + violations 明细，exit 1 不新增退出码）。采集失败不拦导航。
+      if (perfSpec) {
+        const stepIndex = ctx && typeof ctx.stepIndex === 'number' ? ctx.stepIndex : null
+        let metrics: any = null
+        try { metrics = await page.evaluate(collectPerfInPage, perfSpec.slowestTopN) } catch (_err) { /* 采集失败不拦导航 */ }
+        if (metrics) {
+          // paint 补采（perf 方案 F1 勘误，2026-12-25 真机抓出）：脚本渲染的 SPA 首屏常在 load
+          // 之后才绘制（Electron 内嵌 SPA 真机实测 FCP=load+512ms），load 返回即刻采集 fcp/lcp 为 null。
+          // nav timing 取自 navigation entry 不受等待影响；补采取最新一份（资源汇总略更完整）。
+          const paintDeadline = Date.now() + C.PERF_PAINT_WAIT_MS
+          while ((metrics.fcpMs === null || metrics.lcpMs === null) && Date.now() < paintDeadline) {
+            await delay(100)
+            try {
+              const latest = await page.evaluate(collectPerfInPage, perfSpec.slowestTopN)
+              if (latest) metrics = latest
+            } catch (_err) { break }
+          }
+          if (metrics.clockDistorted === true) perfClockDistorted = true
+          const violations = budgetViolationsOf(metrics, perfSpec.budget)
+          const nav: any = {
+            stepIndex,
+            url: redactUrl(url),
+            ttfbMs: metrics.ttfbMs,
+            fcpMs: metrics.fcpMs,
+            dclMs: metrics.dclMs,
+            loadMs: metrics.loadMs,
+            lcpMs: metrics.lcpMs,
+            resourceCount: metrics.resourceCount,
+            transferKB: metrics.transferKB,
+          }
+          if (metrics.transferKBApprox) nav.transferKBApprox = true
+          if (Array.isArray(metrics.slowest)) nav.slowest = metrics.slowest
+          if (violations.length) nav.violations = violations
+          perfNavigations.push(nav)
+          if (violations.length) {
+            throw new SmokeError(
+              'perf-budget',
+              '加载性能超预算 @ ' + redactUrl(url) + ': ' + violations.map((v) => v.metric + '=' + v.actual + ' > budget ' + v.budget).join('、'),
+              { target: url, expected: { ...perfSpec.budget }, actual: { violations } },
+            )
+          }
+        }
       }
       return 'goto ' + redactUrl(url)
     },
@@ -537,6 +730,81 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
         throw wrap(err, { target: op.target })
       }
       return 'click ' + describeTarget(op.target, op.index)
+    },
+
+    /**
+     * transition（SPA软导航度量方案 F2）：显式圈定一次软导航 / 交互过渡——
+     * t0（点击派发前页面内打点）→ click target → settle 条件满足 → t1 止表，settleMs = t1 - t0。
+     * settle.selector 走 locator.waitFor(visible)；settle.quietMs 走 waitForQuiet 轮询；都写 = 都满足。
+     * settle 永不满足 → transition-settle-timeout；budget 超标该步 fail（reason 'transition-budget'，exit 1）；
+     * page.clock 假时钟接管 performance.now → settleMs 失真，budget 跳过 + clockDistorted 标注（沿 perf 口径）。
+     */
+    async transition(op: any, ctx: any): Promise<string> {
+      const timeout = timeoutOf(op.waitTimeout, ctx)
+      const settle = op.settle && typeof op.settle === 'object' ? op.settle : {}
+      const stepIndex = ctx && typeof ctx.stepIndex === 'number' ? ctx.stepIndex : null
+      const frame = await resolveFrameHandle(frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
+      let t0: number
+      try {
+        t0 = await page.evaluate(() => performance.now())
+      } catch (err) {
+        throw wrap(err, { target: op.target })
+      }
+      try {
+        await (await locatorOf(op.target, op.index, frame)).click({ timeout })
+      } catch (err) {
+        throw wrap(err, { target: op.target })
+      }
+      const deadline = Date.now() + timeout
+      try {
+        if (settle.selector !== undefined) {
+          const remaining = Math.max(1, deadline - Date.now())
+          try {
+            await (frame ? frame.locator(settle.selector) : page.locator(settle.selector)).waitFor({ state: 'visible', timeout: remaining })
+          } catch (err: any) {
+            throw new SmokeError(
+              'transition-settle-timeout',
+              'transition settle.selector 等待超时（' + remaining + 'ms）: ' + settle.selector + ' 未出现；' + (err && err.message ? err.message : err),
+              { target: op.target },
+            )
+          }
+        }
+        if (settle.quietMs !== undefined) await waitForQuiet(settle.quietMs, deadline)
+      } catch (err) {
+        if (err instanceof SmokeError) throw err
+        throw wrap(err, { target: op.target })
+      }
+      // t1 止表 + 假时钟探测（clockDistorted 沿 perf 口径）；t1 采不到按 null（budget 不判，耗时展示 —）
+      let settleMs: number | null = null
+      let clockDistorted = false
+      try {
+        clockDistorted = await page.evaluate(() => String(window.performance.now).indexOf('[native code]') < 0)
+        const t1 = await page.evaluate(() => performance.now())
+        settleMs = Math.round(t1 - t0)
+      } catch (_err) { /* 页面已关等极端场景按未测得处理 */ }
+      const entry: any = {
+        stepIndex,
+        trigger: describeTarget(op.target, op.index),
+        settle: {
+          ...(settle.quietMs !== undefined ? { quietMs: settle.quietMs } : {}),
+          ...(settle.selector !== undefined ? { selector: settle.selector } : {}),
+        },
+        settleMs,
+      }
+      const budget = op.budget && typeof op.budget.settleMs === 'number' && Number.isFinite(op.budget.settleMs) ? op.budget.settleMs : null
+      if (budget !== null) entry.budget = budget
+      if (clockDistorted) { entry.clockDistorted = true; transitionClockDistorted = true }
+      const violated = budget !== null && settleMs !== null && !clockDistorted && settleMs > budget
+      if (violated) entry.violation = { budget, actual: settleMs }
+      transitionEntries.push(entry)
+      if (violated) {
+        throw new SmokeError(
+          'transition-budget',
+          '过渡耗时超预算: settleMs=' + settleMs + ' > budget ' + budget + '（trigger: ' + entry.trigger + '）',
+          { target: op.target, expected: { settleMs: budget }, actual: { settleMs } },
+        )
+      }
+      return 'transition ' + describeTarget(op.target, op.index) + ' → settle ' + (settleMs === null ? '(unmeasured)' : settleMs + 'ms')
     },
 
     async move(op: any, ctx: any): Promise<string> {
@@ -886,19 +1154,7 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
         const cached = bodyCache.get(file)
         if (cached) return cached
         const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
-        const abs = path.isAbsolute(file) ? file : path.resolve(base, file)
-        let body: any
-        try {
-          body = fs.readFileSync(abs)
-        } catch (err: any) {
-          throw new SmokeError('page-error', 'mock bodyFile 读取失败: ' + file + ' (' + (err && err.message ? err.message : err) + ')')
-        }
-        const ext = path.extname(abs).toLowerCase()
-        let contentType = 'application/octet-stream'
-        if (ext === '.json') contentType = 'application/json; charset=utf-8'
-        else if (ext === '.html' || ext === '.htm') contentType = 'text/html; charset=utf-8'
-        else if (ext === '.txt' || ext === '.md') contentType = 'text/plain; charset=utf-8'
-        const item = { body, contentType }
+        const item = readBodyFile(file, base)
         bodyCache.set(file, item)
         return item
       }
@@ -932,15 +1188,43 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
       let hitIndex = 0
       const handler = async (route: any): Promise<void> => {
         try {
+          const req = typeof route.request === 'function' ? route.request() : null
+          // 匹配面扩展（V4 F1）：method / headers / query 是命中的一部分，不匹配直接透传且不计数
+          if (op.method !== undefined) {
+            const requestMethod = req && typeof req.method === 'function' ? String(req.method() || 'GET').toUpperCase() : 'GET'
+            if (requestMethod !== String(op.method).toUpperCase()) { await route.continue(); return }
+          }
+          if (op.headers !== undefined && Object.keys(op.headers).length > 0) {
+            const requestHeaders = req && typeof req.headers === 'function' ? (req.headers() || {}) : {}
+            if (!headersSubsetMatch(requestHeaders, op.headers)) { await route.continue(); return }
+          }
+          if (op.query !== undefined && Object.keys(op.query).length > 0) {
+            const requestUrl = req && typeof req.url === 'function' ? req.url() : ''
+            if (!querySubsetMatch(requestUrl, op.query)) { await route.continue(); return }
+          }
           const plan = planMockResponse(op, hitIndex)
           hitIndex += 1
           record.hits = hitIndex
-          const req = typeof route.request === 'function' ? route.request() : null
           const entry = req ? requestMap.get(req) : null
+          // occurrence 未到的命中放行真实后端（passthrough）：不计入 mockHit 标注
+          if (plan.action === 'passthrough') { await route.continue(); return }
           if (entry) { entry.mockHit = true; entry.mockPattern = pattern }
+          // hold（V4 F2）：挂起请求不 fulfill 不 abort，flow 立即继续；由 mockRelease 按 id 释放队首
+          if (plan.action === 'hold') {
+            const id = String(op.id)
+            if (entry) { entry.held = true; entry.heldId = id }
+            if (!heldByRule.has(id)) heldByRule.set(id, [])
+            heldByRule.get(id)!.push({ route, entry })
+            return
+          }
           if (plan.delayMs > 0) await delay(plan.delayMs)
           if (plan.action === 'abort') {
             await route.abort()
+            return
+          }
+          if (plan.action === 'continue') {
+            // 透传真实后端（V4 F1）：延迟可选，响应体不动
+            await route.continue()
             return
           }
           let body: any = ''
@@ -966,6 +1250,114 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
       if (!mockRoutes.has(pattern)) mockRoutes.set(pattern, [])
       mockRoutes.get(pattern)!.push({ matcher, handler, action })
       return 'mock ' + action + ' ' + pattern + (action === 'fulfill' ? ' ' + status : '')
+    },
+
+    /** mockRelease（V4 F2）：释放 mock hold 挂起队列的队首请求；带响应字段则伪造响应，否则透传真实后端。 */
+    async mockRelease(op: any, ctx: any): Promise<string> {
+      const id = String(op.id)
+      const queue = heldByRule.get(id)
+      if (!queue || queue.length === 0) {
+        throw new SmokeError('no-held-request', 'mockRelease ' + id + ': 该规则当前没有挂起的请求（hold 命中后才可释放）')
+      }
+      const item = queue.shift()!
+      if (queue.length === 0) heldByRule.delete(id)
+      if (item.entry) { item.entry.released = true; item.entry.releasedBy = id }
+      const hasResponse = op.status !== undefined || op.json !== undefined || op.bodyFile !== undefined
+      try {
+        if (typeof op.delayMs === 'number' && op.delayMs > 0) await delay(op.delayMs)
+        if (hasResponse) {
+          let body: any = ''
+          let contentType = 'text/plain; charset=utf-8'
+          if (op.json !== undefined) {
+            body = JSON.stringify(op.json)
+            contentType = 'application/json; charset=utf-8'
+          } else if (op.bodyFile !== undefined) {
+            const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
+            const loaded = readBodyFile(String(op.bodyFile), base, 'mockRelease')
+            body = loaded.body
+            contentType = loaded.contentType
+          }
+          const fulfillOptions: any = { status: op.status === undefined ? 200 : op.status, body, contentType }
+          if (op.headers !== undefined && Object.keys(op.headers).length > 0) fulfillOptions.headers = op.headers
+          await item.route.fulfill(fulfillOptions)
+        } else {
+          // 无响应配置：透传真实后端（挂起只为了控序，响应体不动）
+          await item.route.continue()
+        }
+      } catch (err) {
+        throw wrap(err)
+      }
+      return 'mockRelease ' + id + (hasResponse ? ' status ' + (op.status === undefined ? 200 : op.status) : '（透传）')
+    },
+
+    /** 收尾放行（V4 F2）：flow 结束仍有未释放挂起时统一放行真实后端（防进程悬挂），条目标 released:false。 */
+    async flushHeldRequests(): Promise<void> {
+      for (const [id, queue] of heldByRule) {
+        for (const item of queue) {
+          if (item.entry) { item.entry.released = false; item.entry.releasedBy = id }
+          try { await item.route.continue() } catch (_err) { /* 页面已关闭时忽略 */ }
+        }
+      }
+      heldByRule.clear()
+    },
+
+    // ── 假时钟（V4 F3）：透出 Playwright page.clock ────────────────────────────
+    // 被控对象：Date / Temporal.Now / setTimeout / setInterval / requestAnimationFrame / performance。
+    // install 经 init-script 机制跨导航持续生效（实测）；sleep op 恒为真实时间（driver 侧等待）。
+
+    clockApi(): any {
+      const clock = (page as any).clock
+      if (!clock || typeof clock.install !== 'function') {
+        throw new SmokeError('page-error', '当前环境不支持 page.clock（需要 playwright-core ≥ 1.45 且页面为 Chromium）')
+      }
+      return clock
+    },
+
+    async clockInstall(op: any): Promise<string> {
+      const options: any = {}
+      if (op.time !== undefined) options.time = op.time
+      await this.clockApi().install(options)
+      return 'clockInstall' + (op.time !== undefined ? ' time=' + op.time : '')
+    },
+
+    async clockFastForward(op: any): Promise<string> {
+      // fastForward 语义：跳时间窗、到期定时器最多触发一次（setInterval 一次调用只走一拍）
+      await this.clockApi().fastForward(op.ms)
+      return 'clockFastForward ' + op.ms + 'ms'
+    },
+
+    async clockRunFor(op: any): Promise<string> {
+      // runFor 语义：按真实耗时推进、过程中回调照常触发（轮询一拍一拍断言用这个）
+      await this.clockApi().runFor(op.ms)
+      return 'clockRunFor ' + op.ms + 'ms'
+    },
+
+    async clockPauseAt(op: any): Promise<string> {
+      await this.clockApi().pauseAt(op.time)
+      return 'clockPauseAt ' + op.time
+    },
+
+    async clockResume(): Promise<string> {
+      await this.clockApi().resume()
+      return 'clockResume'
+    },
+
+    /** addInitScript（V4 F4）：导航前主世界注入（page.addInitScript），goto 刷新不丢；js 内联 / file 相对 cwd 二选一。 */
+    async addInitScript(op: any, ctx: any): Promise<string> {
+      let source: string
+      if (op.js !== undefined) {
+        source = String(op.js)
+      } else {
+        const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
+        const abs = path.isAbsolute(String(op.file)) ? String(op.file) : path.resolve(base, String(op.file))
+        try {
+          source = fs.readFileSync(abs, 'utf8')
+        } catch (err: any) {
+          throw new SmokeError('page-error', 'addInitScript 脚本文件读取失败: ' + op.file + ' (' + (err && err.message ? err.message : err) + ')')
+        }
+      }
+      await page.addInitScript(source)
+      return 'addInitScript ' + (op.js !== undefined ? '(inline ' + source.length + ' chars)' : String(op.file))
     },
 
     // ── 网络断言板块（V3 R2/R4 + 接口契约断言线，独立 op 组）──────────────────
@@ -1054,7 +1446,14 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
       const frameUrl = frame ? frame.url() : null
       try {
         if (op.op === 'order') {
-          const result = evaluateOrder(requests, { urls: op.urls, strict: op.strict === true, frameUrl })
+          const timeout = timeoutOf(op, ctx)
+          const deadline = Date.now() + timeout
+          let result = evaluateOrder(requests, { urls: op.urls, strict: op.strict === true, frameUrl })
+          // V4 F2：前置锚点挂起中（in-flight 无 finishedAt）等释放完成再判，不把挂起当失败；超时按原语义失败
+          while (!result.ok && result.violations.some((v: any) => v.kind === 'unfinished') && Date.now() < deadline) {
+            await delay(C.API_ASSERT_POLL_MS)
+            result = evaluateOrder(requests, { urls: op.urls, strict: op.strict === true, frameUrl })
+          }
           if (!result.ok) {
             const first = result.violations[0]
             throw new SmokeError('request-order-violation', (first ? first.detail : 'order 违规') + '；实际请求序列: ' + (result.actualSequence.join(' → ') || '(无请求)'), {
@@ -1104,6 +1503,25 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
           }
           return 'paramDep ok ' + op.from + '.' + op.field + ' → ' + op.request + ' ' + op.in
         }
+        if (op.op === 'responseOrder') {
+          const timeout = timeoutOf(op, ctx)
+          const deadline = Date.now() + timeout
+          let result = evaluateResponseOrder(requests, { first: op.first, second: op.second, expect: op.expect })
+          // V4 F2/F5：锚点挂起中（无 finishedAt / ts）等释放完成再判，不把 in-flight 当失败
+          while (!result.ok && result.violations.some((v: any) => v.kind === 'unfinished') && Date.now() < deadline) {
+            await delay(C.API_ASSERT_POLL_MS)
+            result = evaluateResponseOrder(requests, { first: op.first, second: op.second, expect: op.expect })
+          }
+          if (!result.ok) {
+            const first = result.violations[0]
+            throw new SmokeError('response-order-violation', (first ? first.detail : 'responseOrder 违规') + '；实际请求序列: ' + (result.actualSequence.join(' → ') || '(无请求)'), {
+              target: 'responseOrder ' + op.first.urlPattern + ' → ' + op.second.urlPattern,
+              expected: { first: op.first, second: op.second, expect: op.expect },
+              actual: { first: result.first, second: result.second, violations: result.violations, actualSequence: result.actualSequence },
+            })
+          }
+          return 'responseOrder ok ' + op.first.urlPattern + ' → ' + op.second.urlPattern
+        }
         throw new SmokeError('not-implemented', '未知网络断言检查 op: ' + op.op)
       } catch (err) {
         throw wrap(err)
@@ -1122,6 +1540,8 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
           ts: entry.ts,
           finishedAt: entry.finishedAt,
           ...(entry.mockHit ? { mockHit: true, mockPattern: entry.mockPattern } : {}),
+          // V4 F2：挂起请求（hold）带 held / heldId；released 三态——true 已释放 / false 收尾放行未释放
+          ...(entry.held ? { held: true, heldId: entry.heldId, released: entry.released === true, ...(entry.released !== undefined ? { releasedBy: entry.releasedBy } : {}) } : {}),
         })),
         mocks: mockHistory.map((record: any) => ({ ...record })),
       }
@@ -1130,6 +1550,32 @@ function createPlaywrightExecutor({ page, baseUrl, onEvent, flow, flowOutDir, ru
     /** 流量捕获素材（live / 诊断 / 后续契约文档用）。 */
     getTrafficExchanges(): any[] {
       return trafficExchanges.slice()
+    },
+
+    /**
+     * 页面加载性能素材（perf 方案 F3 + V2 F-B；可选能力不在 EXECUTOR_METHODS 必需清单里，未启用返回 null）。
+     * V2 起 flow 收尾时统一采一次交互指标（CLS / INP / longtask，evaluate 读 init 缓存），不做逐步归位。
+     * 整个 run 没记录到任何 FCP 时 interaction 置 null——Electron 离屏窗口不产出渲染帧，
+     * layout-shift / event timing 永远无样本（V1 paint 勘误同源），不能把「无渲染」当成「无抖动」报 0。
+     */
+    async getPerf(): Promise<any | null> {
+      if (!perfSpec) return null
+      let interaction: any = null
+      try {
+        interaction = interactionMetricsOf(await page.evaluate(collectInteractionRawInPage))
+      } catch (_err) { /* 采集失败按未采到处理 */ }
+      if (interaction && !perfNavigations.some((nav: any) => nav.fcpMs !== null)) interaction = null
+      return {
+        navigations: perfNavigations.slice(),
+        clockDistorted: perfClockDistorted,
+        ...(interaction !== null ? { interaction } : { interaction: null }),
+      }
+    },
+
+    /** SPA 软导航素材（方案 F3；可选能力不在 EXECUTOR_METHODS 必需清单里，无 transition 返回 null）。 */
+    getTransitions(): any | null {
+      if (!transitionEntries.length) return null
+      return { transitions: transitionEntries.slice(), clockDistorted: transitionClockDistorted }
     },
 
     async inspectTarget(op: any, ctx: any): Promise<{ total: number; matched: number; visible: number }> {

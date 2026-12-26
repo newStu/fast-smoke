@@ -164,6 +164,33 @@ function countMatchedRequests(entries: unknown, spec: RequestSpec): number {
   return count
 }
 
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 请求头子集匹配（V4 F1）：键名大小写不敏感，给出的键值全等（字符串化），其余头不参与。 */
+function headersSubsetMatch(actualHeaders: unknown, expectedHeaders: unknown): boolean {
+  if (!isPlainObject(expectedHeaders)) return true
+  const actual = new Map<string, string>()
+  if (isPlainObject(actualHeaders)) {
+    for (const key of Object.keys(actualHeaders)) actual.set(key.toLowerCase(), String(actualHeaders[key]))
+  }
+  return Object.keys(expectedHeaders).every((key) => actual.get(key.toLowerCase()) === String(expectedHeaders[key]))
+}
+
+/** URL query 子集匹配（V4 F1）：期望的每个参数键值全等（字符串化；同参数多值取首个），其余参数不参与。 */
+function querySubsetMatch(url: unknown, expectedQuery: unknown): boolean {
+  if (!isPlainObject(expectedQuery)) return true
+  const raw = String(url == null ? '' : url)
+  const qIdx = raw.indexOf('?')
+  if (qIdx < 0) return false
+  const params = new URLSearchParams(raw.slice(qIdx + 1))
+  return Object.keys(expectedQuery).every((key) => {
+    const actual = params.get(key)
+    return actual !== null && actual === String(expectedQuery[key])
+  })
+}
+
 /** 最近 limit 条请求（尾部），URL 已打码，供诊断包 / request-missing 使用。 */
 function recentRequests(entries: unknown, limit = 20): Array<{ url: string; method: string; status: number | null; ts: number | null }> {
   const list = (Array.isArray(entries) ? entries : []) as RequestRecord[]
@@ -184,4 +211,6 @@ export {
   compileUrlPattern,
   countMatchedRequests,
   recentRequests,
+  headersSubsetMatch,
+  querySubsetMatch,
 }

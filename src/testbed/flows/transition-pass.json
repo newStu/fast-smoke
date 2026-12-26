@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "transition-pass",
+  "target": "testbed",
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "transition", "target": "#route-btn", "settle": { "selector": ".settings-panel" } },
+    { "op": "transition", "target": "#route-btn", "settle": { "quietMs": 300 } },
+    { "op": "transition", "target": "#route-btn", "settle": { "quietMs": 300, "selector": ".settings-panel" }, "budget": { "settleMs": 5000 } }
+  ]
+}

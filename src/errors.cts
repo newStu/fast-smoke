@@ -16,6 +16,8 @@ const ERROR_KINDS: readonly string[] = Object.freeze([
   'invalid-mode',
   'selector-suspect',
   'upload-file-missing',
+  'no-held-request',
+  'response-order-violation',
 ])
 
 interface SmokeErrorInfo {

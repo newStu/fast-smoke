@@ -1,0 +1,45 @@
+# smoke-case —— 用例设计（fast-smoke 场景探测与配方库）
+
+> fast-smoke 随包分发的用例设计 skill（场景探测方案 F3/F4）：触发于「给这个页面 / 功能设计冒烟用例」「挑场景」「这个页面有什么可测」。
+> 与 `smoke-flow`（执行与契约）分工：本 skill 负责 **probe → 节点 → 组合 → dry-run** 的冷启动到 flow 草稿；flow JSON 契约 / op 纪律 / batch·live·triage 一律在 smoke-flow（见下方单源引用），本 skill 不复制。
+
+## 标准链路（探 → 节点 → 组合 → 展开 → dry-run → batch）
+
+```bash
+npx smoke-probe --url http://localhost:5173/login        # ① 探测 → 场景清单 + 节点库（smoke-out/probe/）
+# ② 读 probe.json 的 nodes 索引（一行一节点：名字 / intent / 数据档），按功能路线挑节点
+# ③ 写 flow：use 序列组合节点 + 补业务 expected 判定
+npx smoke-run --url <base> scripts/flows/login-case.json \
+  --steps smoke-out/probe/localhost-5173-login.steps.json --dry-run   # ④ 验选择器
+npx smoke-run --url <base> scripts/flows/login-case.json \
+  --steps smoke-out/probe/localhost-5173-login.steps.json --report # ⑤ batch 收尾出账
+```
+
+项目线（有适配器）用 `npm run smoke -- --probe scripts/flows/<已有>.json` 借 flow 的 baseUrl 起探（flow 只取连接信息不执行）。
+
+## 节点索引阅读法
+
+- probe 产物 `<base>.probe.json`：`patterns[]`（模式 / 置信度 / 匹配选择器 / 挂的配方 id）+ `nodes[]`（物化节点索引：name / recipeId / intent / datasets / selector）；
+- **AI 上下文只装索引**：配方细节、坑注记已物化在节点 steps 里，不进上下文；节点覆盖不到的缝隙才翻 smoke-flow 的 recipes.md；
+- 节点 selector 已代入真实值；`params` 里 `null` 的参数是 flow use 条目必须给的业务参数（如 submitApi / hintTarget）；
+- `datasets` 是标准数据表（等价类 / 边界值）：`expectHint` 是**提示不是断言**，业务语义由 AI / 人拍板；逐档跑 = 同节点多条 use 条目覆盖 `caseValue`（报告按「节点 × 数据档」分组展示）；
+- 置信度 **medium / low 的探测结论必须先 `--dry-run` 或判图确认，不允许直接采信**（probe 只读不点击，结论是建议不是事实）。
+
+## 组合粒度与边界
+
+- 组合是**路线不是单页**：按功能路线把多页节点串进一条 flow（登录输入节点 → 提交 → 列表断言节点），页间缝隙（路由跳转 / 等待）才手写 op；
+- expected 判定永远是 AI / 人按业务补——节点只负责操作面；
+- 引擎缺口配方救不了（文件下载 / 新 tab / 拖拽 / 剪贴板），别硬凑，见 smoke-flow references/flow-contract.md 的 op 清单。
+
+## 配方族总表
+
+见 [references/families.md](references/families.md)（16 族 24 配方 id 对照；包内数据 `node_modules/fast-smoke/dist/src/recipes/data.cjs` 是唯一真源，防漂移测试锁两头）。
+
+## 单源引用（不复制）
+
+以下路径随包存在（安装器同足迹落点）；不存在时 `npx smoke-skill --print` 查包内路径：
+
+- flow JSON 契约 / op 原语 / 场景类型：`skills/smoke-flow/references/flow-contract.md`
+- 步骤库（use / params / requires / checks）：`skills/smoke-flow/references/steps-library.md`
+- 人读场景配方与坑（弱网 / occurrence / 输入框+弹出菜单 / 结构化配方库对照）：`skills/smoke-flow/references/recipes.md`
+- 探测 / dry-run / live / triage 操作法：`skills/smoke-flow/references/live.md`、`skills/smoke-flow/references/triage.md`、`skills/smoke-flow/references/mcp.md`

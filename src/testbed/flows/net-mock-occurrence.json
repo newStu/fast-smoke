@@ -1,0 +1,15 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-occurrence",
+  "target": "testbed",
+  "expected": "mock occurrence 2（V4 F1）：同 URL 连发两次只接管第 2 次（伪响应），第 1 次放行真实后端",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/echo", "occurrence": 2, "action": "fulfill", "json": { "q": "second-mock" } },
+    { "op": "click", "target": "#twice-btn" },
+    { "op": "wait", "target": "text=occ:,second-mock" }
+  ],
+  "expectedChecks": [
+    { "op": "request", "urlPattern": "/api/echo", "count": 2 }
+  ]
+}

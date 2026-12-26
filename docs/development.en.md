@@ -26,7 +26,7 @@ npm run build        # build dist/ (pretest runs it automatically)
 npm test             # node --test --test-concurrency=10 (392+ tests: real Edge testbed + protocol + live + CLI)
 npm run typecheck    # tsc -p tsconfig.json (types-test/consumer.ts type smoke)
 npm pack --dry-run   # inspect the published tarball
-npm run skill:sync   # one-shot skill sync after contract edits: build → npm pack → install this version's tgz per project root (--no-save) + install-skill --target claude --force to refresh installed copies (defaults to the workspace root plus sibling projects under tools/ that already have a smoke-flow skill copy; override with --roots; outdated project pins are only reported on stderr, the project's package.json is never modified)
+npm run skill:sync   # one-shot skill sync after contract edits: build → npm pack → install this version's tgz per project root (--no-save) + install-skill --target claude --force to refresh installed copies (defaults to the workspace root plus sibling projects under tools/ that already have a smoke-flow skill copy; override with --roots; outdated project pins are only reported on stderr, the project's package.json is never modified; after each install the node_modules/fast-smoke version and packaged SKILL.md are verified against the package source — on same-version skips or drift it uninstalls and reinstalls once, marking stale as failure if it still mismatches)
 ```
 
 CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run build → npm run typecheck → npm test` (`SMOKE_RUNNER_CHANNEL=msedge`).
@@ -38,7 +38,7 @@ CI (`.github/workflows/ci.yml`): windows-latest + Node 22, `npm ci → npm run b
 | `bin/run.cts` | CLI entry: `--adapter` / `--url` / `--steps` / `--require-steps` / `--param` / `--list-steps` / `--keep` / `--repeat` / `--dry-run` / `--live` / `--control-port` / `--trace` / `--video` / `--step-interval` / `--report` |
 | `bin/init.cts` | `smoke-init` scaffolder (adapter template / demo / package script / .gitignore / skill) |
 | `bin/install-skill.cts` | `smoke-skill` installer (called by postinstall; detects targets from project footprint: full skill in `.claude`, pointer blocks in AGENTS.md / Cursor / Copilot / Gemini, plus `--target` · `--skills-dir` · `--print`) |
-| `bin/skill-sync.cts` | `npm run skill:sync` one-shot sync (build → pack → install tgz per project root + `--force` reinstall of the skill copy; root-list / pin-parsing pure functions live in `src/lib/skillSync.cts`) |
+| `bin/skill-sync.cts` | `npm run skill:sync` one-shot sync (build → pack → install tgz per project root + `--force` reinstall of the skill copy; root-list / pin-parsing / post-install verification pure functions live in `src/lib/skillSync.cts`) |
 | `bin/feature.cts` / `bin/dashboard.cts` | Feature report / dashboard aggregator CLIs |
 | `bin/mcp.cts` | MCP stdio server entry |
 | `src/export.cts` | Public programmatic API |
@@ -65,5 +65,6 @@ Only dependency: `playwright-core@1.65.1` (pinned); `typescript` / `@types/node`
 - **Adding an op**: `src/flowSchema.cts` (`OP_DEFS` + `validateOp`) → `src/executors/playwright.cts` (implementation) → `src/engine/dispatch.cts` (dispatch) → update the op table in [Contracts](contracts.en.md) and tests.
 - **After changing source**: `npm test` (pretest builds) → sync the standalone release repo → `npm version patch && npm publish`.
 - **After changing skill contracts / recipes**: `npm run skill:sync` syncs the package-source build and every installed copy (including `references/`) in one shot — no more manual per-project `install-skill --force`.
+- **Every new capability must land in the skill's scenario layer, not just the contract fields**: shipping a capability ≠ users can write flows with it. Whenever a capability lands (new op / new op fields / new assertion surface / new top-level field), besides adding the field rows to `references/flow-contract.md` (or the relevant contract page such as `network-assertion.md`), add a "when to use it and how to orchestrate it" recipe entry to `references/recipes.md` (e.g. race-condition suspension → hold / release / occurrence, deterministic polling advancement → clock, pre-navigation stubbing → initScripts, out-of-order completion assertions → responseOrder vs order), then run `npm run skill:sync` to sync installed copies. Updating only the field tables without writing the scenarios counts as a process bug — the deliverable is not done.
 - **Adding docs**: keep both languages in sync (`docs/xxx.md` + `docs/xxx.en.md`) and add the link to the README docs table.
 - **Windows**: process-tree cleanup uses `src/lib/processTree.cts` (`taskkill /T /F`); tests use real Edge (`msedge`).

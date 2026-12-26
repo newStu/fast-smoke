@@ -7,8 +7,9 @@
 
 | 选项 | 影响 | 推荐用法 |
 | --- | --- | --- |
-| `--report` | 产自包含 `smoke-out/<需求|tmp>/<flow>/<name>.report.html`（截图内嵌、点图放大） | **交付 / 验收必带**（MCP：`report: true`）；中间迭代可不带（未带时结束 stderr 会提示） |
-| `--report-style data-table` | 报告版式切数据表：单张干净表格 + 列管理器（「列 ▾」显隐 / ↑↓ 调序 / 显示名改名，localStorage 记忆），无页头页脚 | 用户要「结果汇总表 / 贴在线文档」时开：浏览器全选复制 → 粘贴腾讯在线文档（表格 + 截图保留，隐藏列不进剪贴板）；配合 `--report-rows detail|summary`（检查项行 / flow 汇总行）与 `--report-columns`（列默认集，或项目 `scripts/report-export.json`）；可用列清单见 contracts「报告版式与数据表导出」 |
+| `--report` | 产自包含 `smoke-out/<需求|tmp>/<flow>/<name>.report.html`（截图内嵌、点图放大）+ 姊妹数据表 `<name>.report.table.html`，两页互链跳转（V2） | **交付 / 验收必带**（MCP：`report: true`）；中间迭代可不带（未带时结束 stderr 会提示） |
+| `--no-feature-report` | 关闭功能报告自动聚合（V5 默认开：`--report` 跑清单内 flow 收尾自动重产 `<slug>.feature.html`，没跑的点标「尚未跑」） | 只想看单场景报告、不要动功能聚合时用；交付前全量校验用 `bin/feature.cjs`（全齐严格语义） |
+| `--report-style data-table` | 报告版式切数据表：单张干净表格 + 列管理器（「列 ▾」显隐 / ↑↓ 调序 / 显示名改名，localStorage 记忆）+ 复制弹窗（「复制」按钮 → 勾列 / 拖拽排序 → 确定直接进剪贴板，只影响本次复制），无页头页脚 | 用户要「结果汇总表 / 贴在线文档」时开：复制按钮或浏览器全选复制 → 粘贴腾讯在线文档（表格 + 截图保留，列管理器隐藏列不进剪贴板）；配合 `--report-rows detail|summary`（检查项行 / flow 汇总行）与 `--report-columns`（列默认集，或项目 `scripts/report-export.json`）；可用列清单见 contracts「报告版式与数据表导出」 |
 | `--video` | 录全过程 `smoke-out/<需求|tmp>/<flow>/video.webm`（浏览器线 + Electron 线适配器都支持，2026-12-23 起；缺 ffmpeg 或录制失败自动降级 `video:null`）；文件大、略增耗时 | 只在用户要过程录屏、验证动画 / 闪烁 / 滚动问题、或功能级报告要挂视频时开（MCP：`video: true`）；普通结构验收别开 |
 | `--trace` | 产 `smoke-out/<需求|tmp>/<flow>/trace.zip`（Playwright trace，体积大） | 排查失败 / 卡死 / 时序问题时开；验收交付不需要（MCP：`trace: true`） |
 | `--step-interval <ms>` | 每步执行结束后停留 N ms 再走下一步（最后一步也停留；默认 0） | **配合 `--video` 必开**（建议 500–1200ms，按流程步数控制总时长），保证视频里每一步结果看得清；不录屏时保持 0 不拖慢验收 |

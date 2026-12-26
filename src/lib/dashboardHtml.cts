@@ -18,11 +18,17 @@ function runOf(entry: any): any {
   const report = entry.report || {}
   const flow = report.flow || entry.flow || ''
   const stepList: any[] = Array.isArray(report.steps) ? report.steps : []
+  // F5 数据档计数（use 溯源记录过 X/N 档；无 use 记录 null → 行渲染零变化）
+  const useSteps: any[] = stepList.filter((s: any) => s && s.use)
+  const datasets = useSteps.length
+    ? { total: useSteps.length, passed: useSteps.filter((s: any) => s.ok === true).length }
+    : null
   return {
     p: entry.project || '',
     flow,
     mode: report.mode || 'batch',
     steps: stepList.length,
+    datasets,
     ms: Math.max(0, Math.round(Number(report.durationMs) || 0)),
     t: entry.mtimeMs ? new Date(entry.mtimeMs).toISOString() : '',
     pass: !!report.pass,
@@ -752,8 +758,10 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
         : '<td class="run-desc-cell" data-label="内容介绍"><span class="detail">—</span></td>'
       const typeChips = (r.types || []).length
         ? ` <span class="badge">${(r.types || []).map((t: string) => escapeHtml(t)).join(' / ')}</span>` : ''
+      const datasetChip = r.datasets && r.datasets.total
+        ? ` <span class="badge" title="数据档（use 溯源逐档跑）">档 ${r.datasets.passed}/${r.datasets.total}</span>` : ''
       cur.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" title="点击查看步骤明细">
-    <td class="mono">${escapeHtml(r.flow)}${typeChips}${link}${netChain}</td>${descCell}<td>${escapeHtml(r.mode)}</td>
+    <td class="mono">${escapeHtml(r.flow)}${typeChips}${datasetChip}${link}${netChain}</td>${descCell}<td>${escapeHtml(r.mode)}</td>
     <td>${badgeFor(r)}</td>
     <td class="num mono">${r.steps}</td><td class="num mono">${escapeHtml(fmtMs(r.ms))}</td><td class="mono">${escapeHtml(fmtTime(r.t))}</td>
     <td class="col-actions"><button type="button" class="act-btn del-btn" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}">删除</button></td></tr>`)

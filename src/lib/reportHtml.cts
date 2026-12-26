@@ -154,6 +154,9 @@ body { margin:0; background:var(--bg); color:var(--fg);
 a.back { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; padding:5px 12px; border-radius:8px;
   border:1px solid var(--line); background:var(--surface); color:var(--fg); text-decoration:none; cursor:pointer; }
 a.back:hover { border-color:var(--accent); color:var(--accent); }
+a.jump { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; padding:5px 12px; border-radius:8px;
+  border:1px solid var(--line); background:var(--surface); color:var(--accent); text-decoration:none; cursor:pointer; }
+a.jump:hover { border-color:var(--accent); }
 h1 { font-size:22px; letter-spacing:-.01em; margin:0 0 6px; }
 h2 { font-size:15px; margin:0 0 12px; }
 h2 .note { font-size:12px; font-weight:400; color:var(--muted); margin-left:8px; }
@@ -233,6 +236,26 @@ tr.net-order-row.viol td, tr.net-check-row.viol td { background:var(--bad-soft);
 .net-subhead { font-size:13px; margin:14px 0 8px; }
 .net-chain { margin-top:4px; word-break:break-all; }
 .pending { padding-left:22px; } .pending li { margin:6px 0; }
+.perf-section .perf-notes { margin:0 0 12px; }
+.perf-nav { padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:12px; }
+.perf-nav.bad { border-color:var(--bad); }
+.perf-nav-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+.perf-grid { display:flex; flex-wrap:wrap; gap:8px; }
+.perf-cell { display:flex; flex-direction:column; gap:2px; min-width:96px; padding:7px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface2); }
+.perf-cell .perf-k { font-size:11px; letter-spacing:.05em; color:var(--muted); text-transform:uppercase; }
+.perf-cell .perf-v { font-size:14px; font-weight:600; }
+.perf-cell .perf-budget { font-size:11px; color:var(--muted); }
+.perf-cell.bad { border-color:var(--bad); background:var(--bad-soft); }
+.perf-cell.bad .perf-v, .perf-cell.bad .perf-budget { color:var(--bad); }
+details.perf-slow { margin-top:10px; }
+details.perf-slow summary { cursor:pointer; color:var(--accent); font-size:12.5px; user-select:none; }
+.tr-notes { margin:0 0 12px; }
+.tr-row { padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:10px; }
+.tr-row.bad { border-color:var(--bad); }
+.tr-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.tr-ms { font-size:15px; font-weight:600; }
+.tr-row.bad .tr-ms { color:var(--bad); }
+.tr-settle { font-size:11.5px; color:var(--muted); }
 video { width:100%; max-width:420px; border-radius:6px; border:1px solid var(--line); }
 .vrow { display:flex; gap:6px; margin-top:4px; }
 .vrow button { font-size:11px; padding:1px 9px; border-radius:999px; border:1px solid var(--line); background:var(--surface); color:var(--muted); cursor:pointer; }
@@ -400,13 +423,19 @@ function renderFailureDiagnostics(step: any): string {
 
 /** 步骤明细行（失败步带 reason / expected / actual + 可展开失败现场诊断）。 */
 function stepRow(step: any): string {
+  // F5 溯源标注：use 展开产出的步骤在 detail 前带节点来源（probe 节点带配方 id；手写步骤零变化）
+  const provenanceNote = step.use
+    ? '<div class="detail">' + (step.useMeta && step.useMeta.probe && step.useMeta.probe.recipeId
+      ? 'probe 节点 <span class="mono">' + escapeHtml(step.use) + '</span> · 配方 <span class="mono">' + escapeHtml(step.useMeta.probe.recipeId) + '</span> · 档 #' + escapeHtml(step.useSeq)
+      : '节点 <span class="mono">' + escapeHtml(step.use) + '</span> · 档 #' + escapeHtml(step.useSeq)) + '</div>'
+    : ''
   const cells = [
     '<td class="mono">' + escapeHtml(step.index) + '</td>',
     '<td>' + escapeHtml(step.phase || '') + '</td>',
     '<td class="mono">' + escapeHtml(step.op) + '</td>',
     '<td>' + (step.ok ? '<span class="badge good">✓</span>' : '<span class="badge bad">✕</span>') + '</td>',
     '<td class="mono">' + escapeHtml(fmtMs(step.ms)) + '</td>',
-    '<td><div class="detail">' + escapeHtml(step.detail || '') + '</div></td>',
+    '<td>' + provenanceNote + '<div class="detail">' + escapeHtml(step.detail || '') + '</div></td>',
   ]
   if (!step.ok && (step.reason || step.expected !== undefined || step.snapshot)) {
     cells.push('<td><div class="detail">' + escapeHtml([
@@ -433,6 +462,8 @@ export interface RenderRunReportOptions {
   pendingNotes?: string[]
   /** 同一 flow 的多份报告（多环境 / 多次运行）：场景表格一页一行，点行切换下方详情与步骤明细 */
   reports?: ReportPanelBundle[]
+  /** 姊妹数据表报告相对链接（双产物互链，导出模板方案 V2）；缺省不渲染「数据表」跳转按钮 */
+  tableHref?: string | null
 }
 
 /** 场景类型中文名（V3 R14 配方表）；未知类型原样显示（清单可扩展）。 */
@@ -507,6 +538,144 @@ function renderScenarioHighlights(report: any): string {
   }
   if (!lines.length) return ''
   return lines.map((line) => '<div class="detail scenario-line">' + line + '</div>').join('')
+}
+
+/**
+ * 交互性能子块（perf V2 方案 F-B，Q5 按倾向：与加载同板块子块）：CLS / INP / long tasks 格子 +
+ * budget 判定（interaction.violations 红标）。interaction 为 null（离屏无渲染帧 / 采集失败）渲染
+ * null 注记；旧 V1 报告无 interaction 键不渲染子块（旧产物零变化）。
+ */
+function renderInteractionHtml(perf: any, budget: any): string {
+  const it = perf ? perf.interaction : undefined
+  if (it === undefined) return ''
+  if (it === null || typeof it !== 'object') {
+    return '<div class="perf-nav" data-perf-interaction="0"><div class="perf-nav-head"><span>交互性能</span>' +
+      '<span class="detail">未采到：离屏窗口无渲染帧（Electron 线）或页面采集失败；无真实交互时 INP 为「—」属预期</span></div></div>'
+  }
+  const violations: any[] = Array.isArray(it.violations) ? it.violations : []
+  const badSet = new Set(violations.map((v: any) => v.metric))
+  const cells: Array<[string, string, any, string]> = [
+    ['CLS', 'cls', it.cls, ''],
+    ['INP', 'inpMs', it.inpMs, 'ms'],
+    ['长任务', 'longTasks', it.longTasks, '次'],
+  ]
+  const cellsHtml = cells.map(([label, key, value, unit]) => {
+    const shown = typeof value === 'number'
+      ? (unit === 'ms' ? value + ' ms' : unit === '次' ? value + ' 次' : String(value))
+      : '—'
+    const budgetHint = badSet.has(key) && budget && budget[key] !== undefined
+      ? '<span class="perf-budget">budget ' + escapeHtml(String(budget[key])) + '</span>'
+      : ''
+    return '<div class="perf-cell' + (badSet.has(key) ? ' bad' : '') + '" data-perf-metric="' + escapeHtml(key) + '">' +
+      '<span class="perf-k">' + escapeHtml(label) + '</span>' +
+      '<span class="perf-v mono">' + escapeHtml(shown) + '</span>' + budgetHint + '</div>'
+  }).join('')
+  const itBudgeted = budget && (budget.cls !== undefined || budget.inpMs !== undefined)
+  const verdict = violations.length
+    ? '<span class="badge bad">✕ 超预算 ' + violations.length + ' 项</span>'
+    : (itBudgeted ? '<span class="badge good">✓ 达标</span>' : '')
+  const violationList = violations.length
+    ? '<div class="net-violations">' + violations
+        .map((v: any) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
+    : ''
+  return '<div class="perf-nav' + (violations.length ? ' bad' : '') + '" data-perf-interaction="1">' +
+    '<div class="perf-nav-head"><span>交互性能</span><span class="note">CLS 求和口径（无输入布局抖动）；INP 为事件耗时 p75 近似（需真实交互才有样本）</span>' + verdict + '</div>' +
+    '<div class="perf-grid">' + cellsHtml + '</div>' + violationList + '</div>'
+}
+
+/**
+ * 加载性能板块（perf 方案 F3 + V2 F-A/F-B）：每条导航一张卡片——指标格子（TTFB / FCP / DCL / LCP / load /
+ * 资源数 / 体积）+ 预算判定 ✓ / ✗（超标项红标）+ 最慢资源 topN 小表 + 交互性能子块；
+ * 顶部近似体积 / 假时钟 / 节流档位注记。无 perf 的旧报告不渲染（形状零变化）；纯函数 node --test 直测。
+ */
+function renderPerfSectionHtml(report: any): string {
+  const perf = report && report.perf
+  if (!perf || !Array.isArray(perf.navigations) || !perf.navigations.length) return ''
+  const budget = perf.budget && typeof perf.budget === 'object' ? perf.budget : null
+  const notes: string[] = []
+  const throttleText = throttleTextOf(report.throttle)
+  if (throttleText) notes.push('节流仿真：<span class="mono">' + escapeHtml(throttleText) + '</span>（CDP 网络层仿真，mock fulfill 响应不经网络不受影响）')
+  if (perf.transferKBApprox) notes.push('体积为近似口径：跨域资源与 mock fulfill 响应不外泄 transferSize，transferKB 偏小仅供参考')
+  if (perf.clockDistorted) notes.push('检测到假时钟（page.clock）：performance.now 被接管，加载指标数值失真、budget 判定仅供参考')
+  const metricCells: Array<[string, string, string]> = [
+    ['TTFB', 'ttfbMs', 'ms'], ['FCP', 'fcpMs', 'ms'], ['DCL', 'dclMs', 'ms'], ['LCP', 'lcpMs', 'ms'],
+    ['load', 'loadMs', 'ms'], ['资源数', 'resourceCount', ''], ['体积', 'transferKB', 'KB'],
+  ]
+  const navCards = perf.navigations.map((nav: any) => {
+    const violations: any[] = Array.isArray(nav.violations) ? nav.violations : []
+    const badSet = new Set(violations.map((v: any) => v.metric))
+    const cells = metricCells.map(([label, key, unit]) => {
+      const value = nav[key]
+      const shown = typeof value === 'number'
+        ? (unit === 'ms' ? value + ' ms' : unit === 'KB' ? value + ' KB' : String(value))
+        : '—'
+      const budgetHint = badSet.has(key) && budget && budget[key] !== undefined
+        ? '<span class="perf-budget">budget ' + escapeHtml(String(budget[key])) + '</span>'
+        : ''
+      return '<div class="perf-cell' + (badSet.has(key) ? ' bad' : '') + '" data-perf-metric="' + escapeHtml(key) + '">' +
+        '<span class="perf-k">' + escapeHtml(label) + '</span>' +
+        '<span class="perf-v mono">' + escapeHtml(shown) + '</span>' + budgetHint + '</div>'
+    }).join('')
+    const verdict = violations.length
+      ? '<span class="badge bad">✕ 超预算 ' + violations.length + ' 项</span>'
+      : (budget ? '<span class="badge good">✓ 达标</span>' : '')
+    const violationList = violations.length
+      ? '<div class="net-violations">' + violations
+          .map((v: any) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
+      : ''
+    const slowest = Array.isArray(nav.slowest) && nav.slowest.length
+      ? '<details class="perf-slow"><summary>最慢资源 top' + nav.slowest.length + '</summary>' +
+        '<div class="tablebox"><table class="net-table"><thead><tr><th>URL</th><th>耗时</th><th>体积</th><th>类型</th></tr></thead><tbody>' +
+        nav.slowest.map((r: any) =>
+          '<tr><td class="detail mono">' + escapeHtml(r && r.url ? r.url : '') + '</td>' +
+          '<td class="mono">' + escapeHtml(r && r.ms != null ? r.ms + ' ms' : '—') + '</td>' +
+          '<td class="mono">' + escapeHtml(r && r.kb != null ? r.kb + ' KB' : '—') + '</td>' +
+          '<td>' + escapeHtml(r && r.type ? r.type : '') + '</td></tr>').join('') +
+        '</tbody></table></div></details>'
+      : ''
+    return '<div class="perf-nav' + (violations.length ? ' bad' : '') + '" data-perf-nav="' + escapeHtml(String(nav.stepIndex)) + '">' +
+      '<div class="perf-nav-head"><span class="mono">#' + escapeHtml(String(nav.stepIndex)) + '</span>' +
+      '<span class="detail mono">' + escapeHtml(nav.url || '') + '</span>' + verdict + '</div>' +
+      '<div class="perf-grid">' + cells + '</div>' + violationList + slowest + '</div>'
+  }).join('')
+  return '<section class="perf-section" data-perf-section="1"><h2>加载性能 <span class="note">每次 goto 导航的页面级指标与预算判定（budget 超标该 goto 步判失败；交互类预算超标在收尾判定，整个 run 判失败）</span></h2>' +
+    (notes.length ? '<p class="detail perf-notes">' + notes.map((n) => escapeHtml(n)).join('<br>') + '</p>' : '') +
+    navCards + renderInteractionHtml(perf, budget) + '</section>'
+}
+
+/**
+ * 过渡耗时板块（SPA软导航度量方案 F3）：每条 transition 一行卡片——trigger / settleMs /
+ * settle 条件 / budget ✓ / ✗（超标红标 actual > budget）；假时钟失真条目带注记。
+ * 无 transitions 的旧报告不渲染（形状零变化）；纯函数 node --test 直测。
+ */
+function renderTransitionsSectionHtml(report: any): string {
+  const items = report && Array.isArray(report.transitions) ? report.transitions : []
+  if (!items.length) return ''
+  const rows = items.map((item: any) => {
+    const settleParts: string[] = []
+    if (item.settle && item.settle.quietMs !== undefined) settleParts.push('quietMs ' + item.settle.quietMs)
+    if (item.settle && item.settle.selector) settleParts.push('selector ' + item.settle.selector)
+    const settleShown = settleParts.length ? settleParts.join(' + ') : '（未声明）'
+    const shown = typeof item.settleMs === 'number' ? item.settleMs + ' ms' : '—'
+    const budgetText = item.violation
+      ? 'budget ' + item.budget + '，actual ' + item.violation.actual + ' > budget'
+      : 'budget ' + item.budget
+    const budgetHint = item.budget !== undefined
+      ? '<span class="tr-settle">' + escapeHtml(budgetText) + '</span>'
+      : ''
+    const notes: string[] = []
+    if (item.clockDistorted) notes.push('假时钟失真（performance.now 被接管），耗时仅供参考、budget 未判定')
+    return '<div class="tr-row' + (item.violation ? ' bad' : '') + '" data-transition-step="' + escapeHtml(String(item.stepIndex)) + '">' +
+      '<div class="tr-head"><span class="mono">#' + escapeHtml(String(item.stepIndex)) + '</span>' +
+      '<span class="detail mono">' + escapeHtml(item.trigger || '') + '</span>' +
+      '<span class="tr-ms mono">' + escapeHtml(shown) + '</span>' +
+      (item.violation ? '<span class="badge bad">✕ 超预算</span>' : (item.budget !== undefined ? '<span class="badge good">✓ 达标</span>' : '')) +
+      budgetHint + '</div>' +
+      '<div class="tr-settle">settle: ' + escapeHtml(settleShown) + (notes.length ? '；' + notes.map((n) => escapeHtml(n)).join('；') : '') + '</div>' +
+      '</div>'
+  }).join('')
+  return '<section class="perf-section" data-transitions-section="1"><h2>过渡耗时 <span class="note">每次 transition（软导航 / 交互过渡）触发到落定的耗时与预算判定（budget 超标该步判失败）</span></h2>' +
+    rows + '</section>'
 }
 
 /** 内容介绍截断上限（列表 / 详情页都展示完整 title，正文截断防撑版面）。 */
@@ -608,12 +777,28 @@ function renderExpectedSection(report: any, expectedSteps: any[], expectedPass: 
     '</section>'
 }
 
+/** 节流档位可读文案（perf V2 F-A）：档位名 + 展开 CDP 参数 + CPU 倍率，meta 行与性能板块注记共用。 */
+function throttleTextOf(throttle: any): string {
+  if (!throttle || typeof throttle !== 'object') return ''
+  const netParts: string[] = []
+  if (typeof throttle.latency === 'number') netParts.push('延迟 ' + throttle.latency + 'ms')
+  if (typeof throttle.download === 'number') netParts.push('下载 ' + throttle.download + ' B/s')
+  if (typeof throttle.upload === 'number') netParts.push('上传 ' + throttle.upload + ' B/s')
+  const cpuPart = typeof throttle.cpu === 'number' && throttle.cpu > 1 ? 'CPU ×' + throttle.cpu : ''
+  const text = throttle.offline === true
+    ? String(throttle.profile || 'offline')
+    : [throttle.profile ? String(throttle.profile) : '', netParts.join(' / ')].filter(Boolean).join('：')
+  return [text, cpuPart].filter(Boolean).join(' · ')
+}
+
 function renderMetaLine(report: any, generatedAt?: string): string {
+  const throttleText = throttleTextOf(report.throttle)
   return '<p class="meta"><span>来源：<span class="mono">fast-smoke</span> ' + escapeHtml(report.mode || 'batch') + '</span>' +
     '<span>目标：<span class="mono">' + escapeHtml(report.target == null ? '-' : report.target) + '</span></span>' +
     ((typeof report.baseUrl === 'string' && report.baseUrl) ? '<span>URL：<span class="mono">' + escapeHtml(report.baseUrl) + '</span></span>' : '') +
     ((typeof report.envLabel === 'string' && report.envLabel) ? '<span>环境标签：<span class="mono">' + escapeHtml(report.envLabel) + '</span></span>' : '') +
     ((typeof report.authSource === 'string' && report.authSource) ? '<span>登录态：<span class="mono">' + escapeHtml(report.authSource) + '</span></span>' : '') +
+    (throttleText ? '<span>节流：<span class="mono">' + escapeHtml(throttleText) + '</span></span>' : '') +
     (generatedAt ? '<span>生成：' + escapeHtml(String(generatedAt).replace('T', ' ').slice(0, 16)) + '</span>' : '') +
     '</p>'
 }
@@ -628,6 +813,51 @@ function renderChipsLine(report: any, steps: any[], failedStep: any): string {
   if (typeof report.envLabel === 'string' && report.envLabel) chips.push('<span class="chip">环境 <span class="mono">' + escapeHtml(report.envLabel) + '</span></span>')
   if (failedStep !== null) chips.push('<span class="chip bad">失败步 <span class="mono">#' + escapeHtml(failedStep) + '</span></span>')
   return '<div class="chips">' + chips.join('') + '</div>'
+}
+
+/**
+ * 数据档汇总（场景探测方案 F5）：report.steps 里带 use 溯源的记录按「节点 × 数据档」归组——
+ * 组头 <节点名> · 过 X/N 档，组内每档一行（档号 / 参数值摘要 / ✓✗，失败档带失败原因）。
+ * 判定语义零变化（一档挂即 flow fail）；无 use 记录的 flow 返回空串（渲染零变化）。
+ * 纯函数：node --test 直测。
+ */
+function renderUseDataSetSummary(steps: any[]): string {
+  const groups = new Map<string, any[]>()
+  for (const step of steps || []) {
+    if (!step || !step.use) continue
+    if (!groups.has(step.use)) groups.set(step.use, [])
+    groups.get(step.use)!.push(step)
+  }
+  if (!groups.size) return ''
+  const paramsSummary = (params: any): string => {
+    if (!params || typeof params !== 'object') return ''
+    return Object.keys(params).map((key) => {
+      const value = String(params[key] == null ? '' : params[key])
+      return key + '=' + (value.length > 24 ? value.slice(0, 24) + '…' : value)
+    }).join('，')
+  }
+  const sections: string[] = []
+  for (const [use, records] of groups) {
+    const passed = records.filter((r) => r.ok === true).length
+    const rows = records.map((r) => {
+      const failCell = r.ok === true
+        ? '<span class="badge good">✓</span>'
+        : '<span class="badge bad">✕</span>' + (r.reason ? '<div class="detail">' + escapeHtml(r.reason) + '</div>' : '')
+      const probeNote = r.useMeta && r.useMeta.probe && r.useMeta.probe.recipeId
+        ? ' · 配方 <span class="mono">' + escapeHtml(r.useMeta.probe.recipeId) + '</span>'
+        : ''
+      return '<tr><td class="mono">档 #' + escapeHtml(r.useSeq) + '</td><td>' + probeNote +
+        '<span class="detail">' + escapeHtml(paramsSummary(r.useParams)) + '</span></td><td>' + failCell + '</td></tr>'
+    }).join('')
+    const head = '节点 <span class="mono">' + escapeHtml(use) + '</span>' +
+      (records[0] && records[0].useMeta && records[0].useMeta.probe && records[0].useMeta.probe.recipeId
+        ? '（配方 <span class="mono">' + escapeHtml(records[0].useMeta.probe.recipeId) + '</span>）'
+        : '') +
+      ' · 过 <span class="mono">' + passed + '/' + records.length + '</span> 档'
+    sections.push('<div class="use-dataset-group" data-use="' + escapeHtml(use) + '"><div class="detail">' + head + '</div>' +
+      '<div class="tablebox"><table><thead><tr><th>档</th><th>参数</th><th>结果</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>')
+  }
+  return '<section data-dataset-summary="1"><h2>数据档汇总 <span class="note">模板 × 多数据的逐档跑面；判定语义与步骤明细一致</span></h2>' + sections.join('') + '</section>'
 }
 
 /**
@@ -653,7 +883,8 @@ function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {})
   const expectedPass = expectedSteps.length ? expectedSteps.every((s: any) => s.ok === true) : null
   const failedStep = r.failedStep === undefined || r.failedStep === null ? null : r.failedStep
   const stepsTable = steps.length
-    ? '<div class="tablebox steps-table"><table><thead><tr><th>#</th><th>phase</th><th>op</th><th>结果</th><th>耗时</th><th>detail</th><th>失败原因</th></tr></thead><tbody>' +
+    ? renderUseDataSetSummary(steps) +
+      '<div class="tablebox steps-table"><table><thead><tr><th>#</th><th>phase</th><th>op</th><th>结果</th><th>耗时</th><th>detail</th><th>失败原因</th></tr></thead><tbody>' +
       steps.map(stepRow).join('') + '</tbody></table></div>'
     : ''
   const envSection = r.env && Array.isArray(r.envChecks) && r.envChecks.length
@@ -668,6 +899,10 @@ function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {})
   const networkSection = r.requestSequence
     ? renderNetworkSectionHtml(r.requestSequence, { targetUrl: r.baseUrl || null, envLabel: r.envLabel || null })
     : ''
+  // 加载性能板块（perf 方案 F3）：带 perf 的报告才渲染
+  const perfSection = renderPerfSectionHtml(r)
+  // 过渡耗时板块（SPA软导航度量方案 F3）：带 transition 的报告才渲染
+  const transitionsSection = renderTransitionsSectionHtml(r)
   const pendingNotes = Array.isArray(opts.pendingNotes) ? opts.pendingNotes : []
   const pendingList = pendingNotes.length
     ? pendingNotes.map((n) => '<li>' + escapeHtml(n) + '</li>').join('')
@@ -688,6 +923,8 @@ function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {})
     '<p class="detail check-status" data-check-status="' + (hasExpected ? 'provided' : 'none') + '">' + escapeHtml(checkStatus) + '</p>' +
     renderExpectedSection(r, expectedSteps, expectedPass) +
     networkSection +
+    perfSection +
+    transitionsSection +
     envSection +
     (stepsTable
       ? '<details class="steps-fold" open><summary><span class="fold-title">步骤明细</span>' +
@@ -774,7 +1011,8 @@ function renderRunReportHtml(report: any, opts: RenderRunReportOptions = {}): st
     '<title>' + escapeHtml(pageTitle) + '</title>',
     '<script>' + THEME_JS + '</script>',
     '<style>' + STYLE + '</style></head><body><div class="wrap">',
-    '<div class="topbar"><a class="back" href="../../../">← 返回列表</a></div>',
+    '<div class="topbar"><a class="back" href="../../../">← 返回列表</a>'
+      + (opts.tableHref ? '<a class="jump" href="' + escapeHtml(opts.tableHref) + '">▦ 数据表</a>' : '') + '</div>',
     '<h1>' + escapeHtml(pageTitle) + '</h1>',
     reportDescription ? '<p class="report-desc" data-report-desc="1">' + escapeHtml(reportDescription) + '</p>' : '',
     bundles.length > 1 ? '<p class="multi-hint">同一 flow 共 ' + bundles.length + ' 份报告：点击下方场景表格行切换对应的步骤明细与检查项。</p>' : '',
@@ -845,6 +1083,26 @@ tr.net-order-row.viol td, tr.net-check-row.viol td { background:var(--bad-soft);
 .net-chain { margin-top:4px; word-break:break-all; }
 .pending { padding-left:22px; } .pending li { margin:6px 0; }
 .steps-table { min-width:680px; }
+.perf-section .perf-notes { margin:0 0 12px; }
+.perf-nav { padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:12px; }
+.perf-nav.bad { border-color:var(--bad); }
+.perf-nav-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+.perf-grid { display:flex; flex-wrap:wrap; gap:8px; }
+.perf-cell { display:flex; flex-direction:column; gap:2px; min-width:96px; padding:7px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface2); }
+.perf-cell .perf-k { font-size:11px; letter-spacing:.05em; color:var(--muted); text-transform:uppercase; }
+.perf-cell .perf-v { font-size:14px; font-weight:600; }
+.perf-cell .perf-budget { font-size:11px; color:var(--muted); }
+.perf-cell.bad { border-color:var(--bad); background:var(--bad-soft); }
+.perf-cell.bad .perf-v, .perf-cell.bad .perf-budget { color:var(--bad); }
+details.perf-slow { margin-top:10px; }
+details.perf-slow summary { cursor:pointer; color:var(--accent); font-size:12.5px; user-select:none; }
+.tr-notes { margin:0 0 12px; }
+.tr-row { padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); margin-bottom:10px; }
+.tr-row.bad { border-color:var(--bad); }
+.tr-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.tr-ms { font-size:15px; font-weight:600; }
+.tr-row.bad .tr-ms { color:var(--bad); }
+.tr-settle { font-size:11.5px; color:var(--muted); }
 `
 
 export {
@@ -858,6 +1116,7 @@ export {
   renderReportDetailBody,
   renderScenarioChips,
   renderScenarioHighlights,
+  renderUseDataSetSummary,
   autoDescriptionOf,
   flowDescriptionOf,
   renderCheckIntroHtml,

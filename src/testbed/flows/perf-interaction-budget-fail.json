@@ -1,0 +1,13 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "perf-interaction-budget-fail",
+  "target": "testbed",
+  "perf": { "budget": { "cls": 0.001 } },
+  "steps": [
+    { "op": "goto", "path": "/fixture.html?quiet=1" },
+    { "op": "click", "target": "#shift-btn" },
+    { "op": "scroll", "target": "#title", "x": 0, "y": -2000 },
+    { "op": "sleep", "ms": 1200 }
+  ]
+}

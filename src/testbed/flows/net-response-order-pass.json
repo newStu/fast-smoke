@@ -1,0 +1,21 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-response-order-pass",
+  "target": "testbed",
+  "expected": "responseOrder 全绿（V4 F5）：hold 挂起先发的 /api/detail，/api/list-slow 后发先回，释放后 detail 最后完成——重叠在途 + 逆序完成令牌过（同 tick 连发的事件到达序亚毫秒可互换，先发起令牌留给有错峰的场景）",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/detail", "query": { "id": "1" }, "action": "hold", "id": "race-hold" },
+    { "op": "click", "target": "#parallel-btn" },
+    { "op": "sleep", "ms": 400 },
+    { "op": "mockRelease", "id": "race-hold" }
+  ],
+  "expectedChecks": [
+    { "op": "responseOrder",
+      "first": { "urlPattern": "/api/detail", "occurrence": 1 },
+      "second": { "urlPattern": "/api/list-slow" },
+      "expect": ["second-finishes-before-first", "second-starts-before-first-finishes"],
+      "label": "旧响应逆序完成",
+      "message": "detail 先发起最后完成，list-slow 后发先回" }
+  ]
+}

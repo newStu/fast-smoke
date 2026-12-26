@@ -85,9 +85,12 @@ function writeRunReportHtml(report: any, opts: WriteRunReportHtmlOptions): strin
   const html = renderRunReportHtml(report, {
     reports: bundles,
     generatedAt: new Date().toISOString(),
+    // 双产物互链（导出模板方案 V2）：full 页带「数据表」跳转
+    tableHref: (opts as any).tableHref ?? null,
   })
   // V3 R6：--report-name 覆盖报告文件基名（同 flow 多环境独立报告）；缺省沿用 flow 名
-  const target = path.join(opts.outDir, (report.reportName || report.flow || 'smoke') + '.report.html')
+  // V2：targetName 覆盖完整文件名（姊妹完整报告 .report.full.html 用）
+  const target = path.join(opts.outDir, (opts as any).targetName || (report.reportName || report.flow || 'smoke') + '.report.html')
   fs.writeFileSync(target, html, 'utf8')
   return target
 }

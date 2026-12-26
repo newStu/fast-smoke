@@ -243,3 +243,151 @@ test('buildReport：description 从 flow 透传并 trim；空值不出现；comb
   ], 2)
   assert.equal(combined.report.description, '测保存流程')
 })
+
+test('perf 报告字段（perf 方案 F3）：按需出现——带 perf 透传、不带零变化', () => {
+  const nav = { stepIndex: 2, url: 'http://127.0.0.1:9/login', ttfbMs: 41, fcpMs: 187, dclMs: 210, loadMs: 265, lcpMs: 198, resourceCount: 23, transferKB: 812, slowest: [{ url: 'http://127.0.0.1:9/app.js', ms: 142, kb: 501, type: 'script' }] }
+  const withPerf = buildReport({ flow, pass: true, perf: { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: true, navigations: [nav] } })
+  assert.deepEqual(withPerf.perf, { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: true, navigations: [nav] })
+  const withoutPerf = buildReport({ flow, pass: true })
+  assert.equal('perf' in withoutPerf, false, '不带 perf 的旧报告形状零变化')
+})
+
+test('combineRepeatReports：perf 取跨遍中位数并重算 violations（perf 方案 F3，Q1 判定口径按遍）', () => {
+  const mkNav = (stepIndex, loadMs, extra = {}) => ({
+    stepIndex, url: 'http://127.0.0.1:9/page', ttfbMs: 40, fcpMs: 180, dclMs: 200, loadMs, lcpMs: 190,
+    resourceCount: 20, transferKB: 800, slowest: [{ url: 'http://127.0.0.1:9/app.js', ms: loadMs, kb: 500, type: 'script' }], ...extra,
+  })
+  const mkPerfReport = (navs) => buildReport({
+    flow: { name: 'demo-flow', perf: { budget: { loadMs: 3000 } } },
+    pass: true, perf: { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: false, navigations: navs },
+  })
+  // 中位数 3250 > 3000 → 重算出 violations；slowest 取 loadMs 中位那一遍
+  const entries = [
+    { report: mkPerfReport([mkNav(0, 2500)]), exitCode: 0 },
+    { report: mkPerfReport([mkNav(0, 4000)]), exitCode: 0 },
+    { report: mkPerfReport([mkNav(0, 5000)]), exitCode: 0 },
+  ]
+  const combined = combineRepeatReports(entries, 3)
+  const perf = combined.report.perf
+  assert.deepEqual(perf.budget, { loadMs: 3000 })
+  assert.equal(perf.navigations.length, 1)
+  assert.equal(perf.navigations[0].loadMs, 4000, '三遍取中位数')
+  assert.deepEqual(perf.navigations[0].violations, [{ metric: 'loadMs', budget: 3000, actual: 4000 }])
+  assert.equal(perf.navigations[0].slowest[0].ms, 4000, 'slowest 取中位遍明细')
+  // 中位数达标 → violations 重算后为空
+  const okEntries = [
+    { report: mkPerfReport([mkNav(0, 2000)]), exitCode: 0 },
+    { report: mkPerfReport([mkNav(0, 4000, { violations: [{ metric: 'loadMs', budget: 3000, actual: 4000 }] })]), exitCode: 1 },
+  ]
+  const okCombined = combineRepeatReports(okEntries, 2)
+  assert.equal('violations' in okCombined.report.perf.navigations[0], false, '中位达标不保留单遍超标')
+  // 遍数不一致（提前中止）对齐不上的条目丢弃
+  const partial = combineRepeatReports([
+    { report: mkPerfReport([mkNav(0, 2000), mkNav(3, 2000)]), exitCode: 0 },
+    { report: mkPerfReport([mkNav(0, 4000)]), exitCode: 0 },
+  ], 2)
+  assert.deepEqual(partial.report.perf.navigations.map((nav) => nav.stepIndex), [0], '对齐不上的 stepIndex 丢弃')
+  // clockDistorted / transferKBApprox 任一遍为真即为真
+  const distorted = combineRepeatReports([
+    { report: buildReport({ flow, pass: true, perf: { clockDistorted: false, transferKBApprox: false, navigations: [mkNav(0, 2000)] } }), exitCode: 0 },
+    { report: buildReport({ flow, pass: true, perf: { clockDistorted: true, transferKBApprox: true, navigations: [mkNav(0, 4000)] } }), exitCode: 0 },
+  ], 2)
+  assert.equal(distorted.report.perf.clockDistorted, true)
+  assert.equal(distorted.report.perf.transferKBApprox, true)
+  // 无 perf 的 reports 回落：报告无 perf 字段（形状零变化）
+  const legacy = combineRepeatReports([{ report: baseReport(), exitCode: 0 }, { report: baseReport(), exitCode: 0 }], 2)
+  assert.equal('perf' in legacy.report, false)
+})
+
+test('combineRepeatReports：interaction 跨遍中位聚合 + violations 重算（perf V2 F-B），throttle 署名随第一遍保留（F-A）', () => {
+  const mkNav = (stepIndex, loadMs) => ({
+    stepIndex, url: 'http://127.0.0.1:9/page', ttfbMs: 40, fcpMs: 180, dclMs: 200, loadMs, lcpMs: 190,
+    resourceCount: 20, transferKB: 800, slowest: [],
+  })
+  const mkItReport = (interaction, extraPerf = {}) => buildReport({
+    flow: { name: 'demo-flow', perf: { budget: { loadMs: 3000, cls: 0.1, inpMs: 200 } } },
+    pass: true,
+    perf: { budget: { loadMs: 3000, cls: 0.1, inpMs: 200 }, clockDistorted: false, transferKBApprox: false, interaction, navigations: [mkNav(0, 2000)] },
+    ...extraPerf,
+  })
+  // cls 取中位（0.02 / 0.04 / 0.2 → 0.04 达标）、inpMs 取中位（100 / 150 / 900 → 150 达标）、longTasks 中位取整
+  const combined = combineRepeatReports([
+    { report: mkItReport({ cls: 0.02, inpMs: 100, longTasks: 1 }), exitCode: 0 },
+    { report: mkItReport({ cls: 0.04, inpMs: 150, longTasks: 2 }), exitCode: 0 },
+    { report: mkItReport({ cls: 0.2, inpMs: 900, longTasks: 5 }), exitCode: 0 },
+  ], 3)
+  const it = combined.report.perf.interaction
+  assert.equal(it.cls, 0.04)
+  assert.equal(it.inpMs, 150)
+  assert.equal(it.longTasks, 2)
+  assert.equal('violations' in it, false, '中位达标不产 violations')
+  // 中位超标 → 重算 violations
+  const bad = combineRepeatReports([
+    { report: mkItReport({ cls: 0.2, inpMs: 500, longTasks: 1 }), exitCode: 0 },
+    { report: mkItReport({ cls: 0.4, inpMs: 700, longTasks: 2 }), exitCode: 0 },
+  ], 2)
+  assert.deepEqual(bad.report.perf.interaction.violations, [
+    { metric: 'cls', budget: 0.1, actual: 0.3 },
+    { metric: 'inpMs', budget: 200, actual: 600 },
+  ])
+  // 任一遍没采到（null）→ 整体丢弃（对齐丢弃沿用 V1 规则）
+  const dropped = combineRepeatReports([
+    { report: mkItReport({ cls: 0.02, inpMs: null, longTasks: 0 }), exitCode: 0 },
+    { report: mkItReport(null), exitCode: 0 },
+  ], 2)
+  assert.equal(dropped.report.perf.interaction, null)
+  // throttle 署名：各遍相同，随第一遍保留；未声明不出现（旧形状零变化）
+  const throttled = combineRepeatReports([
+    { report: mkItReport({ cls: 0.02, inpMs: 100, longTasks: 0 }, { throttle: { profile: 'slow-3g', latency: 400, download: 51200, upload: 51200 } }), exitCode: 0 },
+    { report: mkItReport({ cls: 0.02, inpMs: 100, longTasks: 0 }, { throttle: { profile: 'slow-3g', latency: 400, download: 51200, upload: 51200 } }), exitCode: 0 },
+  ], 2)
+  assert.deepEqual(throttled.report.throttle, { profile: 'slow-3g', latency: 400, download: 51200, upload: 51200 })
+})
+
+test('perf.interaction 未采到挂 null（perf V2 F-B）：离屏 / evaluate 失败口径，budget 对 null 不判', () => {
+  const withNull = buildReport({ flow, pass: true, perf: { budget: { cls: 0.1 }, clockDistorted: false, transferKBApprox: false, interaction: null, navigations: [{ stepIndex: 0, url: 'http://127.0.0.1:9/p', ttfbMs: 40, fcpMs: 180, dclMs: 200, loadMs: 265, lcpMs: 190, resourceCount: 20, transferKB: 800 }] } })
+  assert.equal(withNull.perf.interaction, null)
+})
+
+test('transitions 报告字段（SPA软导航度量方案 F3）：按需出现——带 transition 透传、不带零变化', () => {
+  const item = { stepIndex: 1, trigger: '#route-btn', settle: { selector: '.settings-panel' }, settleMs: 268 }
+  const withTr = buildReport({ flow, pass: true, transitions: [item] })
+  assert.deepEqual(withTr.transitions, [item])
+  const withoutTr = buildReport({ flow, pass: true })
+  assert.equal('transitions' in withoutTr, false, '不带 transition 的旧报告形状零变化')
+})
+
+test('combineRepeatReports：transitions 取跨遍中位数并重算 violation（SPA软导航度量方案 F3）', () => {
+  const mkItem = (stepIndex, settleMs, extra = {}) => ({
+    stepIndex, trigger: '#route-btn', settle: { quietMs: 300, selector: '.settings-panel' }, settleMs, ...extra,
+  })
+  const mkTrReport = (items) => buildReport({ flow: { name: 'demo-flow' }, pass: true, transitions: items })
+  // 中位数 402 > budget 350 → violation 重算；trigger / settle 取第一遍声明
+  const entries = [
+    { report: mkTrReport([mkItem(1, 310, { budget: 350 })]), exitCode: 0 },
+    { report: mkTrReport([mkItem(1, 380, { budget: 350, violation: { budget: 350, actual: 380 } })]), exitCode: 0 },
+    { report: mkTrReport([mkItem(1, 450, { budget: 350, violation: { budget: 350, actual: 450 } })]), exitCode: 0 },
+  ]
+  const combined = combineRepeatReports(entries, 3)
+  assert.equal(combined.report.transitions.length, 1)
+  assert.equal(combined.report.transitions[0].settleMs, 380, '三遍取中位数')
+  assert.deepEqual(combined.report.transitions[0].violation, { budget: 350, actual: 380 })
+  assert.equal(combined.report.transitions[0].trigger, '#route-btn')
+  // 中位达标 → violation 重算后消失；clockDistorted 任一遍为真即为真
+  const okEntries = [
+    { report: mkTrReport([mkItem(1, 200, { budget: 350 })]), exitCode: 0 },
+    { report: mkTrReport([mkItem(1, 400, { budget: 350, clockDistorted: true, violation: { budget: 350, actual: 400 } })]), exitCode: 0 },
+  ]
+  const okCombined = combineRepeatReports(okEntries, 2)
+  assert.equal('violation' in okCombined.report.transitions[0], false, '中位达标不保留单遍超标')
+  assert.equal(okCombined.report.transitions[0].clockDistorted, true, 'clockDistorted 按或')
+  // 遍数不一致（提前中止）对齐不上的条目丢弃
+  const partial = combineRepeatReports([
+    { report: mkTrReport([mkItem(1, 200), mkItem(2, 200)]), exitCode: 0 },
+    { report: mkTrReport([mkItem(1, 300)]), exitCode: 0 },
+  ], 2)
+  assert.deepEqual(partial.report.transitions.map((item) => item.stepIndex), [1], '对齐不上的 stepIndex 丢弃')
+  // 无 transition 的 reports 回落：报告无 transitions 字段（形状零变化）
+  const legacy = combineRepeatReports([{ report: baseReport(), exitCode: 0 }, { report: baseReport(), exitCode: 0 }], 2)
+  assert.equal('transitions' in legacy.report, false)
+})

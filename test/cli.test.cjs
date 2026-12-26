@@ -299,6 +299,11 @@ test('CLI：--report-style data-table 出数据表版式（列管理器）；--r
   assert.equal(full.status, 0, full.stderr)
   const fullHtml = fs.readFileSync(path.join(tmp, 'smoke-out', 'tmp', 'export-demo', 'export-demo.report.html'), 'utf8')
   assert.doesNotMatch(fullHtml, /id="colBtn"/)
+  // V2 双产物：full 主报告带「数据表」跳转 + 姊妹数据表文件（互链回主报告）
+  assert.match(fullHtml, /href="export-demo\.report\.table\.html"/, 'full 页「数据表」跳转')
+  const sibTable = fs.readFileSync(path.join(tmp, 'smoke-out', 'tmp', 'export-demo', 'export-demo.report.table.html'), 'utf8')
+  assert.match(sibTable, /id="colBtn"/, '姊妹数据表是表格版式')
+  assert.match(sibTable, /href="export-demo\.report\.html"/, '姊妹数据表「完整报告」回链')
 
   // data-table 版式：同名产物换版式，含列管理器
   const table = await runCliInProcess(['--adapter', TESTBED_ADAPTER, 'scripts/flows/export-demo.json', '--report', '--report-style', 'data-table'], tmp)
@@ -307,6 +312,11 @@ test('CLI：--report-style data-table 出数据表版式（列管理器）；--r
   assert.match(tableHtml, /id="colBtn"/)
   assert.match(tableHtml, /smokeExport:/)
   assert.match(tableHtml, /"label":"结果"/)
+  // V2 双产物：data-table 主文件带「完整报告」跳转 + 姊妹 full 文件（互链回数据表）
+  assert.match(tableHtml, /href="export-demo\.report\.full\.html"/, '数据表页「完整报告」跳转')
+  const sibFull = fs.readFileSync(path.join(tmp, 'smoke-out', 'tmp', 'export-demo', 'export-demo.report.full.html'), 'utf8')
+  assert.doesNotMatch(sibFull, /id="colBtn"/, '姊妹 full 是完整版式')
+  assert.match(sibFull, /href="export-demo\.report\.html"/, '姊妹 full「数据表」回链')
 
   // --report-columns 临时列集：只含所选键
   const cols = await runCliInProcess(['--adapter', TESTBED_ADAPTER, 'scripts/flows/export-demo.json', '--report', '--report-style', 'data-table', '--report-columns', 'flow,pass,durationMs'], tmp)

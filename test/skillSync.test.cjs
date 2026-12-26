@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { discoverSiblingProjects, defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName } = require('../dist/src/lib/skillSync.cjs')
+const { discoverSiblingProjects, defaultSyncRoots, resolveSyncRoots, fastSmokePin, tgzFileName, verifyInstalledFastSmoke } = require('../dist/src/lib/skillSync.cjs')
 
 test('defaultSyncRoots / discoverSiblingProjects：workspace 根 + tools/ 下已装 smoke-flow 副本的兄弟项目（按名排序，fast-smoke 自身与未装副本目录排除）', () => {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-skill-sync-'))
@@ -62,4 +62,34 @@ test('fastSmokePin：file: tgz 版本解析 / 普通 spec / 未声明', () => {
 
 test('tgzFileName：<name>-<version>.tgz', () => {
   assert.equal(tgzFileName({ name: 'fast-smoke', version: '0.4.2' }), 'fast-smoke-0.4.2.tgz')
+})
+
+test('verifyInstalledFastSmoke：版本一致 + 包内 skill 内容一致才 ok（同版本跳过防护）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-verify-'))
+  try {
+    const expected = { version: '0.4.6', skillText: 'skill-source-content' }
+    assert.deepEqual(verifyInstalledFastSmoke(root, expected), { ok: false, reason: 'not-installed', detail: 'node_modules/fast-smoke/package.json 不存在或读不了' })
+    const pkgDir = path.join(root, 'node_modules', 'fast-smoke')
+    fs.mkdirSync(path.join(pkgDir, 'skills', 'smoke-flow'), { recursive: true })
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'fast-smoke', version: '0.4.5' }), 'utf8')
+    fs.writeFileSync(path.join(pkgDir, 'skills', 'smoke-flow', 'SKILL.md'), 'skill-source-content', 'utf8')
+    const vm = verifyInstalledFastSmoke(root, expected)
+    assert.equal(vm.ok, false)
+    assert.equal(vm.reason, 'version-mismatch')
+    assert.equal(vm.actualVersion, '0.4.5')
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'fast-smoke', version: '0.4.6' }), 'utf8')
+    fs.writeFileSync(path.join(pkgDir, 'skills', 'smoke-flow', 'SKILL.md'), 'stale-skill-content', 'utf8')
+    const sc = verifyInstalledFastSmoke(root, expected)
+    assert.equal(sc.ok, false)
+    assert.equal(sc.reason, 'skill-content-mismatch')
+    assert.match(sc.detail, /同版本 tgz 未重装/)
+    fs.writeFileSync(path.join(pkgDir, 'skills', 'smoke-flow', 'SKILL.md'), 'skill-source-content', 'utf8')
+    assert.deepEqual(verifyInstalledFastSmoke(root, expected), { ok: true, reason: 'ok', actualVersion: '0.4.6' })
+    fs.rmSync(path.join(pkgDir, 'skills', 'smoke-flow', 'SKILL.md'))
+    const missing = verifyInstalledFastSmoke(root, expected)
+    assert.equal(missing.ok, false)
+    assert.equal(missing.reason, 'skill-content-mismatch')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

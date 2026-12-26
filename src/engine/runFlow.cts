@@ -31,6 +31,10 @@ import { availableKeys as availableColumnKeys } from '../lib/reportExport.cjs'
 import { redactUrl } from '../lib/network.cjs'
 import { resolveScenarioTypes } from '../lib/scenarioTypes.cjs'
 import { redactHeadersForReport, resolveStorageStateArg } from '../lib/headers.cjs'
+// 页面加载性能板块（perf 方案 F1/F3 + V2 F-A）：采集素材 → 报告 perf / throttle 字段
+import { flowUsesPerf, perfReportFieldOf, throttleSpecOf } from '../perf/metrics.cjs'
+// SPA 软导航度量（方案 F1/F3）：transition 素材 → 报告 transitions 字段（按需出现）
+import { flowUsesTransitions } from '../transition/metrics.cjs'
 
 /**
  * H4（2026-12-21）：步骤结束后等 in-flight 请求全部收到终态事件（response /
@@ -87,6 +91,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
     params,
     extraHeaders,
     skipPreflight,
+    stepProvenance,
   } = shared
 
   const writer = createEventWriter({ flowName, livePath, stream, append: runIndex > 0, runIndex, totalRuns })
@@ -99,6 +104,8 @@ async function executeRun(flow: any, shared: any): Promise<any> {
   }
   const expectedChecks: any[] = Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []
   const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length + expectedChecks.length
+  // F5 provenance：与 allOps 前缀（setup + steps）逐位对齐；expectedChecks 在后无溯源
+  const provenanceByIndex: any[] = Array.isArray(stepProvenance) ? stepProvenance : []
   writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
   const stallAfter = flow.stallAfter !== undefined ? flow.stallAfter : C.DEFAULT_STALL_AFTER_MS
@@ -263,6 +270,22 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       }
     }
 
+    // V4 F3：顶层 clock.install——步骤执行前装被控时钟（Date / 定时器被控，跨导航持续生效）；
+    // dry-run 不装（不跑 page 侧改动）；castLocale 的 reload 已在此之前完成，应用启动节奏不受影响
+    if (mode !== 'dry-run' && flow.clock && flow.clock.install === true) {
+      if (typeof executor.clockInstall !== 'function') {
+        await closeHandle()
+        return finishEnvFailure([{ check: 'executor.clockInstall (' + adapter.name + ')', ok: false, hint: '当前执行器不支持假时钟 op（clockInstall）' }], '当前执行器不支持假时钟')
+      }
+      try {
+        await executor.clockInstall(flow.clock)
+      } catch (err: any) {
+        await closeHandle()
+        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '假时钟安装失败'
+        return finishEnvFailure([{ check: 'executor.clockInstall (' + adapter.name + ')', ok: false, hint: message }], message)
+      }
+    }
+
     const vars: Record<string, unknown> = Object.create(null)
     // V3 R7：运行时 --param k=v 注入流程变量（inline flow 的 ${var} 插值来源之一，与步骤库展开同源）
     if (params && typeof params === 'object') {
@@ -282,6 +305,24 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       cwd,
       mode,
       screenshots,
+    }
+    // V4 F4：顶层 initScripts——步骤执行前逐条 addInitScript（导航前主世界生效，goto 刷新不丢）；
+    // .js 结尾的项按文件读（相对 cwd），其余内联；dry-run 不注入
+    if (mode !== 'dry-run' && Array.isArray(flow.initScripts) && flow.initScripts.length) {
+      if (typeof executor.addInitScript !== 'function') {
+        await closeHandle()
+        return finishEnvFailure([{ check: 'executor.addInitScript (' + adapter.name + ')', ok: false, hint: '当前执行器不支持 initScript 注入（addInitScript）' }], '当前执行器不支持 initScript 注入')
+      }
+      for (let i = 0; i < flow.initScripts.length; i += 1) {
+        const item = flow.initScripts[i]
+        try {
+          await executor.addInitScript(typeof item === 'string' && item.trim().endsWith('.js') ? { file: item } : { js: item }, ctx)
+        } catch (err: any) {
+          await closeHandle()
+          const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'initScript 注入失败'
+          return finishEnvFailure([{ check: 'initScripts[' + i + '] (' + adapter.name + ')', ok: false, hint: message }], message)
+        }
+      }
     }
     const allOps: Array<{ op: any; phase: string }> = []
     for (const op of flow.setup || []) allOps.push({ op, phase: 'setup' })
@@ -355,6 +396,14 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         })
         if (live) live.setStepRunning(false)
         const record: any = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
+        // F5 provenance：use 展开产出的步骤带节点溯源（报告数据档分组 / probe 配方标注；判定语义零变化）
+        const prov = provenanceByIndex[index]
+        if (prov && prov.use) {
+          record.use = prov.use
+          record.useSeq = prov.seq
+          record.useParams = { ...prov.params }
+          if (prov.meta) record.useMeta = prov.meta
+        }
         // V3 R10：expected 检查项的可读结论随步进记录（label 优先展示，原始 detail 折叠）
         if (phase === 'expected') {
           if (typeof op.label === 'string' && op.label.trim()) record.label = op.label
@@ -400,6 +449,8 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       // H4（2026-12-21）：步骤结束后等网络事件（response / requestfailed）落定再出
       // 网络摘要——DOM 已更新但 Playwright 事件回调可能晚到（mock-fulfill 计数 /
       // mock-abort 状态偶发读到未完成条目）。有长连接时最多等上限时间。
+      // V4 F2：收尾前先把 mock hold 未释放的挂起请求统一放行（防进程悬挂），条目标 released:false
+      try { if (typeof executor.flushHeldRequests === 'function') await executor.flushHeldRequests() } catch (_flushErr) { /* 放行失败不掩盖主结果 */ }
       await waitForNetworkSettle(executor, networkSettleTimeoutMs)
 
       let finalShot: string | null = null
@@ -417,6 +468,32 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       try { network = executor.getNetworkSummary() } catch (_err) { /* ignore */ }
       try { consoleErrors = executor.getConsoleErrors() } catch (_err) { /* ignore */ }
 
+      // 页面加载性能素材（perf 方案 F3 + V2 F-B）：flow 带 perf 才取（dispose 前取，页面关闭后
+      // evaluate 不可用）。V2 起 getPerf 收尾统一采一次交互指标（async evaluate），交互超预算时
+      // perfReportFieldOf 已把 violations 挂进 perf.interaction——这里据此把 pass 翻失败
+      // （交互预算无步骤可归，不占 failedStep，exit 1 不新增退出码）
+      let perfField: any
+      if (flowUsesPerf(flow) && typeof executor.getPerf === 'function') {
+        try { perfField = perfReportFieldOf(flow, await executor.getPerf()) } catch (_perfErr) { /* perf 报告字段失败不影响运行结论 */ }
+      }
+      let interactionBudgetViolated = false
+      if (perfField && perfField.interaction && Array.isArray(perfField.interaction.violations) && perfField.interaction.violations.length) {
+        interactionBudgetViolated = true
+      }
+      // 节流仿真署名（perf V2 方案 F-A）：声明了 throttle 才出现（报告性能数据必须能对上档位）
+      const throttleField = throttleSpecOf(flow)
+
+      // SPA 软导航素材（方案 F3）：flow 带 transition 才取；无 transition（全失败在前）报告零变化
+      let transitionsField: any
+      if (flowUsesTransitions(flow) && typeof executor.getTransitions === 'function') {
+        try {
+          const rawTransitions = executor.getTransitions()
+          if (rawTransitions && Array.isArray(rawTransitions.transitions) && rawTransitions.transitions.length) {
+            transitionsField = rawTransitions.transitions
+          }
+        } catch (_trErr) { /* transitions 报告字段失败不影响运行结论 */ }
+      }
+
       try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) { /* ignore */ }
       await closeHandle()
       await closeLive()
@@ -431,7 +508,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       }
 
       const durationMs = Date.now() - runStart
-      const pass = failedStep === null && !envFailed && !stoppedByControl
+      const pass = failedStep === null && !envFailed && !stoppedByControl && !interactionBudgetViolated
       // 场景类型（V3 R14）：声明优先，未声明按 op 集合推断；两者皆空不进报告（旧 flow 形状不变）
       const scenarioTypes = resolveScenarioTypes(flow)
       const baseUrlForReport = handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl
@@ -452,7 +529,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
             })
             const netChecks = steps
               .filter((s: any) => {
-                if (s.phase === 'expected' && ['order', 'forbid', 'paramDep'].includes(s.op)) return true
+                if (s.phase === 'expected' && ['order', 'forbid', 'paramDep', 'responseOrder'].includes(s.op)) return true
                 if (s.op === 'apiAssert') return true
                 const def = allOps[s.index] ? allOps[s.index].op : null
                 return s.op === 'request' && !!def && (def.count !== undefined || def.atMost !== undefined || def.not === true)
@@ -510,6 +587,12 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         stopped: stoppedByControl ? true : undefined,
         durationMs,
         requestSequence,
+        // 页面加载性能（perf 方案 F3）：按需出现，不带 perf 的旧 flow 报告形状零变化
+        ...(perfField ? { perf: perfField } : {}),
+        // 节流仿真署名（perf V2 方案 F-A）：声明了 throttle 才出现（报告性能数据必须能对上档位）
+        ...(throttleField ? { throttle: throttleField } : {}),
+        // SPA 软导航（方案 F3）：按需出现，不带 transition 的旧 flow 报告形状零变化
+        ...(transitionsField ? { transitions: transitionsField } : {}),
         // V3 单C R6/R14：环境标识 / 登录态来源 / 场景类型（按需出现）
         ...(reportName ? { reportName } : {}),
         ...(shared.envLabel ? { envLabel: String(shared.envLabel) } : {}),
@@ -680,6 +763,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
     networkSettleTimeoutMs: options.networkSettleTimeoutMs,
     envLabel: options.envLabel,
     stepLibraryFiles: options.stepLibraryFiles,
+    stepProvenance: options.stepProvenance,
     reportName,
     authSource,
     // V3 R7/R8/R9：运行时参数 / 注入请求头 / 跳过预检
@@ -716,37 +800,64 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   }
   writeReport(finalReport, reportPath)
   // P5b：--report 渲染自包含 HTML 报告（派生件；失败不影响运行结论）。胶水在 lib/reportFile.cjs（P6 与功能聚合共用）
-  // 导出模板方案 P1：--report-style data-table 时版式切换为单张数据表（同名 .report.html；full = 现状完整报告）
+  // 导出模板方案 V2 双产物：主文件 <base>.report.html 按 --report-style 渲染，姊妹文件另一版式，页面互链跳转
+  // （P1 原契约「版式替换不新增文件」随之更新：--report 现在产出主报告 + 姊妹报告两个 HTML）
+  const resolveExportColumns = (rowMode: 'detail' | 'summary') => {
+    const { resolveColumns } = require('../lib/reportExport.cjs')
+    if (options.reportColumns !== undefined && options.reportColumns !== null) {
+      const resolved = resolveColumns(options.reportColumns, rowMode)
+      if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
+      return resolved.columns
+    }
+    if (Array.isArray(options.exportConfigColumns) && options.exportConfigColumns.length) {
+      return options.exportConfigColumns
+    }
+    // 加载性能列（perf 方案 F3）：reportOptional 列按报告数据在缺省列集里显隐（无 perf 不出现）
+    const resolved = resolveColumns(availableColumnKeys(rowMode, finalReport), rowMode)
+    if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
+    return resolved.columns
+  }
   if (options.reportHtml === true) {
     try {
       if (options.reportStyle === 'data-table') {
-        const { resolveColumns, buildRows } = require('../lib/reportExport.cjs')
+        const { buildRows } = require('../lib/reportExport.cjs')
         const { renderDataTableHtml } = require('../lib/exportHtml.cjs')
         const rowMode = options.reportRows === 'summary' ? 'summary' : 'detail'
-        // 列集优先级：CLI --report-columns（原始键，需解析）> 项目配置 exportConfigColumns（bin 层已校验的解析结果，直接用）> 全部可用列
-        let columns
-        if (options.reportColumns !== undefined && options.reportColumns !== null) {
-          const resolved = resolveColumns(options.reportColumns, rowMode)
-          if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
-          columns = resolved.columns
-        } else if (Array.isArray(options.exportConfigColumns) && options.exportConfigColumns.length) {
-          columns = options.exportConfigColumns
-        } else {
-          const resolved = resolveColumns(availableColumnKeys(rowMode), rowMode)
-          if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
-          columns = resolved.columns
-        }
         const html = renderDataTableHtml(finalReport, {
           cwd,
-          columns,
+          columns: resolveExportColumns(rowMode),
           rows: buildRows(finalReport, rowMode),
           rowMode,
           reportBase,
           generatedAt: new Date().toISOString(),
+          siblingHref: reportBase + '.report.full.html',
         })
         fs.writeFileSync(path.join(flowOutDir, reportBase + '.report.html'), html, 'utf8')
+        // 姊妹完整报告（互链回数据表）
+        require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, {
+          cwd, outDir: flowOutDir,
+          targetName: reportBase + '.report.full.html',
+          tableHref: reportBase + '.report.html',
+        })
       } else {
-        require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, { cwd, outDir: flowOutDir })
+        require('../lib/reportFile.cjs').writeRunReportHtml(finalReport, {
+          cwd, outDir: flowOutDir,
+          tableHref: reportBase + '.report.table.html',
+        })
+        // 姊妹数据表（localStorage 键用独立 base，与主报告互不覆盖）
+        const { buildRows } = require('../lib/reportExport.cjs')
+        const { renderDataTableHtml } = require('../lib/exportHtml.cjs')
+        const rowMode = options.reportRows === 'summary' ? 'summary' : 'detail'
+        const html = renderDataTableHtml(finalReport, {
+          cwd,
+          columns: resolveExportColumns(rowMode),
+          rows: buildRows(finalReport, rowMode),
+          rowMode,
+          reportBase: reportBase + '.report.table',
+          generatedAt: new Date().toISOString(),
+          siblingHref: reportBase + '.report.html',
+        })
+        fs.writeFileSync(path.join(flowOutDir, reportBase + '.report.table.html'), html, 'utf8')
       }
     } catch (reportErr: any) {
       // 渲染失败不影响运行结论，但不再静默——stderr 一行提示供排查（报告 JSON 照常落盘）

@@ -1,0 +1,18 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-method",
+  "target": "testbed",
+  "expected": "mock 匹配面 method + headers（V4 F1）：同 URL 的 GET 请求不接管（真实标题），带指定头的 POST 接管（伪标题）",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/mock-target", "method": "POST", "headers": { "x-smoke-probe": "probe-yes" }, "action": "fulfill", "json": { "title": "post-mock" } },
+    { "op": "click", "target": "#mock-btn" },
+    { "op": "wait", "target": "text=data:真实标题" },
+    { "op": "click", "target": "#post-btn" },
+    { "op": "wait", "target": "text=post:post-mock" }
+  ],
+  "expectedChecks": [
+    { "op": "request", "urlPattern": "/api/mock-target", "method": "GET", "count": 1 },
+    { "op": "request", "urlPattern": "/api/mock-target", "method": "POST", "count": 1 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-release-empty",
+  "target": "testbed",
+  "expected": "mockRelease 无挂起请求（V4 F2）：未先 hold 就释放 → 步骤失败 reason=no-held-request，flow 失败退出",
+  "steps": [
+    { "op": "mockRelease", "id": "hold-none" }
+  ]
+}

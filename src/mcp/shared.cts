@@ -124,6 +124,11 @@ function latestReportSummary(cwd: string, flowName: string): any {
   try {
     mtimeIso = fs.statSync(reportPath).mtime.toISOString()
   } catch (_err) { /* ignore */ }
+  // F5 数据档汇总计数（use 溯源记录的过 X/N 档；无 use 记录 → null，消费方按旧形状渲染零变化）
+  const useSteps: any[] = Array.isArray(report.steps) ? report.steps.filter((s: any) => s && s.use) : []
+  const useDatasets = useSteps.length
+    ? { total: useSteps.length, passed: useSteps.filter((s: any) => s.ok === true).length }
+    : null
   return {
     pass: !!report.pass,
     env: !!report.env,
@@ -131,6 +136,7 @@ function latestReportSummary(cwd: string, flowName: string): any {
     failedStep: report.failedStep === undefined ? null : report.failedStep,
     durationMs: report.durationMs === undefined ? null : report.durationMs,
     pendingCount: Array.isArray(report.pending) ? report.pending.length : null,
+    useDatasets,
     mtime: mtimeIso,
   }
 }

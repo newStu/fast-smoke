@@ -1,0 +1,18 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-hold-order",
+  "target": "testbed",
+  "expected": "order 遇挂起等释放（V4 F2）：/api/list 被 hold 挂起（页面停在 loading），释放并补响应后 detail 才发起；order 依赖序判定通过，挂起条目标已释放",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/list", "action": "hold", "id": "hold-list" },
+    { "op": "click", "target": "#dep-btn" },
+    { "op": "assert", "target": "#dep-result", "text": "loading" },
+    { "op": "mockRelease", "id": "hold-list", "status": 200, "json": { "items": [{ "id": 7, "title": "first" }] } },
+    { "op": "wait", "target": "text=detail:detail-7", "timeout": 6000 }
+  ],
+  "expectedChecks": [
+    { "op": "order", "urls": ["/api/list", "/api/detail"] },
+    { "op": "request", "urlPattern": "/api/list", "count": 1 }
+  ]
+}

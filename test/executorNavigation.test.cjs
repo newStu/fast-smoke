@@ -79,3 +79,30 @@ test('buildKeyCombo：modifiers 顺序 + Ctrl 归一为 Control', () => {
   assert.equal(buildKeyCombo('z', ['Ctrl', 'Shift']), 'Control+Shift+z')
   assert.equal(buildKeyCombo('Enter', []), 'Enter')
 })
+
+test('perf 采集面单测（perf 方案 F1/F2）：init script 注册 buffered observer；budget 判定与规格化纯函数', () => {
+  const { perfSpecOf, buildPerfInitScript, budgetViolationsOf, flowUsesPerf } = require('../dist/src/perf/metrics.cjs')
+  // init script：buffered LCP / FCP observer，应用脚本执行前缓存首屏条目
+  const init = buildPerfInitScript()
+  assert.ok(init.includes('largest-contentful-paint'))
+  assert.ok(init.includes('buffered: true'))
+  assert.ok(init.includes('first-contentful-paint'))
+  // perfSpecOf：true 等价 {}；budget 值过滤正数；slowestTopN 缺省 5
+  assert.deepEqual(perfSpecOf({ perf: true }), { budget: {}, slowestTopN: 5 })
+  assert.deepEqual(perfSpecOf({ perf: { budget: { loadMs: 3000, bad: -1 }, slowestTopN: 8 } }), { budget: { loadMs: 3000 }, slowestTopN: 8 })
+  assert.equal(perfSpecOf({}), null)
+  assert.equal(perfSpecOf({ perf: false }), null)
+  assert.equal(flowUsesPerf({ perf: true }), true)
+  assert.equal(flowUsesPerf({}), false)
+  // budgetViolationsOf：逐项比较，null 指标不判
+  const violations = budgetViolationsOf(
+    { loadMs: 3412, ttfbMs: 41, fcpMs: null, resourceCount: 23, transferKB: 812 },
+    { loadMs: 3000, ttfbMs: 500, fcpMs: 1500, resourceCount: 20 },
+  )
+  assert.deepEqual(violations, [
+    { metric: 'loadMs', budget: 3000, actual: 3412 },
+    { metric: 'resourceCount', budget: 20, actual: 23 },
+  ])
+  assert.deepEqual(budgetViolationsOf({ loadMs: 100 }, { loadMs: 3000 }), [])
+  assert.deepEqual(budgetViolationsOf({ loadMs: 9999 }, null), [])
+})

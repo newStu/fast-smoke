@@ -8,6 +8,8 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { combinePerfForRepeat } from './perf/metrics.cjs'
+import { combineTransitionsForRepeat } from './transition/metrics.cjs'
 
 const REPORT_KIND = 'smoke-report'
 const REPORT_VERSION = 1
@@ -58,6 +60,12 @@ function buildReport(input: any = {}): any {
   if (input.stopped) report.stopped = true
   // 网络断言板块（V3 R3）：仅 flow 用了网络断言能力时出现，旧报告形状不变
   if (input.requestSequence !== undefined && input.requestSequence !== null) report.requestSequence = input.requestSequence
+  // 页面加载性能板块（perf 方案 F3）：仅 flow 带 perf 且采到导航时出现，旧报告形状不变
+  if (input.perf !== undefined && input.perf !== null) report.perf = input.perf
+  // 节流仿真署名（perf V2 方案 F-A）：仅 flow 声明 throttle 时出现，旧报告形状不变
+  if (input.throttle !== undefined && input.throttle !== null) report.throttle = input.throttle
+  // SPA 软导航板块（方案 F3）：仅 flow 带 transition 且采到过渡时出现，旧报告形状不变
+  if (Array.isArray(input.transitions) && input.transitions.length) report.transitions = input.transitions
   // V3 单C（R6/R14）：环境标识与场景类型——按需出现，旧报告形状不变
   if (typeof input.reportName === 'string' && input.reportName) report.reportName = input.reportName
   if (typeof input.envLabel === 'string' && input.envLabel) report.envLabel = input.envLabel
@@ -134,6 +142,10 @@ function combineRepeatReports(entries: any[], expectedRuns?: number): { report: 
     : (failing && failing.report.failedStep !== undefined ? failing.report.failedStep : null)
   const pass = consistent && !env && list.every((entry) => entry.report.pass)
   const durationMs = list.reduce((sum, entry) => sum + (Number(entry.report.durationMs) || 0), 0)
+  // perf 展示取跨遍中位数（perf 方案 F3：按 stepIndex 对齐取中位、重算 violations；无 perf 回落第一遍原值）
+  const perfCombined = combinePerfForRepeat(list.map((entry) => entry.report))
+  // transitions 展示取跨遍中位数（方案 F3：按 stepIndex 对齐取中位、重算 violation；无 transition 回落第一遍原值）
+  const transitionsCombined = combineTransitionsForRepeat(list.map((entry) => entry.report))
   const repeat = {
     count: expected,
     consistent,
@@ -163,6 +175,9 @@ function combineRepeatReports(entries: any[], expectedRuns?: number): { report: 
     stalled: first.stalled,
     stopped: first.stopped,
     requestSequence: first.requestSequence,
+    perf: perfCombined !== undefined ? perfCombined : first.perf,
+    throttle: first.throttle,
+    transitions: transitionsCombined !== undefined ? transitionsCombined : first.transitions,
     reportName: first.reportName,
     envLabel: first.envLabel,
     baseUrl: first.baseUrl,

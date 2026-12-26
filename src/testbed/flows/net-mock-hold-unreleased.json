@@ -1,0 +1,12 @@
+{
+  "kind": "smoke-flow",
+  "version": 1,
+  "name": "net-mock-hold-unreleased",
+  "target": "testbed",
+  "expected": "mock hold 收尾放行（V4 F2）：挂起后不做 mockRelease 直接结束，flow 照常通过；收尾统一放行防进程悬挂，报告条目标 released:false",
+  "steps": [
+    { "op": "mock", "urlPattern": "/api/mock-target", "action": "hold", "id": "hold-x" },
+    { "op": "click", "target": "#mock-btn" },
+    { "op": "assert", "target": "#mock-result", "text": "loading" }
+  ]
+}

@@ -10,6 +10,10 @@ import { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION 
 import { runFlow } from './engine.cjs'
 import { resolvePlaywrightFfmpeg } from './lib/ffmpeg.cjs'
 import { resolveScenarioTypes, inferScenarioTypes, normalizeScenarioTypes, KNOWN_SCENARIO_TYPES } from './lib/scenarioTypes.cjs'
+import { runProbe, type RunProbeOptions, type ProbeRunResult } from './probe/runProbe.cjs'
+import { classifyProbeEvidence } from './probe/patterns.cjs'
+import { collectDomEvidence } from './probe/domEvidence.cjs'
+import { probeArtifactBaseName } from './probe/probeName.cjs'
 import * as report from './report.cjs'
 import { SmokeError, FlowValidationError, ERROR_KINDS } from './errors.cjs'
 
@@ -22,6 +26,9 @@ export { validateFlow, formatValidationErrors, OP_DEFS, FLOW_KIND, FLOW_VERSION 
 export { runFlow }
 export { resolvePlaywrightFfmpeg }
 export { resolveScenarioTypes, inferScenarioTypes, normalizeScenarioTypes, KNOWN_SCENARIO_TYPES }
+// 场景探测 probe（场景探测方案 F1）：程序化入口与纯函数（扫描器单测 / 配方物化复用）
+export { runProbe, classifyProbeEvidence, collectDomEvidence, probeArtifactBaseName }
+export type { RunProbeOptions, ProbeRunResult }
 export const REPORT_KIND = report.REPORT_KIND
 export const REPORT_VERSION = report.REPORT_VERSION
 export const buildReport = report.buildReport

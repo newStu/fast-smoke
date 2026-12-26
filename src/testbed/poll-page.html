@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Poll Fixture</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  button { margin: 2px; }
+</style>
+</head>
+<body>
+<div id="title">Poll Fixture</div>
+<button id="poll-start">开始轮询</button>
+<button id="poll-stop">停止轮询</button>
+<div id="poll-count">0</div>
+<div id="poll-status">idle</div>
+<div id="init-stub">none</div>
+
+<script>
+(function () {
+  // V4 F3 假时钟场景页：setInterval 轮询 + 状态覆盖路径。
+  // 时钟被控时 interval 只随 clockFastForward / clockRunFor 推进一拍一拍触发；
+  // ?interval=<ms> 放大拍距（默认 1000），让「真实时间流逝不触发」的断言有足够余量。
+  // V4 F4：initScript 桩位——window.__BOOT_STUB 由导航前注入的 init 脚本设置，
+  // 页面脚本在首跑时读它（能读到 = 注入先于应用脚本执行）。
+  try {
+    document.getElementById('init-stub').textContent = window.__BOOT_STUB ? 'stub:' + window.__BOOT_STUB : 'none'
+  } catch (_err) { /* ignore */ }
+  var params = new URLSearchParams(location.search)
+  var intervalMs = Number(params.get('interval')) || 1000
+  var startBtn = document.getElementById('poll-start')
+  var stopBtn = document.getElementById('poll-stop')
+  var countEl = document.getElementById('poll-count')
+  var statusEl = document.getElementById('poll-status')
+  var timer = null
+  var count = 0
+
+  function poll() {
+    fetch('/api/poll-state')
+      .then(function (r) { return r.json() })
+      .then(function (body) {
+        count += 1
+        countEl.textContent = String(count)
+        statusEl.textContent = 'state:' + body.state
+      })
+      .catch(function () { statusEl.textContent = 'poll-failed' })
+  }
+
+  startBtn.addEventListener('click', function () {
+    if (timer) return
+    poll()
+    timer = setInterval(poll, intervalMs)
+    statusEl.textContent = 'polling'
+  })
+  stopBtn.addEventListener('click', function () {
+    if (!timer) return
+    clearInterval(timer)
+    timer = null
+    statusEl.textContent = 'stopped'
+  })
+})()
+</script>
+</body>
+</html>

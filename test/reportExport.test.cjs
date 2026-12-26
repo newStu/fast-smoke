@@ -137,3 +137,56 @@ test('reportExport：formatCell / verdictCell', () => {
   assert.deepEqual(verdictCell('env-error'), { text: '环境错误', tone: 'warn' })
   assert.deepEqual(verdictCell('fail'), { text: '未通过', tone: 'bad' })
 })
+
+test('perf 列（perf 方案 F3）：reportOptional——无 perf 不进缺省列集，显式指定仍可用；buildRows 出可读结论', () => {
+  // 不传 report（错误清单等场景）也不含 perf
+  assert.equal(availableKeys('summary').includes('perf'), false)
+  assert.equal(availableKeys('detail').includes('perf'), false)
+  // 报告无 perf → 不进缺省列集
+  const noPerfReport = { flow: 'a', pass: true }
+  assert.equal(availableKeys('summary', noPerfReport).includes('perf'), false)
+  // 报告带 perf → 进缺省列集
+  const perfReport = {
+    flow: 'a', pass: true,
+    perf: { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: false, navigations: [{ stepIndex: 0, url: 'http://x/', ttfbMs: 40, fcpMs: 180, dclMs: 200, loadMs: 250, lcpMs: 190, resourceCount: 20, transferKB: 800 }] },
+  }
+  assert.equal(availableKeys('summary', perfReport).includes('perf'), true)
+  // 显式指定 perf 列：无 perf 数据也合法（单元格留空）
+  const explicit = resolveColumns(['flow', 'perf'], 'summary')
+  assert.equal(explicit.ok, true)
+  // buildRows：可读结论
+  assert.equal(buildRows(perfReport, 'summary')[0].cells.perf, '1 次导航全达标')
+  const violated = {
+    flow: 'a', pass: false,
+    perf: { budget: { loadMs: 3000 }, clockDistorted: false, transferKBApprox: false, navigations: [
+      { stepIndex: 0, url: 'http://x/', loadMs: 3412, violations: [{ metric: 'loadMs', budget: 3000, actual: 3412 }] },
+      { stepIndex: 2, url: 'http://y/', loadMs: 100 },
+    ] },
+  }
+  assert.equal(buildRows(violated, 'summary')[0].cells.perf, '超标 1/2（#0 loadMs=3412>3000）')
+  // 无 perf 的报告该格为空
+  assert.equal(buildRows(noPerfReport, 'summary')[0].cells.perf, null)
+})
+
+test('transitions 列（SPA软导航度量方案 F3）：reportOptional——无 transition 不进缺省列集，显式指定仍可用；buildRows 出可读结论', () => {
+  assert.equal(availableKeys('summary').includes('transitions'), false)
+  const noTrReport = { flow: 'a', pass: true }
+  assert.equal(availableKeys('summary', noTrReport).includes('transitions'), false)
+  const trReport = {
+    flow: 'a', pass: true,
+    transitions: [{ stepIndex: 1, trigger: '#route-btn', settle: { selector: '.settings-panel' }, settleMs: 268 }],
+  }
+  assert.equal(availableKeys('summary', trReport).includes('transitions'), true)
+  const explicit = resolveColumns(['flow', 'transitions'], 'summary')
+  assert.equal(explicit.ok, true)
+  assert.equal(buildRows(trReport, 'summary')[0].cells.transitions, '1 次过渡全达标')
+  const violated = {
+    flow: 'a', pass: false,
+    transitions: [
+      { stepIndex: 1, trigger: '#route-btn', settle: { selector: '.s' }, settleMs: 268 },
+      { stepIndex: 3, trigger: '#nav', settle: { quietMs: 500 }, settleMs: 2400, budget: 2000, violation: { budget: 2000, actual: 2400 } },
+    ],
+  }
+  assert.equal(buildRows(violated, 'summary')[0].cells.transitions, '超标 1/2（#3 settleMs=2400>2000）')
+  assert.equal(buildRows(noTrReport, 'summary')[0].cells.transitions, null)
+})
