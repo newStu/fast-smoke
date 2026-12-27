@@ -13,6 +13,8 @@ import { SmokeError } from '../../errors.cjs'
 import { redactUrl } from '../../lib/network.cjs'
 import { perfSpecOf, throttleSpecOf, buildPerfInitScript, collectPerfInPage, collectInteractionRawInPage, interactionMetricsOf, budgetViolationsOf } from '../../perf/metrics.cjs'
 import C from '../../constants.cjs'
+import type { Page } from 'playwright-core'
+import type { StepContext, TransitionStep, PerfNavigation, TransitionEntry, PerfMetrics, NetworkStateSnapshot, ProgressProbeResult, PerfInteraction, PerfReportMaterial, SmokeExecutor, ThrottleSpec } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
 import { delay, timeoutOf, wrap, frameSpecOf, frameTimeoutOf, resolveFrameHandle, locatorOf } from './shared.cjs'
 import { describeTarget } from './selectorEngine.cjs'
@@ -22,7 +24,7 @@ import { describeTarget } from './selectorEngine.cjs'
  * 首个 goto 前调用一次生效、跨导航持续（CDP 会话跟随 page）。作用于真实网络层——mock 的
  * route.fulfill 不经网络不受影响（弱网 + mock 可组合）。仅 Chromium 线可用（本执行器两条线都是）。
  */
-export async function applyThrottleConditions(page: any, spec: any): Promise<void> {
+export async function applyThrottleConditions(page: Page, spec: ThrottleSpec): Promise<void> {
   const session = await page.context().newCDPSession(page)
   await session.send('Network.emulateNetworkConditions', {
     offline: spec.offline === true,
@@ -49,7 +51,7 @@ export function initPerfAndThrottle(rt: ExecutorRuntime): void {
   rt.perfClockDistorted = false
   // 工厂保持同步（runFlow 的 executorFactory 不 await），注入 promise 记下、首个 goto 前等它落定
   rt.perfInitReady = rt.perfSpec
-    ? Promise.resolve(rt.page.addInitScript(buildPerfInitScript())).catch(() => { /* 注入失败按无 perf 数据处理 */ })
+    ? (async () => { await rt.page.addInitScript(buildPerfInitScript()) })().catch(() => { /* 注入失败按无 perf 数据处理 */ })
     : null
 
   rt.throttleSpec = throttleSpecOf(rt.flow)
@@ -69,13 +71,13 @@ export function initPerfAndThrottle(rt: ExecutorRuntime): void {
  * goto 完成后的 perf 采集（perf 方案 F1/F2）：page.evaluate 采一次；超预算按功能失败
  * 判到本 goto 步（reason 'perf-budget' + violations 明细，exit 1 不新增退出码）。采集失败不拦导航。
  */
-export async function collectPerfAfterGoto(rt: ExecutorRuntime, url: string, ctx: any): Promise<void> {
+export async function collectPerfAfterGoto(rt: ExecutorRuntime, url: string, ctx: StepContext): Promise<void> {
   if (!rt.perfSpec) return
   const page = rt.page
   const stepIndex = ctx && typeof ctx.stepIndex === 'number' ? ctx.stepIndex : null
-  let metrics: any = null
-  try { metrics = await page.evaluate(collectPerfInPage, rt.perfSpec.slowestTopN) } catch (_err) { /* 采集失败不拦导航 */ }
-  if (metrics) {
+  const first: PerfMetrics | null = await page.evaluate(collectPerfInPage, rt.perfSpec.slowestTopN).catch(() => null)
+  if (first) {
+    let metrics: PerfMetrics = first
     // paint 补采（perf 方案 F1 勘误，2026-12-25 真机抓出）：脚本渲染的 SPA 首屏常在 load
     // 之后才绘制（Electron 内嵌 SPA 真机实测 FCP=load+512ms），load 返回即刻采集 fcp/lcp 为 null。
     // nav timing 取自 navigation entry 不受等待影响；补采取最新一份（资源汇总略更完整）。
@@ -83,13 +85,13 @@ export async function collectPerfAfterGoto(rt: ExecutorRuntime, url: string, ctx
     while ((metrics.fcpMs === null || metrics.lcpMs === null) && Date.now() < paintDeadline) {
       await delay(100)
       try {
-        const latest = await page.evaluate(collectPerfInPage, rt.perfSpec.slowestTopN)
+        const latest: PerfMetrics | null = await page.evaluate(collectPerfInPage, rt.perfSpec.slowestTopN)
         if (latest) metrics = latest
       } catch (_err) { break }
     }
     if (metrics.clockDistorted === true) rt.perfClockDistorted = true
     const violations = budgetViolationsOf(metrics, rt.perfSpec.budget)
-    const nav: any = {
+    const nav: PerfNavigation = {
       stepIndex,
       url: redactUrl(url),
       ttfbMs: metrics.ttfbMs,
@@ -125,8 +127,8 @@ async function waitForQuiet(rt: ExecutorRuntime, quietMs: number, deadlineMs: nu
   let lastMutations: number | null = null
   let lastNetActivity: number | null = null
   for (;;) {
-    let probe: any = null
-    let net: any = null
+    let probe: ProgressProbeResult | null = null
+    let net: NetworkStateSnapshot | null = null
     try { probe = await rt.executor.progressProbe() } catch (_err) { probe = null }
     try { net = await rt.executor.getNetworkState() } catch (_err) { net = null }
     const now = Date.now()
@@ -149,7 +151,7 @@ async function waitForQuiet(rt: ExecutorRuntime, quietMs: number, deadlineMs: nu
   }
 }
 
-export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
+export function perfMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'transition' | 'getPerf' | 'getTransitions'> {
   return {
     /**
      * transition（SPA软导航度量方案 F2）：显式圈定一次软导航 / 交互过渡——
@@ -158,7 +160,7 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
      * settle 永不满足 → transition-settle-timeout；budget 超标该步 fail（reason 'transition-budget'，exit 1）；
      * page.clock 假时钟接管 performance.now → settleMs 失真，budget 跳过 + clockDistorted 标注（沿 perf 口径）。
      */
-    async transition(op: any, ctx: any): Promise<string> {
+    async transition(op: TransitionStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.waitTimeout, ctx)
       const settle = op.settle && typeof op.settle === 'object' ? op.settle : {}
       const stepIndex = ctx && typeof ctx.stepIndex === 'number' ? ctx.stepIndex : null
@@ -180,10 +182,11 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
           const remaining = Math.max(1, deadline - Date.now())
           try {
             await (frame ? frame.locator(settle.selector) : rt.page.locator(settle.selector)).waitFor({ state: 'visible', timeout: remaining })
-          } catch (err: any) {
+          } catch (err: unknown) {
+            const e = err as { message?: string }
             throw new SmokeError(
               'transition-settle-timeout',
-              'transition settle.selector 等待超时（' + remaining + 'ms）: ' + settle.selector + ' 未出现；' + (err && err.message ? err.message : err),
+              'transition settle.selector 等待超时（' + remaining + 'ms）: ' + settle.selector + ' 未出现；' + (e && e.message ? e.message : String(err)),
               { target: op.target },
             )
           }
@@ -201,7 +204,7 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
         const t1 = await rt.page.evaluate(() => performance.now())
         settleMs = Math.round(t1 - t0)
       } catch (_err) { /* 页面已关等极端场景按未测得处理 */ }
-      const entry: any = {
+      const entry: TransitionEntry = {
         stepIndex,
         trigger: describeTarget(op.target, op.index),
         settle: {
@@ -214,7 +217,7 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
       if (budget !== null) entry.budget = budget
       if (clockDistorted) { entry.clockDistorted = true; rt.transitionClockDistorted = true }
       const violated = budget !== null && settleMs !== null && !clockDistorted && settleMs > budget
-      if (violated) entry.violation = { budget, actual: settleMs }
+      if (violated) entry.violation = { budget, actual: settleMs as number }
       rt.transitionEntries.push(entry)
       if (violated) {
         throw new SmokeError(
@@ -232,13 +235,13 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
      * 整个 run 没记录到任何 FCP 时 interaction 置 null——Electron 离屏窗口不产出渲染帧，
      * layout-shift / event timing 永远无样本（V1 paint 勘误同源），不能把「无渲染」当成「无抖动」报 0。
      */
-    async getPerf(): Promise<any | null> {
+    async getPerf(): Promise<PerfReportMaterial | null> {
       if (!rt.perfSpec) return null
-      let interaction: any = null
+      let interaction: PerfInteraction | null = null
       try {
         interaction = interactionMetricsOf(await rt.page.evaluate(collectInteractionRawInPage))
       } catch (_err) { /* 采集失败按未采到处理 */ }
-      if (interaction && !rt.perfNavigations.some((nav: any) => nav.fcpMs !== null)) interaction = null
+      if (interaction && !rt.perfNavigations.some((nav: PerfNavigation) => nav.fcpMs !== null)) interaction = null
       return {
         navigations: rt.perfNavigations.slice(),
         clockDistorted: rt.perfClockDistorted,
@@ -247,7 +250,7 @@ export function perfMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** SPA 软导航素材（方案 F3；可选能力不在 EXECUTOR_METHODS 必需清单里，无 transition 返回 null）。 */
-    getTransitions(): any | null {
+    getTransitions(): { transitions: TransitionEntry[]; clockDistorted: boolean } | null {
       if (!rt.transitionEntries.length) return null
       return { transitions: rt.transitionEntries.slice(), clockDistorted: rt.transitionClockDistorted }
     },

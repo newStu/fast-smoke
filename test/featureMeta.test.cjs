@@ -34,10 +34,10 @@ test('featureMeta：扫 flows 根目录与需求子目录 *.feature.json → flo
     { name: '派发框', slug: 'dispatch', group: 'dispatch', flows: ['dispatch/composer'] },
   ])
   const withHref = featureMapForProject(root, { hrefFor: (feature, html) => html })
-  assert.deepEqual(withHref.get('mcp-view'), { name: 'MCP管理页', href: 'MCP管理页.feature.html' })
-  assert.deepEqual(withHref.get('dispatch/composer'), { name: '派发框', href: 'dispatch/dispatch.feature.html' })
+  assert.deepEqual(withHref.get('mcp-view'), { name: 'MCP管理页', id: 'mcp', href: 'MCP管理页.feature.html' })
+  assert.deepEqual(withHref.get('dispatch/composer'), { name: '派发框', id: 'dispatch/dispatch', href: 'dispatch/dispatch.feature.html' })
   const noHref = featureMapForProject(root)
-  assert.deepEqual(noHref.get('mcp-registry'), { name: 'MCP管理页', href: null })
+  assert.deepEqual(noHref.get('mcp-registry'), { name: 'MCP管理页', id: 'mcp', href: null })
 
   // dashboard collectEntries：报告条目带所属功能 + 汇聚后的功能报告链接（仅当 feature.html 存在）
   writeJson(path.join(root, 'smoke-out', 'mcp-view.json'), {

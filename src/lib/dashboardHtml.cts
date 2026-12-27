@@ -12,20 +12,45 @@
 
 import { escapeHtml, fmtMs, flowDescriptionOf } from './reportHtml.cjs'
 import { netChainSummary } from '../netassert/reportSection.cjs'
+import { isManageableFlowId } from './dashboardSources.cjs'
+
+import type { ReportLike } from './reportHtml.cjs'
+import type { FlowFeatureInfo } from './featureMeta.cjs'
+
+export interface DashboardEntry {
+  project?: string
+  flow?: string
+  report: ReportLike
+  mtimeMs?: number
+  reportHref?: string | null
+  manageable?: boolean
+  feature?: FlowFeatureInfo | null
+}
+type RunRow = ReturnType<typeof runOf>
+type GroupRow = RunRow & { _featureStart?: boolean; _featureCount?: number; _featureSteps?: number }
+type FailRow = ReturnType<typeof envFailOf>
+type ProjectStats = { ops: ReturnType<typeof computeOps>; slow: ReturnType<typeof computeSlow> }
+type View = ProjectStats & { key: string; runs: RunRow[]; projects: string[]; fails: FailRow[] }
 
 /** 报告 JSON → 看板单条运行行（纯函数；t 取报告文件 mtime，报告自身无时间戳字段）。 */
-function runOf(entry: any): any {
+function flowOf(entry: DashboardEntry): string {
+  return entry.flow || entry.report?.flow || ''
+}
+
+function runOf(entry: DashboardEntry, rowIndex = 0) {
   const report = entry.report || {}
-  const flow = report.flow || entry.flow || ''
-  const stepList: any[] = Array.isArray(report.steps) ? report.steps : []
+  const flow = flowOf(entry)
+  const stepList = Array.isArray(report.steps) ? report.steps : []
   // F5 数据档计数（use 溯源记录过 X/N 档；无 use 记录 null → 行渲染零变化）
-  const useSteps: any[] = stepList.filter((s: any) => s && s.use)
+  const useSteps = stepList.filter((s) => s && s.use)
   const datasets = useSteps.length
-    ? { total: useSteps.length, passed: useSteps.filter((s: any) => s.ok === true).length }
+    ? { total: useSteps.length, passed: useSteps.filter((s) => s.ok === true).length }
     : null
   return {
     p: entry.project || '',
     flow,
+    rowKey: String(rowIndex),
+    manageable: entry.manageable !== false && isManageableFlowId(flow),
     mode: report.mode || 'batch',
     steps: stepList.length,
     datasets,
@@ -36,6 +61,7 @@ function runOf(entry: any): any {
     href: typeof entry.reportHref === 'string' && entry.reportHref ? entry.reportHref : null,
     // 所属功能（scripts/flows/*.feature.json）：列表按功能分组，组头链到功能级报告详情
     feature: entry.feature && typeof entry.feature.name === 'string' ? entry.feature.name : '',
+    featureId: entry.feature?.id || entry.feature?.name || '',
     featureHref: entry.feature && typeof entry.feature.href === 'string' && entry.feature.href ? entry.feature.href : null,
     // 用例说明（flow 的 expected）：运行明细在 flow 名下方显示，回答「这条在测什么」；旧报告无字段为空
     expected: typeof report.expected === 'string' ? report.expected : '',
@@ -46,7 +72,7 @@ function runOf(entry: any): any {
     // 网络断言跟随各自运行行（V3 R3/R13：不在看板顶部堆全局网络表）
     netChain: report.requestSequence ? netChainSummary(report.requestSequence, 5) : '',
     // 步骤明细（看板点选单个运行行 → 在下方替换步骤表；带失败步 reason / expected / actual）
-    stepDetails: stepList.map((s: any) => ({
+    stepDetails: stepList.map((s) => ({
       index: s.index,
       phase: s.phase || '',
       op: s.op || '',
@@ -61,18 +87,18 @@ function runOf(entry: any): any {
 }
 
 /** env:true 的说明行：环境挡板 + 未通过预检清单。 */
-function envFailOf(entry: any, run: any): any {
-  const checks: Array<[string, boolean, string]> = (entry.report.envChecks || []).map((c: any) => [c.check, !!c.ok, c.hint || ''])
+function envFailOf(entry: DashboardEntry, run: RunRow) {
+  const checks: Array<[string, boolean, string]> = (entry.report.envChecks || []).map((c) => [c.check, !!c.ok, c.hint || ''])
   const failed = checks.filter((c) => !c[1]).map((c) => c[0])
   const note = '环境挡板：流程未执行（0 步退出）' + (failed.length ? '——未通过：' + failed.join('；') : '')
   return { project: run.p, flow: run.flow, t: run.t, note, checks }
 }
 
 /** 功能失败的说明行：失败步 + reason / expected / actual。 */
-function stepFailOf(entry: any, run: any): any {
+function stepFailOf(entry: DashboardEntry, run: RunRow) {
   const report = entry.report
   const idx = report.failedStep
-  const step = Array.isArray(report.steps) ? report.steps.find((s: any) => s.index === idx) : null
+  const step = Array.isArray(report.steps) ? report.steps.find((s) => s.index === idx) : null
   const bits = ['失败于 #' + (idx === null || idx === undefined ? '?' : idx) + '（' + (step ? step.op : '?') + '）']
   if (step && step.reason) bits.push('reason=' + step.reason)
   if (step && step.expected !== undefined) bits.push('expected=' + JSON.stringify(step.expected))
@@ -85,7 +111,7 @@ const SLOW_TOP = 8
 const RUNS_PAGE_SIZE = 8
 
 /** op 分布：给定报告条目列表的 steps[] 计数，降序（同数按名稳定）。 */
-function computeOps(entries: any[]): Array<[string, number]> {
+function computeOps(entries: DashboardEntry[]): Array<[string, number]> {
   const opCount = new Map<string, number>()
   for (const entry of entries) {
     for (const step of (entry.report && entry.report.steps) || []) {
@@ -97,7 +123,7 @@ function computeOps(entries: any[]): Array<[string, number]> {
 }
 
 /** 最慢步骤（未截断）：[label, project, flow, ms] 按 ms 降序。 */
-function computeSlow(entries: any[]): Array<[string, string, string, number]> {
+function computeSlow(entries: DashboardEntry[]): Array<[string, string, string, number]> {
   const slow: Array<[string, string, string, number]> = []
   for (const entry of entries) {
     for (const step of (entry.report && entry.report.steps) || []) {
@@ -105,7 +131,7 @@ function computeSlow(entries: any[]): Array<[string, string, string, number]> {
       slow.push([
         `${step.op || '?'} #${step.index}`,
         entry.project || '(未知项目)',
-        entry.report.flow || entry.flow || '',
+        flowOf(entry),
         step.ms,
       ])
     }
@@ -119,9 +145,9 @@ function computeSlow(entries: any[]): Array<[string, string, string, number]> {
  * 返回 { updated, projects, runs, ops, slow, fails, byProject }；runs 同项目内按时间新→旧。
  * byProject 给项目筛选提供各项目的 op 分布 / 最慢步骤（按项目独立聚合，不是全局 top 截断后的子集）。
  */
-function aggregateDashboardData(entries: any, opts: { now?: string } = {}): any {
-  const list: any[] = Array.isArray(entries) ? entries : []
-  const runs: any[] = list.map(runOf)
+function aggregateDashboardData(entries: DashboardEntry[], opts: { now?: string } = {}) {
+  const list: DashboardEntry[] = Array.isArray(entries) ? entries : []
+  const runs: RunRow[] = list.map(runOf)
   // 项目按首次出现顺序去重（看板按项目分组）
   const projects: string[] = []
   for (const run of runs) if (run.p && !projects.includes(run.p)) projects.push(run.p)
@@ -138,15 +164,15 @@ function aggregateDashboardData(entries: any, opts: { now?: string } = {}): any 
   // 最慢步骤：跨报告取前 N（label = op #index）
   const slow = computeSlow(list).slice(0, SLOW_TOP)
   // 未通过 / 挡板：env 报告带完整 envChecks；功能失败带失败步明细
-  const fails: any[] = []
+  const fails: FailRow[] = []
   for (const entry of list) {
     const report = entry.report || {}
     if (report.pass) continue
-    const run = runs.find((r) => r.flow === (report.flow || entry.flow || '') && r.p === (entry.project || '(未知项目)')) || runOf(entry)
+    const run = runOf(entry)
     fails.push(report.env ? envFailOf(entry, run) : stepFailOf(entry, run))
   }
   // 项目维度切片（筛选视图用）：ops / slow 各自独立聚合
-  const byProject: Record<string, any> = {}
+  const byProject: Record<string, ProjectStats> = {}
   for (const p of projects) {
     const es = list.filter((entry) => (entry.project || '(未知项目)') === p)
     byProject[p] = {
@@ -513,8 +539,8 @@ __RENDER_MARKDOWN__
     var sdEl = document.getElementById('stepData');
     if (sdEl) stepData = JSON.parse(sdEl.textContent || '{}');
   } catch (e) { stepData = {}; }
-  function renderStepPanel(td, project, flow, href) {
-    var steps = (stepData[project] && stepData[project][flow]) || [];
+  function renderStepPanel(td, project, flow, rowKey, href) {
+    var steps = (stepData[project] && stepData[project][rowKey]) || [];
     var rowsHtml = '';
     if (!steps.length) {
       rowsHtml = '<tr><td colspan="7" class="empty">该报告没有步骤记录。</td></tr>';
@@ -564,9 +590,9 @@ __RENDER_MARKDOWN__
     row.appendChild(td);
     tr.parentNode.insertBefore(row, tr.nextSibling);
     var hrefEl = tr.querySelector('a.more');
-    renderStepPanel(td, tr.getAttribute('data-project') || '', tr.getAttribute('data-flow') || '', hrefEl ? hrefEl.getAttribute('href') : '');
+    renderStepPanel(td, tr.getAttribute('data-project') || '', tr.getAttribute('data-flow') || '', tr.getAttribute('data-run-key') || '', hrefEl ? hrefEl.getAttribute('href') : '');
   });
-  if (!/^https?:$/.test(location.protocol)) return;
+  if (document.body.hasAttribute('data-read-only') || !/^https?:$/.test(location.protocol)) return;
   var tk = '';
   try {
     if (window.parent && window.parent !== window && window.parent.__agentConsoleToken) {
@@ -620,7 +646,7 @@ __RENDER_MARKDOWN__
     if (btn.classList.contains('del-btn')) {
       var project = btn.getAttribute('data-project') || '';
       var flow = btn.getAttribute('data-flow') || '';
-      if (!window.confirm('删除 ' + project + ' / ' + flow + ' 的冒烟报告源（smoke-out 下该 flow 的报告与产物目录）？')) return;
+      if (!window.confirm('删除 ' + project + ' / ' + flow + ' 的冒烟报告源（该场景全部报告版本及产物目录）？')) return;
       btn.disabled = true; setStatus('删除中…');
       try {
         var dr = await api('api/report?project=' + encodeURIComponent(project) + '&flow=' + encodeURIComponent(flow), { method: 'DELETE' });
@@ -681,34 +707,34 @@ function barRow(label: string, value: number, maxValue: number, fmtVal: (v: numb
       <div class="val mono">${escapeHtml(fmtVal(value))}</div></div>`
 }
 
-function badgeFor(run: any): string {
+function badgeFor(run: RunRow): string {
   if (run.env) return '<span class="badge bad">✕ 环境挡板</span>'
   return run.pass ? '<span class="badge good">✓ 通过</span>' : '<span class="badge bad">✕ 失败</span>'
 }
 
 /** 运行明细展示顺序：同项目内所属功能的运行连续成组（放在该功能首次出现的位置），未归功能的行保持原顺序。 */
-function groupRunsByFeature(runs: any[]): any[] {
-  const out: any[] = []
+function groupRunsByFeature(runs: RunRow[]): GroupRow[] {
+  const out: GroupRow[] = []
   const emitted = new Set<string>()
   for (const run of runs) {
     if (!run.feature) { out.push(run); continue }
-    const key = run.p + '::' + run.feature
+    const key = JSON.stringify([run.p, run.featureId])
     if (emitted.has(key)) continue
     emitted.add(key)
-    const members = runs.filter((x: any) => x.p === run.p && x.feature === run.feature)
-    out.push({ ...members[0], _featureStart: true, _featureCount: members.length, _featureSteps: members.reduce((s: number, x: any) => s + x.steps, 0) })
+    const members = runs.filter((x) => x.p === run.p && x.featureId === run.featureId)
+    out.push({ ...members[0], _featureStart: true, _featureCount: members.length, _featureSteps: members.reduce((s: number, x) => s + x.steps, 0) })
     for (let i = 1; i < members.length; i += 1) out.push(members[i])
   }
   return out
 }
 
 /** 视图内四块内容（tiles / 运行明细 / 三张图 / 未通过）——「全部」与各项目视图共用。 */
-function renderViewContent(view: any, first: boolean, emptyHint?: string): string {
-  const runs: any[] = view.runs
-  const totalSteps = runs.reduce((s: number, r: any) => s + r.steps, 0)
-  const totalMs = runs.reduce((s: number, r: any) => s + r.ms, 0)
-  const passN = runs.filter((r: any) => r.pass).length
-  const envN = runs.filter((r: any) => r.env).length
+function renderViewContent(view: View, first: boolean, emptyHint?: string): string {
+  const runs: RunRow[] = view.runs
+  const totalSteps = runs.reduce((s: number, r) => s + r.steps, 0)
+  const totalMs = runs.reduce((s: number, r) => s + r.ms, 0)
+  const passN = runs.filter((r) => r.pass).length
+  const envN = runs.filter((r) => r.env).length
   const id = (name: string) => (first ? ` id="${name}"` : '')
 
   const tiles = `<div class="tiles"${id('tiles')}>${[
@@ -736,17 +762,17 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
         lastFeature = null
       }
       if (r.p !== lastP) {
-        const rs = runs.filter((x: any) => x.p === r.p)
-        cur.push(`<tr class="group"><td colspan="8">${escapeHtml(r.p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, x: any) => s + x.steps, 0)}</td></tr>`)
+        const rs = runs.filter((x) => x.p === r.p)
+        cur.push(`<tr class="group"><td colspan="8">${escapeHtml(r.p)} · ${rs.length} 条 · 步骤 ${rs.reduce((s: number, x) => s + x.steps, 0)}</td></tr>`)
         lastP = r.p
         lastFeature = null
       }
-      if (r.feature && lastFeature !== r.feature) {
-        const countN = r._featureCount != null ? r._featureCount : runs.filter((x: any) => x.p === r.p && x.feature === r.feature).length
-        const stepsN = r._featureSteps != null ? r._featureSteps : 0
+      if (r.feature && lastFeature !== r.featureId) {
+        const countN = r._featureCount != null ? r._featureCount : runs.filter((x) => x.p === r.p && x.featureId === r.featureId).length
+        const stepsN = r._featureSteps != null ? r._featureSteps : runs.filter(x => x.p === r.p && x.featureId === r.featureId).reduce((sum, x) => sum + x.steps, 0)
         const fLink = r.featureHref ? ` <a class="more" href="${escapeHtml(r.featureHref)}">功能报告↗</a>` : ''
-        cur.push(`<tr class="group feature-group" data-feature="${escapeHtml(r.feature)}"><td colspan="8">功能：${escapeHtml(r.feature)} · ${countN} 条 · 步骤 ${stepsN}${fLink}</td></tr>`)
-        lastFeature = r.feature
+        cur.push(`<tr class="group feature-group" data-feature="${escapeHtml(r.feature)}" data-feature-id="${escapeHtml(r.featureId)}"><td colspan="8">功能：${escapeHtml(r.feature)} · ${countN} 条 · 步骤 ${stepsN}${fLink}</td></tr>`)
+        lastFeature = r.featureId
       } else if (!r.feature) {
         lastFeature = null
       }
@@ -760,11 +786,11 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
         ? ` <span class="badge">${(r.types || []).map((t: string) => escapeHtml(t)).join(' / ')}</span>` : ''
       const datasetChip = r.datasets && r.datasets.total
         ? ` <span class="badge" title="数据档（use 溯源逐档跑）">档 ${r.datasets.passed}/${r.datasets.total}</span>` : ''
-      cur.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" title="点击查看步骤明细">
+      cur.push(`<tr class="run-row" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}" data-run-key="${escapeHtml(r.rowKey)}" title="点击查看步骤明细">
     <td class="mono">${escapeHtml(r.flow)}${typeChips}${datasetChip}${link}${netChain}</td>${descCell}<td>${escapeHtml(r.mode)}</td>
     <td>${badgeFor(r)}</td>
     <td class="num mono">${r.steps}</td><td class="num mono">${escapeHtml(fmtMs(r.ms))}</td><td class="mono">${escapeHtml(fmtTime(r.t))}</td>
-    <td class="col-actions"><button type="button" class="act-btn del-btn" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}">删除</button></td></tr>`)
+    <td class="col-actions"><button type="button" class="act-btn del-btn" data-project="${escapeHtml(r.p)}" data-flow="${escapeHtml(r.flow)}"${r.manageable ? '' : ' disabled title="报告路径不唯一或不符合管理 ID 约定，仅可查看"'}>删除</button></td></tr>`)
       count += 1
     }
     if (cur.length) runPages.push(cur.join(''))
@@ -790,21 +816,21 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
 
   // 耗时图：秒；环境挡板 0 步退出无意义（ms 极小）→ 仅保留 ms>1000 的 env 行（同模板口径）
   const durData = runs
-    .filter((r: any) => !r.env || r.ms > 1000)
-    .map((r: any) => ({ label: `${r.flow} · ${r.p}`, sec: r.ms / 1000, tip: `${r.flow}（${r.p}）：${fmtSec(r.ms / 1000)}` }))
-    .sort((a: any, b: any) => b.sec - a.sec)
-  const durMax = Math.max(0, ...durData.map((d: any) => d.sec))
+    .filter((r) => !r.env || r.ms > 1000)
+    .map((r) => ({ label: `${r.flow} · ${r.p}`, sec: r.ms / 1000, tip: `${r.flow}（${r.p}）：${fmtSec(r.ms / 1000)}` }))
+    .sort((a, b) => b.sec - a.sec)
+  const durMax = Math.max(0, ...durData.map((d) => d.sec))
   const durHtml = durData.length
-    ? durData.map((d: any) => barRow(d.label, d.sec, durMax, fmtSec, d.tip)).join('')
+    ? durData.map((d) => barRow(d.label, d.sec, durMax, fmtSec, d.tip)).join('')
     : '<p class="empty">暂无数据。</p>'
 
-  const ops: any[] = view.ops || []
+  const ops: ProjectStats["ops"] = view.ops || []
   const opMax = Math.max(0, ...ops.map((d) => d[1]))
   const opHtml = ops.length
     ? ops.map((d) => barRow(d[0], d[1], opMax, (v: number) => String(v), d[0])).join('')
     : '<p class="empty">暂无数据。</p>'
 
-  const slow: any[] = view.slow || []
+  const slow: ProjectStats["slow"] = view.slow || []
   const slowMax = Math.max(0, ...slow.map((d) => d[3]))
   const slowHtml = slow.length
     ? slow.map((d) => {
@@ -813,9 +839,9 @@ function renderViewContent(view: any, first: boolean, emptyHint?: string): strin
     }).join('')
     : '<p class="empty">暂无数据。</p>'
 
-  const fails: any[] = view.fails || []
+  const fails: FailRow[] = view.fails || []
   const failHtml = fails.length
-    ? '<div class="failgrid">' + fails.map((f: any) => `
+    ? '<div class="failgrid">' + fails.map((f) => `
   <div class="failcard${(f.checks || []).length ? ' rich' : ''}" data-project="${escapeHtml(f.project)}">
     <p class="fail-title"><span class="mono">${escapeHtml(f.project)} / ${escapeHtml(f.flow)}</span> · ${escapeHtml(fmtTime(f.t))}</p>
     <p class="fail-note">${escapeHtml(f.note)}</p>
@@ -838,6 +864,7 @@ export interface DashboardRenderOptions {
   title?: string
   sub?: string
   extraHtml?: string
+  readOnly?: boolean
 }
 
 /**
@@ -846,10 +873,10 @@ export interface DashboardRenderOptions {
  * opts.title（缺省「冒烟数据看板」）/ opts.sub（缺省副标题文案）/ opts.extraHtml（可信 HTML，追加在末尾板块之后）：
  *   MCP 本机报告页服务复用本渲染器做「报告列表首页」时用（title 带项目名、extraHtml 放功能级报告链接）。
  */
-function renderDashboardHtml(data: any, opts: DashboardRenderOptions = {}): string {
-  const runs: any[] = data.runs || []
+function renderDashboardHtml(data: ReturnType<typeof aggregateDashboardData>, opts: DashboardRenderOptions = {}): string {
+  const runs: RunRow[] = data.runs || []
   const projects: string[] = data.projects || []
-  const fails: any[] = data.fails || []
+  const fails: FailRow[] = data.fails || []
   const heading = opts.title ? String(opts.title) : '冒烟数据看板'
   const subText = opts.sub !== undefined
     ? String(opts.sub)
@@ -858,17 +885,17 @@ function renderDashboardHtml(data: any, opts: DashboardRenderOptions = {}): stri
   const extraHtml = typeof opts.extraHtml === 'string' ? opts.extraHtml : ''
 
   // 视图：「全部项目」+ 每个项目各一份（仅多项目时生成项目视图）；筛选只切 hidden
-  const views: any[] = [{ key: '__all__', runs, projects, ops: data.ops || [], slow: data.slow || [], fails }]
+  const views: View[] = [{ key: '__all__', runs, projects, ops: data.ops || [], slow: data.slow || [], fails }]
   if (projects.length > 1) {
     for (const p of projects) {
       const bp = (data.byProject && data.byProject[p]) || {}
       views.push({
         key: p,
-        runs: runs.filter((r: any) => r.p === p),
+        runs: runs.filter((r) => r.p === p),
         projects: [p],
         ops: bp.ops || [],
         slow: bp.slow || [],
-        fails: fails.filter((f: any) => f.project === p),
+        fails: fails.filter((f) => f.project === p),
       })
     }
   }
@@ -877,7 +904,7 @@ function renderDashboardHtml(data: any, opts: DashboardRenderOptions = {}): stri
     ? `<div class="filterbar" id="projectFilter" role="group" aria-label="项目筛选">
     <span class="filter-label">项目筛选</span>
     <button type="button" class="filter-chip active" data-project-filter="__all__" aria-pressed="true">全部项目 <span class="count">${runs.length}</span></button>
-    ${projects.map((p) => `<button type="button" class="filter-chip" data-project-filter="${escapeHtml(p)}" aria-pressed="false">${escapeHtml(p)} <span class="count">${runs.filter((r: any) => r.p === p).length}</span></button>`).join('\n    ')}
+    ${projects.map((p) => `<button type="button" class="filter-chip" data-project-filter="${escapeHtml(p)}" aria-pressed="false">${escapeHtml(p)} <span class="count">${runs.filter((r) => r.p === p).length}</span></button>`).join('\n    ')}
   </div>`
     : ''
 
@@ -886,10 +913,10 @@ ${renderViewContent(v, idx === 0, opts.emptyHint)}
 </div>`).join('\n')
 
   // 步骤明细数据：按项目 → flow 内嵌 JSON（< 转义防 </script> 逃逸）
-  const stepData: Record<string, any> = {}
+  const stepData: Record<string, Record<string, RunRow["stepDetails"]>> = Object.create(null)
   for (const r of runs) {
-    if (!stepData[r.p]) stepData[r.p] = {}
-    stepData[r.p][r.flow] = r.stepDetails || []
+    if (!stepData[r.p]) stepData[r.p] = Object.create(null)
+    stepData[r.p][r.rowKey] = r.stepDetails || []
   }
   const stepDataJson = JSON.stringify(stepData).replace(/</g, '\\u003c')
   const manageJs = MANAGE_JS.replace('__RENDER_MARKDOWN__', renderMarkdown.toString())
@@ -903,7 +930,7 @@ ${renderViewContent(v, idx === 0, opts.emptyHint)}
 <script>${THEME_JS}</script>
 <style>${STYLE}</style>
 </head>
-<body>
+<body${opts.readOnly ? ' data-read-only' : ''}>
 <div class="wrap">
   <h1>${escapeHtml(heading)}</h1>
   <p class="sub" id="sub">${sub}</p>

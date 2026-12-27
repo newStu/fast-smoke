@@ -4,6 +4,22 @@
 
 Full usage reference. For a quick start see [README](../README.en.md).
 
+## Why it is worth adopting (the QA-hours ledger)
+
+Estimated from real daily use in a multi-project repository (3 frontend projects, 71 flows); the basis is stated per row — these are not lab benchmarks:
+
+| Testing scenario | Manual only | With fast-smoke | Plus AI | Savings (fast-smoke + AI) |
+| --- | --- | --- | --- | --- |
+| Single-feature acceptance (first time) | 30–70 min of clicking + screenshot bookkeeping | 20–50 min writing the flow, one-time investment | AI drafts the flow and self-checks selectors with `--dry-run`; human sets expectations and judges | **More than half** |
+| Single-feature acceptance (from the second on) | 30–70 min, from scratch every time | 2–10 min batch run + reading the report | Update expectations and re-run; AI pre-judges the report | **85–95%** |
+| Regression (dozens of feature surfaces) | 1–2 days — so expensive it usually doesn't happen | `--repeat 3` unattended for tens of minutes | AI reads the report and concludes; human signs off | **90%+ — and it flips regression from "never done" to "run after every change"** |
+| Flaky / environment triage | Reproduce by hand, over and over | `envChecks` up front + failure diagnostics in one package | AI reads the diagnostics / `--trace` and proposes the fix | Two thirds or more |
+| Test reports / screenshot evidence | 5–15 min of manual assembly | Report generated automatically | AI pre-judges `final.png` and the report; human confirms | Near zero |
+
+Weighted by a typical QA workload mix (regression ~40% / acceptance ~30% / reporting ~15% / exploration & communication ~15%): **50–65% of execution hours saved**, shifting into test design and exploratory testing — one person does the execution work of two.
+
+AI only touches the writing and the reading (bundled `smoke-flow` skill or MCP): drafting flows, judging reports — the execution loop never enters the model, so re-runs cost 0 tokens. It cannot replace testing judgment: what to test, where the edges are, what blocks a release. What it replaces is clicking the same page for the thirtieth time.
+
 ## Install & setup
 
 **Requirements**: Node ≥ 18 (22 LTS recommended) + Edge installed (ships with Windows; on macOS install Edge or set `SMOKE_RUNNER_CHANNEL=chrome`).
@@ -30,7 +46,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --adapter scripts/smoke-adapter.cj
 node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 ```
 
-Event stream JSONL goes to stdout, summary to stderr; reports / screenshots / events land in `<cwd>/smoke-out/` (one requirement per folder: `scripts/flows/<requirement-slug>/<flow>.json` → `smoke-out/<requirement-slug>/<flow>/`; flows at the flows root are temporary → `smoke-out/tmp/<flow>/`, same below).
+Event stream JSONL goes to stdout, summary to stderr; reports / screenshots / events land in `<cwd>/smoke-out/` (one requirement per folder: `scripts/flows/<requirement-slug>/<flow>.json` → `smoke-out/<requirement-slug>/<flow>/`; flows at the flows root are temporary → `smoke-out/tmp/<flow>/`, same below). **The flow's source location declares its ownership**: each flow folder keeps report JSON `<name>.json`, `<name>.report.html`, `<name>.live.jsonl`, `final.png` and screenshots / trace / video; flows using `apiCapture` / `apiAssert` also keep API contract docs `<name>.api.json` + `<name>.api.html`; `--report-name` only changes the base name inside the folder (legacy flat and V1 one-page-per-folder artifacts stay readable).
 
 | Option | Description |
 | --- | --- |
@@ -133,6 +149,8 @@ Omitting `frame` keeps main-frame behavior unchanged; failure diagnostics carry 
 }
 ```
 
+**API contract doc (auto-produced by flows with apiCapture / apiAssert, even on failure)**: condenses the first run's real traffic into a self-contained "what the frontend sent / what the backend returned" page — every field is colored 🟢 asserted / 🟠 not asserted / 🔴 mismatched / ⚪ non-JSON·binary (the coloring means "covered by assertions", not "consumed by the frontend"), sensitive headers are masked in the header table, small bodies (≤1 MiB) embed a JSON tree while large bodies only show size / type with a link to the raw files under `traffic/run-<n>/` inside the flow's artifact folder (≥100 MiB marked huge). `<name>.api.json` is the machine-readable version of the same content (same folder) — when triaging a contract failure, have the AI read it before the raw traffic; the report list server / MCP `pageBaseUrl` statically serve `smoke-out/`, so the HTML opens directly.
+
 ## Step library (`*.steps.json`)
 
 Developers publish reusable nodes with dependencies and parameter defaults; flows only compose them with `{ "use": "step-name" }`.
@@ -189,6 +207,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 ```
 
 - Reachability is probed first (V3 R9): limited backoff retries (3 attempts) before failing — transient blips no longer fail immediately; a failing `envChecks` hint classifies the error (DNS / connection refused / connect timeout / TLS / gateway 5xx, with the attempt count); when you know the environment is fine, `--skip-preflight` hard-skips the probe (report carries the skip marker). Still unreachable / 5xx after retries → exit `2`, not a feature failure.
+- `--url` must not carry a query / fragment: if present it is stripped, keeping only origin+path as the join base (avoids corrupting joins against flow `path` / `url` values that carry their own query), with a single "stripped" notice on stderr (showing only the stripped URL, never the original query).
 - Header-based auth (V3 R8): `--header "Authorization: Bearer xxx"` (repeatable) injects browser-context headers; values stay on the command line and in Playwright — reports / logs record names only.
 - All V1 features work on the remote line: `--dry-run` / `mock` / `--trace` / `--repeat` / `--report`.
 
@@ -262,7 +281,7 @@ node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 
 Feature manifest: `{ "kind":"smoke-feature", "version":1, "name":"Feature", "description":"what this feature smoke verifies (shown under the feature title)", "points":[ { "file":"<flow>", "title":"Point", "desc":"what is tested / verified (shown in the table)", "fix":"fix note", "pending":"pending item" } ], "pending":[], "issues":[], "fixes":[] }` (`description` and per-point `fix` / `pending` are optional). **Requirement ownership = flows directory structure**: keep the manifest and its flows in one requirement subfolder `scripts/flows/<slug>/` (English slug; Chinese `name` becomes the report title) — the feature report is written to `smoke-out/<slug>/<slug>.feature.html` at the same level as the flow folders (same-level relative detail links); flows at the flows root are temporary smokes (artifacts under `smoke-out/tmp/`). The acceptance table has "expected result / problems / fix status / pending" columns (expected result = the flow expected goal text + a checks N/N summary, "—" when none; issues auto-extracted + manifest notes, no need to scroll to the bottom sections), clicking a point row switches the steps / checks panel below it, and "View details" opens the single report with `?from=` so its back button returns to this feature detail. **Always spell out the smoke details**: flow `description` (which page/feature + actions + what is verified), `expected` + multiple `expectedChecks` when a goal exists, and feature `description` / point `desc`.
 
-**Report list server**: `npx smoke-report [--cwd <project-root>] [--port N]` starts a read-only loopback static server over `<cwd>/smoke-out/`; open the printed URL in a browser for the dashboard-style report list (`/`, with each flow's `expected` description and links to single reports / screenshots / videos); Ctrl+C to stop. Shares the same implementation as the MCP `pageBaseUrl` (`src/mcp/reportServer.cts`).
+**Report list server**: `npx smoke-report [--cwd <project-root>] [--port N]` starts a read-only loopback static server over `<cwd>/smoke-out/`; open the printed URL in a browser for the dashboard-style report list (`/`, with a "content intro" column per flow — `description` → `expected` → first `log` / step-summary fallback — and links to single reports / screenshots / videos); Ctrl+C to stop. Shares the same implementation as the MCP `pageBaseUrl` (`src/mcp/reportServer.cts`). Without a server, generate a static dashboard via `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` and open `dashboard.html`, or open a single `smoke-out/<flow>/<name>.report.html`.
 
 **Data-table export (delivery / summary)**: `npm run smoke -- <flow> --report --report-style data-table` produces one clean data table (same `.report.html`) — the **copy dialog** (the "copy" button: check columns + drag-reorder → confirm → the table HTML goes straight to the clipboard, paste as a ready table; affects this copy only, never the page view or its memory), plus the column manager ("columns" menu: hide / reorder / rename; state remembered across opens) and plain browser select-all both still work. **Dual artifacts cross-linked** (V2): the table page gets a "full report" button and the full report's topbar gets a "▦ 数据表" button — each `--report` run always writes both styles. Row mode `--report-rows detail|summary`; default columns via `--report-columns flow,pass,durationMs` or the project `scripts/report-export.json`:
 

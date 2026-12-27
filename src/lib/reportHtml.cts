@@ -13,6 +13,11 @@
  */
 
 import { renderNetworkSectionHtml, netChainSummary } from '../netassert/reportSection.cjs'
+import type { RunReport, StepRecord, EnvCheckItem, ConsoleErrorEntry, DiagnosticsFrame, PerfNavigation, ReportPerfBlock, BudgetViolation } from '../types/internal.cjs'
+
+/** 渲染层视角的 report.json（RunReport 编译期面）：调用方多为 JSON 解析边界，字段可缺，运行时按 undefined 兜底。 */
+export type ReportLike = Partial<RunReport>
+
 
 function escapeHtml(value: unknown): string {
   return String(value == null ? '' : value)
@@ -33,7 +38,7 @@ function fmtMs(ms: unknown): string {
   return n >= 60000 ? (n / 60000).toFixed(1) + ' min' : n >= 1000 ? (n / 1000).toFixed(1) + ' s' : n + ' ms'
 }
 
-function resultBadge(report: any): string {
+function resultBadge(report: ReportLike): string {
   if (report.env) return '<span class="badge bad">✕ 环境挡板</span>'
   return report.pass ? '<span class="badge good">✓ 通过</span>' : '<span class="badge bad">✕ 失败</span>'
 }
@@ -41,7 +46,7 @@ function resultBadge(report: any): string {
 export type ReportVerdict = 'pass' | 'fail' | 'unknown'
 
 /** 用例判定：pass 确定成功 / fail 确定失败 / unknown 无法识别（环境未执行、dry-run 分诊、运行被停止）。 */
-function reportVerdict(report: any): ReportVerdict {
+function reportVerdict(report: ReportLike | null | undefined): ReportVerdict {
   if (!report || typeof report !== 'object') return 'unknown'
   if (report.env === true) return 'unknown'
   if (report.mode === 'dry-run') return 'unknown'
@@ -51,7 +56,7 @@ function reportVerdict(report: any): ReportVerdict {
   return 'unknown'
 }
 
-function verdictBanner(report: any): string {
+function verdictBanner(report: ReportLike): string {
   const verdict = reportVerdict(report)
   const meta = {
     pass: { mark: '✓', label: '通过', desc: '步骤与用例预期结果检查全部满足，确定成功' },
@@ -383,7 +388,7 @@ function lightboxMarkup(): string {
  * frames[]（每个 frame 的 URL、可见性、元素摘要、目标命中）折叠进 <details>，点开展开。
  * 纯函数：node --test 直测；无 snapshot 或无内容时返回空串。
  */
-function renderFailureDiagnostics(step: any): string {
+function renderFailureDiagnostics(step: StepRecord | null | undefined): string {
   const snap = step && step.snapshot
   if (!snap || typeof snap !== 'object') return ''
   const rows: string[] = []
@@ -393,16 +398,16 @@ function renderFailureDiagnostics(step: any): string {
   ].filter(Boolean)
   if (meta.length) rows.push('<div class="detail">' + escapeHtml(meta.join(' · ')) + '</div>')
   if (Array.isArray(snap.requestsTail) && snap.requestsTail.length) {
-    const lines = snap.requestsTail.map((r: any) =>
-      (r && r.method ? r.method : 'GET') + ' ' + (r && r.url ? r.url : '') + ' ' + (r && r.status != null ? r.status : '…'))
+    const lines = snap.requestsTail.map((r: Record<string, unknown>) =>
+      ((r && r.method ? r.method : 'GET') as string) + ' ' + ((r && r.url ? r.url : '') as string) + ' ' + ((r && r.status != null ? r.status : '…') as string | number))
     rows.push('<div class="detail">请求尾部：<br>' + lines.map((line: string) => escapeHtml(line)).join('<br>') + '</div>')
   }
   if (Array.isArray(snap.consoleErrors) && snap.consoleErrors.length) {
-    const lines = snap.consoleErrors.map((c: any) => (c && c.text ? c.text : String(c)))
+    const lines = snap.consoleErrors.map((c: ConsoleErrorEntry) => (c && c.text ? c.text : String(c)))
     rows.push('<div class="detail">console：<br>' + lines.map((line: string) => escapeHtml(line)).join('<br>') + '</div>')
   }
   if (Array.isArray(snap.frames) && snap.frames.length) {
-    const frameBlocks = snap.frames.map((f: any, i: number) => {
+    const frameBlocks = snap.frames.map((f: DiagnosticsFrame, i: number) => {
       const head = (f.main ? '[主 frame] ' : '') + (f.name ? f.name + ' ' : '') + (f.url || '(no url)')
       const state = [
         f.visible ? '可见' : '不可见',
@@ -422,7 +427,7 @@ function renderFailureDiagnostics(step: any): string {
 }
 
 /** 步骤明细行（失败步带 reason / expected / actual + 可展开失败现场诊断）。 */
-function stepRow(step: any): string {
+function stepRow(step: StepRecord): string {
   // F5 溯源标注：use 展开产出的步骤在 detail 前带节点来源（probe 节点带配方 id；手写步骤零变化）
   const provenanceNote = step.use
     ? '<div class="detail">' + (step.useMeta && step.useMeta.probe && step.useMeta.probe.recipeId
@@ -450,7 +455,7 @@ function stepRow(step: any): string {
 }
 
 export interface ReportPanelBundle {
-  report: any
+  report: ReportLike
   images?: Record<string, string>
   videoSrc?: string | null
 }
@@ -479,12 +484,13 @@ const SCENARIO_LABELS: Record<string, string> = {
   'parameterized': '参数化复用',
 }
 
-function scenarioTypesOf(report: any): string[] {
-  return Array.isArray(report && report.scenarioTypes) ? report.scenarioTypes.map(String) : []
+function scenarioTypesOf(report: ReportLike): string[] {
+  // TS 不穿透 `report &&` 复合守卫收窄 report.scenarioTypes，这里窄断言补齐（运行时 Array.isArray 守卫不变）
+  return Array.isArray(report && report.scenarioTypes) ? (report.scenarioTypes as string[]).map(String) : []
 }
 
 /** 场景类型 chips（V3 R14）：无 scenarioTypes 返回空串（旧报告零变化）。 */
-function renderScenarioChips(report: any): string {
+function renderScenarioChips(report: ReportLike): string {
   const types = scenarioTypesOf(report)
   if (!types.length) return ''
   return '<div class="scenario-chips">' + types.map((t) =>
@@ -495,14 +501,14 @@ function renderScenarioChips(report: any): string {
  * 按场景类型提炼展示要点（V3 R14）：每类最多一行，数据缺失就跳过；无 scenarioTypes 返回空串。
  * 纯函数：node --test 直测；渲染字段全部来自报告既有数据，不引入新 IO。
  */
-function renderScenarioHighlights(report: any): string {
+function renderScenarioHighlights(report: ReportLike): string {
   const types = scenarioTypesOf(report)
   if (!types.length) return ''
-  const steps: any[] = Array.isArray(report.steps) ? report.steps : []
-  const seq = report.requestSequence && typeof report.requestSequence === 'object' ? report.requestSequence : null
-  const countSteps = (pred: (s: any) => boolean) => steps.filter(pred).length
+  const steps: StepRecord[] = Array.isArray(report.steps) ? report.steps : []
+  const seq = report.requestSequence && typeof report.requestSequence === 'object' ? (report.requestSequence) : null
+  const countSteps = (pred: (s: StepRecord) => boolean) => steps.filter(pred).length
   const failedNetChecks = seq && Array.isArray(seq.checks)
-    ? seq.checks.filter((c: any) => !c.ok).length : 0
+    ? seq.checks.filter((c) => !c.ok).length : 0
   const lines: string[] = []
   for (const type of types) {
     if (type === 'request-order') {
@@ -545,19 +551,19 @@ function renderScenarioHighlights(report: any): string {
  * budget 判定（interaction.violations 红标）。interaction 为 null（离屏无渲染帧 / 采集失败）渲染
  * null 注记；旧 V1 报告无 interaction 键不渲染子块（旧产物零变化）。
  */
-function renderInteractionHtml(perf: any, budget: any): string {
+function renderInteractionHtml(perf: ReportPerfBlock, budget: Record<string, number> | null): string {
   const it = perf ? perf.interaction : undefined
   if (it === undefined) return ''
   if (it === null || typeof it !== 'object') {
     return '<div class="perf-nav" data-perf-interaction="0"><div class="perf-nav-head"><span>交互性能</span>' +
       '<span class="detail">未采到：离屏窗口无渲染帧（Electron 线）或页面采集失败；无真实交互时 INP 为「—」属预期</span></div></div>'
   }
-  const violations: any[] = Array.isArray(it.violations) ? it.violations : []
-  const badSet = new Set(violations.map((v: any) => v.metric))
-  const cells: Array<[string, string, any, string]> = [
+  const violations: BudgetViolation[] = Array.isArray(it.violations) ? it.violations : []
+  const badSet = new Set(violations.map((v) => v.metric))
+  const cells: Array<[string, string, number | null, string]> = [
     ['CLS', 'cls', it.cls, ''],
     ['INP', 'inpMs', it.inpMs, 'ms'],
-    ['长任务', 'longTasks', it.longTasks, '次'],
+    ['长任务', 'longTasks', it.longTasks ?? null, '次'],
   ]
   const cellsHtml = cells.map(([label, key, value, unit]) => {
     const shown = typeof value === 'number'
@@ -576,7 +582,7 @@ function renderInteractionHtml(perf: any, budget: any): string {
     : (itBudgeted ? '<span class="badge good">✓ 达标</span>' : '')
   const violationList = violations.length
     ? '<div class="net-violations">' + violations
-        .map((v: any) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
+        .map((v) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
     : ''
   return '<div class="perf-nav' + (violations.length ? ' bad' : '') + '" data-perf-interaction="1">' +
     '<div class="perf-nav-head"><span>交互性能</span><span class="note">CLS 求和口径（无输入布局抖动）；INP 为事件耗时 p75 近似（需真实交互才有样本）</span>' + verdict + '</div>' +
@@ -588,7 +594,7 @@ function renderInteractionHtml(perf: any, budget: any): string {
  * 资源数 / 体积）+ 预算判定 ✓ / ✗（超标项红标）+ 最慢资源 topN 小表 + 交互性能子块；
  * 顶部近似体积 / 假时钟 / 节流档位注记。无 perf 的旧报告不渲染（形状零变化）；纯函数 node --test 直测。
  */
-function renderPerfSectionHtml(report: any): string {
+function renderPerfSectionHtml(report: ReportLike): string {
   const perf = report && report.perf
   if (!perf || !Array.isArray(perf.navigations) || !perf.navigations.length) return ''
   const budget = perf.budget && typeof perf.budget === 'object' ? perf.budget : null
@@ -597,13 +603,13 @@ function renderPerfSectionHtml(report: any): string {
   if (throttleText) notes.push('节流仿真：<span class="mono">' + escapeHtml(throttleText) + '</span>（CDP 网络层仿真，mock fulfill 响应不经网络不受影响）')
   if (perf.transferKBApprox) notes.push('体积为近似口径：跨域资源与 mock fulfill 响应不外泄 transferSize，transferKB 偏小仅供参考')
   if (perf.clockDistorted) notes.push('检测到假时钟（page.clock）：performance.now 被接管，加载指标数值失真、budget 判定仅供参考')
-  const metricCells: Array<[string, string, string]> = [
+  const metricCells: Array<[string, keyof PerfNavigation, string]> = [
     ['TTFB', 'ttfbMs', 'ms'], ['FCP', 'fcpMs', 'ms'], ['DCL', 'dclMs', 'ms'], ['LCP', 'lcpMs', 'ms'],
     ['load', 'loadMs', 'ms'], ['资源数', 'resourceCount', ''], ['体积', 'transferKB', 'KB'],
   ]
-  const navCards = perf.navigations.map((nav: any) => {
-    const violations: any[] = Array.isArray(nav.violations) ? nav.violations : []
-    const badSet = new Set(violations.map((v: any) => v.metric))
+  const navCards = perf.navigations.map((nav) => {
+    const violations: BudgetViolation[] = Array.isArray(nav.violations) ? nav.violations : []
+    const badSet = new Set(violations.map((v) => v.metric))
     const cells = metricCells.map(([label, key, unit]) => {
       const value = nav[key]
       const shown = typeof value === 'number'
@@ -621,12 +627,12 @@ function renderPerfSectionHtml(report: any): string {
       : (budget ? '<span class="badge good">✓ 达标</span>' : '')
     const violationList = violations.length
       ? '<div class="net-violations">' + violations
-          .map((v: any) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
+          .map((v) => escapeHtml(v.metric + '：' + v.actual + ' > budget ' + v.budget)).join('<br>') + '</div>'
       : ''
     const slowest = Array.isArray(nav.slowest) && nav.slowest.length
       ? '<details class="perf-slow"><summary>最慢资源 top' + nav.slowest.length + '</summary>' +
         '<div class="tablebox"><table class="net-table"><thead><tr><th>URL</th><th>耗时</th><th>体积</th><th>类型</th></tr></thead><tbody>' +
-        nav.slowest.map((r: any) =>
+        nav.slowest.map((r) =>
           '<tr><td class="detail mono">' + escapeHtml(r && r.url ? r.url : '') + '</td>' +
           '<td class="mono">' + escapeHtml(r && r.ms != null ? r.ms + ' ms' : '—') + '</td>' +
           '<td class="mono">' + escapeHtml(r && r.kb != null ? r.kb + ' KB' : '—') + '</td>' +
@@ -648,10 +654,10 @@ function renderPerfSectionHtml(report: any): string {
  * settle 条件 / budget ✓ / ✗（超标红标 actual > budget）；假时钟失真条目带注记。
  * 无 transitions 的旧报告不渲染（形状零变化）；纯函数 node --test 直测。
  */
-function renderTransitionsSectionHtml(report: any): string {
+function renderTransitionsSectionHtml(report: ReportLike): string {
   const items = report && Array.isArray(report.transitions) ? report.transitions : []
   if (!items.length) return ''
-  const rows = items.map((item: any) => {
+  const rows = items.map((item) => {
     const settleParts: string[] = []
     if (item.settle && item.settle.quietMs !== undefined) settleParts.push('quietMs ' + item.settle.quietMs)
     if (item.settle && item.settle.selector) settleParts.push('selector ' + item.settle.selector)
@@ -687,13 +693,13 @@ function clipText(text: unknown, max = DESC_MAX_LEN): string {
 }
 
 /** 自动摘要（无显式 description / expected 时回退）：首条 log 步骤文案 → 场景类型 + op 分布。 */
-function autoDescriptionOf(report: any): string {
+function autoDescriptionOf(report: ReportLike): string {
   if (!report || typeof report !== 'object') return ''
-  const steps: any[] = Array.isArray(report.steps) ? report.steps : []
+  const steps: StepRecord[] = Array.isArray(report.steps) ? report.steps : []
   const looksLikeMetric = (s: string): boolean => /=\{/.test(s) || /^[[{]/.test(s.trim())
   const logs = steps
-    .filter((s: any) => s && s.op === 'log' && typeof s.detail === 'string' && s.detail.trim() && !looksLikeMetric(s.detail))
-    .map((s: any) => clipText(s.detail))
+    .filter((s) => s && s.op === 'log' && typeof s.detail === 'string' && s.detail.trim() && !looksLikeMetric(s.detail))
+    .map((s) => clipText(s.detail))
   if (logs.length) return logs.slice(0, 2).join('；')
   const types = scenarioTypesOf(report)
   const opCount = new Map<string, number>()
@@ -709,7 +715,7 @@ function autoDescriptionOf(report: any): string {
 }
 
 /** 报告内容介绍（列表 / 详情共用）：显式 description → expected → 自动摘要。 */
-function flowDescriptionOf(report: any): string {
+function flowDescriptionOf(report: ReportLike): string {
   if (!report || typeof report !== 'object') return ''
   if (typeof report.description === 'string' && report.description.trim()) return report.description.trim()
   if (typeof report.expected === 'string' && report.expected.trim()) return report.expected.trim()
@@ -728,7 +734,7 @@ function renderCheckIntroHtml(): string {
 }
 
 /** 用例预期结果表（有目标时带「是否通过」列；无检查项时给单行说明 + 整体按步骤结果判定）。 */
-function renderExpectedSection(report: any, expectedSteps: any[], expectedPass: boolean | null): string {
+function renderExpectedSection(report: ReportLike, expectedSteps: StepRecord[], expectedPass: boolean | null): string {
   const expectedText = typeof report.expected === 'string' ? report.expected.trim() : ''
   const hasExpected = !!expectedText || expectedSteps.length > 0
   if (!hasExpected) return ''
@@ -778,7 +784,7 @@ function renderExpectedSection(report: any, expectedSteps: any[], expectedPass: 
 }
 
 /** 节流档位可读文案（perf V2 F-A）：档位名 + 展开 CDP 参数 + CPU 倍率，meta 行与性能板块注记共用。 */
-function throttleTextOf(throttle: any): string {
+function throttleTextOf(throttle: ReportLike["throttle"]): string {
   if (!throttle || typeof throttle !== 'object') return ''
   const netParts: string[] = []
   if (typeof throttle.latency === 'number') netParts.push('延迟 ' + throttle.latency + 'ms')
@@ -791,7 +797,7 @@ function throttleTextOf(throttle: any): string {
   return [text, cpuPart].filter(Boolean).join(' · ')
 }
 
-function renderMetaLine(report: any, generatedAt?: string): string {
+function renderMetaLine(report: ReportLike, generatedAt?: string): string {
   const throttleText = throttleTextOf(report.throttle)
   return '<p class="meta"><span>来源：<span class="mono">fast-smoke</span> ' + escapeHtml(report.mode || 'batch') + '</span>' +
     '<span>目标：<span class="mono">' + escapeHtml(report.target == null ? '-' : report.target) + '</span></span>' +
@@ -803,7 +809,7 @@ function renderMetaLine(report: any, generatedAt?: string): string {
     '</p>'
 }
 
-function renderChipsLine(report: any, steps: any[], failedStep: any): string {
+function renderChipsLine(report: ReportLike, steps: StepRecord[], failedStep: number | null | undefined): string {
   const chips = [
     '<span class="chip">场景 <span class="mono">' + escapeHtml(report.flow || '') + '</span></span>',
     '<span class="chip">步骤 <span class="mono">' + steps.length + '</span></span>',
@@ -821,15 +827,15 @@ function renderChipsLine(report: any, steps: any[], failedStep: any): string {
  * 判定语义零变化（一档挂即 flow fail）；无 use 记录的 flow 返回空串（渲染零变化）。
  * 纯函数：node --test 直测。
  */
-function renderUseDataSetSummary(steps: any[]): string {
-  const groups = new Map<string, any[]>()
+function renderUseDataSetSummary(steps: StepRecord[]): string {
+  const groups = new Map<string, StepRecord[]>()
   for (const step of steps || []) {
     if (!step || !step.use) continue
     if (!groups.has(step.use)) groups.set(step.use, [])
     groups.get(step.use)!.push(step)
   }
   if (!groups.size) return ''
-  const paramsSummary = (params: any): string => {
+  const paramsSummary = (params: Record<string, unknown> | undefined): string => {
     if (!params || typeof params !== 'object') return ''
     return Object.keys(params).map((key) => {
       const value = String(params[key] == null ? '' : params[key])
@@ -876,11 +882,11 @@ export interface ReportDetailBodyOptions {
  * 单份报告的详情面板内容（meta / chips / 介绍 / 判定 / 检查项 / 网络断言 / 环境清单 / 步骤明细 / 待确定点）。
  * 单场景详情页、同 flow 多报告页与功能级报告页共用（外层包裹由调用方决定，含 hidden / data-* 属性）。
  */
-function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {}): string {
+function renderReportDetailBody(report: ReportLike, opts: ReportDetailBodyOptions = {}): string {
   const r = report || {}
-  const steps: any[] = Array.isArray(r.steps) ? r.steps : []
-  const expectedSteps = steps.filter((s: any) => s && s.phase === 'expected')
-  const expectedPass = expectedSteps.length ? expectedSteps.every((s: any) => s.ok === true) : null
+  const steps: StepRecord[] = Array.isArray(r.steps) ? r.steps : []
+  const expectedSteps = steps.filter((s) => s && s.phase === 'expected')
+  const expectedPass = expectedSteps.length ? expectedSteps.every((s) => s.ok === true) : null
   const failedStep = r.failedStep === undefined || r.failedStep === null ? null : r.failedStep
   const stepsTable = steps.length
     ? renderUseDataSetSummary(steps) +
@@ -890,7 +896,7 @@ function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {})
   const envSection = r.env && Array.isArray(r.envChecks) && r.envChecks.length
     ? '<section><h2>环境预检清单 <span class="note">任一项未通过即未启动流程</span></h2><div class="tablebox"><table>' +
       '<thead><tr><th>检查项</th><th>结果</th><th>提示</th></tr></thead><tbody>' +
-      r.envChecks.map((c: any) => '<tr><td>' + escapeHtml(c.check) + '</td><td>' +
+      r.envChecks.map((c) => '<tr><td>' + escapeHtml(c.check) + '</td><td>' +
         (c.ok ? '<span class="badge good">✓</span>' : '<span class="badge bad">✕</span>') + '</td><td><div class="detail">' +
         escapeHtml(c.hint || '') + '</div></td></tr>').join('') +
       '</tbody></table></div></section>'
@@ -933,7 +939,7 @@ function renderReportDetailBody(report: any, opts: ReportDetailBodyOptions = {})
     '<section><h2>待确定点</h2><ul class="pending">' + pendingList + '</ul></section>'
 }
 
-function renderRunReportHtml(report: any, opts: RenderRunReportOptions = {}): string {
+function renderRunReportHtml(report: ReportLike, opts: RenderRunReportOptions = {}): string {
   const rawBundles: ReportPanelBundle[] = Array.isArray(opts.reports) && opts.reports.length
     ? opts.reports.filter((b) => b && b.report)
     : [{ report, images: opts.images || {}, videoSrc: opts.videoSrc === undefined ? null : opts.videoSrc }]
@@ -965,7 +971,7 @@ function renderRunReportHtml(report: any, opts: RenderRunReportOptions = {}): st
     const shots: Array<{ rel: string; uri: string | null }> = (Array.isArray(r.screenshots) ? r.screenshots : [])
       .filter((rel: string) => safeImageDataUri(images[rel]))
       .map((rel: string) => ({ rel, uri: safeImageDataUri(images[rel]) }))
-    const steps: any[] = Array.isArray(r.steps) ? r.steps : []
+    const steps: StepRecord[] = Array.isArray(r.steps) ? r.steps : []
     const failedStep = r.failedStep === undefined || r.failedStep === null ? null : r.failedStep
     const active = i === selectedIdx
 

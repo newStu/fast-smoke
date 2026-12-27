@@ -33,13 +33,13 @@ const report = (overrides = {}) => ({
 
 test('aggregateDashboardData：runs 按项目分组、项目按首次出现排序、同项目按时间新→旧', () => {
   const data = aggregateDashboardData([
-    { project: 'agent-console', report: report({ flow: 'mcp-view', durationMs: 1000 }), mtimeMs: Date.UTC(2026, 11, 18, 8, 0) },
-    { project: 'learning-hub', report: report({ flow: 'boot-files', durationMs: 46000 }), mtimeMs: Date.UTC(2026, 11, 19, 9, 30) },
-    { project: 'learning-hub', report: report({ flow: 'search-basic', durationMs: 18000 }), mtimeMs: Date.UTC(2026, 11, 18, 7, 0) },
+    { project: 'demo-console', report: report({ flow: 'mcp-view', durationMs: 1000 }), mtimeMs: Date.UTC(2026, 11, 18, 8, 0) },
+    { project: 'demo-desktop', report: report({ flow: 'boot-files', durationMs: 46000 }), mtimeMs: Date.UTC(2026, 11, 19, 9, 30) },
+    { project: 'demo-desktop', report: report({ flow: 'search-basic', durationMs: 18000 }), mtimeMs: Date.UTC(2026, 11, 18, 7, 0) },
   ], { now: '2026-12-19T00:00:00.000Z' })
-  assert.deepEqual(data.projects, ['agent-console', 'learning-hub'])
+  assert.deepEqual(data.projects, ['demo-console', 'demo-desktop'])
   assert.deepEqual(data.runs.map((r) => `${r.p}/${r.flow}`), [
-    'agent-console/mcp-view', 'learning-hub/boot-files', 'learning-hub/search-basic',
+    'demo-console/mcp-view', 'demo-desktop/boot-files', 'demo-desktop/search-basic',
   ])
   const boot = data.runs[1]
   assert.equal(boot.steps, 3)
@@ -114,7 +114,7 @@ test('fmtTime：ISO → 北京时间 MM/DD HH:mm；空值与非法值给占位',
 
 test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', () => {
   const data = aggregateDashboardData([
-    { project: 'hub', report: report({ flow: 'boot-files', durationMs: 46198 }), mtimeMs: Date.UTC(2026, 11, 18, 17, 38), reportHref: '../learning-hub/smoke-out/boot-files.report.html' },
+    { project: 'hub', report: report({ flow: 'boot-files', durationMs: 46198 }), mtimeMs: Date.UTC(2026, 11, 18, 17, 38), reportHref: '../demo-desktop/smoke-out/boot-files.report.html' },
     { project: 'console', report: report({ flow: 'env-block', pass: false, env: true, steps: [], durationMs: 12, envChecks: [{ check: 'agent-service 在线', ok: false, hint: 'fetch failed' }] }) },
   ], { now: '2026-12-19T00:00:00.000Z' })
   const html = renderDashboardHtml(data)
@@ -124,7 +124,7 @@ test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', ()
   assert.match(html, /hub · 1 条 · 步骤 3/) // 项目分组行
   assert.match(html, /✓ 通过/)
   assert.match(html, /✕ 环境挡板/)
-  assert.match(html, /href="..\/learning-hub\/smoke-out\/boot-files\.report\.html"/) // 详情链接
+  assert.match(html, /href="..\/demo-desktop\/smoke-out\/boot-files\.report\.html"/) // 详情链接
   assert.match(html, /agent-service 在线/) // envChecks 名称
   assert.match(html, /fetch failed/) // envChecks hint
   assert.match(html, /id="durChart"/)
@@ -146,7 +146,7 @@ test('renderDashboardHtml：tiles / 分组表 / 图表 / 报告链接齐全', ()
   const sdM = /<script type="application\/json" id="stepData">([\s\S]*?)<\/script>/.exec(html)
   assert.ok(sdM)
   const sd = JSON.parse(sdM[1])
-  assert.deepEqual(sd.hub['boot-files'].map((s) => s.op), ['goto', 'assert', 'screenshot'])
+  assert.deepEqual(sd.hub[data.runs.find(r => r.p === 'hub' && r.flow === 'boot-files').rowKey].map((s) => s.op), ['goto', 'assert', 'screenshot'])
   assert.match(html, /api\/rebuild/)
   assert.match(html, /api\/report\?project=/)
   assert.match(html, /api\/summarize/)
@@ -390,8 +390,8 @@ test('dashboard：scenarioTypes 进运行行 badge；旧报告无该字段不渲
 
 test('renderDashboardHtml：运行明细在 flow 名下展示 expected 用例说明（转义；无 expected 的旧报告不渲染）', () => {
   const entries = [
-    { project: 'WeKnora', report: report({ flow: 'kb-detail-actions', expected: '详情页动作入口按"动作触发请求"的顺序工作：<script>alert(1)</script>' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 41) },
-    { project: 'WeKnora', report: report({ flow: 'old-flow' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 40) },
+    { project: 'demo-knowledge', report: report({ flow: 'kb-detail-actions', expected: '详情页动作入口按"动作触发请求"的顺序工作：<script>alert(1)</script>' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 41) },
+    { project: 'demo-knowledge', report: report({ flow: 'old-flow' }), mtimeMs: Date.UTC(2026, 11, 22, 7, 40) },
   ]
   const data = aggregateDashboardData(entries, { now: '2026-12-22T00:00:00.000Z' })
   assert.equal(data.runs.find((r) => r.flow === 'kb-detail-actions').expected.includes('动作触发请求'), true)

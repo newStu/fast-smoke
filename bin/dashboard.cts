@@ -14,8 +14,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { aggregateDashboardData, renderDashboardHtml } from '../src/lib/dashboardHtml.cjs'
+import { aggregateDashboardData, renderDashboardHtml, type DashboardEntry } from '../src/lib/dashboardHtml.cjs'
 import { featureMapForProject } from '../src/lib/featureMeta.cjs'
+import { collectDashboardSources, convergedReportRel, encodeReportRel, findFeatureReportRel, isManageableFlowId } from '../src/lib/dashboardSources.cjs'
 
 function parseArgs(argv: string[]): any {
   const parsed: any = { roots: null, out: null, help: false }
@@ -85,7 +86,50 @@ function copyPageFolder(srcDir: string, destDir: string): number {
   return count
 }
 
+/** 允许输出目录尚不存在，解析其最近存在的父目录后再补未创建的路径。 */
+function physicalPath(input: string): string {
+  const suffix: string[] = []
+  let cursor = path.resolve(input)
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor)
+    if (parent === cursor) throw new Error('无法确认输出路径：' + input)
+    suffix.unshift(path.basename(cursor))
+    cursor = parent
+  }
+  return path.join(fs.realpathSync(cursor), ...suffix)
+}
+
+function containsPath(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))
+}
+
+function validateOutput(roots: string[], outDir: string): void {
+  const out = physicalPath(outDir)
+  const reports = path.join(out, 'reports')
+  const reportsRoot = path.resolve(outDir, 'reports')
+  try {
+    if (fs.lstatSync(reportsRoot).isSymbolicLink() || physicalPath(reportsRoot) !== reports) {
+      throw new Error('拒绝链接形式的汇聚 reports 目录')
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+  const projects = new Set<string>()
+  for (const root of roots) {
+    const project = path.basename(path.resolve(root))
+    const key = process.platform === 'win32' ? project.toLowerCase() : project
+    if (projects.has(key)) throw new Error('多个项目同名，拒绝汇聚覆盖：' + project)
+    projects.add(key)
+    const source = physicalPath(path.join(root, 'smoke-out'))
+    if (containsPath(source, out) || containsPath(reports, source) || containsPath(source, reports)) {
+      throw new Error('看板输出不能覆盖或位于报告源 smoke-out 内：' + source)
+    }
+  }
+}
+
 function convergeArtifacts(roots: string[], outDir: string): number {
+  validateOutput(roots, outDir)
   const reportsRoot = path.join(outDir, 'reports')
   fs.rmSync(reportsRoot, { recursive: true, force: true })
   fs.mkdirSync(reportsRoot, { recursive: true })
@@ -107,87 +151,49 @@ function convergeArtifacts(roots: string[], outDir: string): number {
       // 旧平铺兼容（存量散件）
       const m = /^(.+?)\.(json|report\.html|feature\.html)$/.exec(item.name)
       if (!m) continue
-      const base = m[1]
       if (m[2] === 'json') {
         let report: any
         try { report = JSON.parse(fs.readFileSync(src, 'utf8')) } catch (_err) { continue }
         if (!report || report.kind !== 'smoke-report') continue
       }
-      const destDir = path.join(reportsRoot, project, base)
-      fs.mkdirSync(destDir, { recursive: true })
-      fs.copyFileSync(src, path.join(destDir, item.name))
+      const rel = convergedReportRel(smokeOut, item.name)
+      const dest = path.join(reportsRoot, project, ...rel.split('/'))
+      fs.mkdirSync(path.dirname(dest), { recursive: true })
+      fs.copyFileSync(src, dest)
       copied += 1
     }
   }
   return copied
 }
 
-/** 汇聚路径（报告根相对 POSIX）：reports/<项目>/<页面文件夹>/<文件>。 */
-function convergedHref(project: string, flow: string, file: string): string {
-  return ['reports', project, flow, file].map((seg) => encodeURIComponent(seg)).join('/')
+/** 始终从原始实体相对路径生成 href，先映射汇聚布局，再逐段编码。 */
+function convergedHref(project: string, smokeOut: string, rel: string): string {
+  return encodeReportRel('reports/' + project + '/' + convergedReportRel(smokeOut, rel))
 }
 
-/** 扫一个项目根的 smoke-out 报告（V2 需求两层 + V1 一页一夹 + V0 平铺兼容），按 *.feature.json 附功能归属。 */
-function collectEntries(root: string): any[] {
+/** 扫一个项目根的 smoke-out 报告，保留实体报告 ID 与实际汇聚路径。 */
+function collectEntries(root: string): DashboardEntry[] {
   const projectRoot = path.resolve(root)
   const project = path.basename(projectRoot)
   const smokeOut = path.join(projectRoot, 'smoke-out')
-  const entries: any[] = []
-  let files: string[]
-  try {
-    files = fs.readdirSync(smokeOut)
-  } catch (_err) {
-    return entries // 无 smoke-out = 该项目没跑过，聚合零条
-  }
   const featureMap = featureMapForProject(projectRoot, {
     hrefFor: (feature, htmlFile) => {
-      const nested = path.join(smokeOut, htmlFile.split('/').join(path.sep))
-      const flat = path.join(smokeOut, feature.name, feature.name + '.feature.html')
-      return fs.existsSync(nested) || fs.existsSync(flat)
-        ? convergedHref(project, htmlFile.replace(/\.feature\.html$/, ''), htmlFile)
-        : null
+      const rel = findFeatureReportRel(smokeOut, feature, htmlFile)
+      return rel ? convergedHref(project, smokeOut, rel) : null
     },
   })
-  const addFrom = (dirAbs: string, dirRel: string, file: string, flowName: string): void => {
-    const full = path.join(dirAbs, file)
-    let stat: fs.Stats
-    try { stat = fs.statSync(full) } catch (_err) { return }
-    if (!stat.isFile()) return
-    let report: any
-    try { report = JSON.parse(fs.readFileSync(full, 'utf8')) } catch (_err) { return }
-    if (!report || report.kind !== 'smoke-report') return
-    const segment = dirRel || flowName
-    const htmlFile = flowName.replace(/^.*\//, '') + '.report.html'
-    const reportHref = fs.existsSync(path.join(dirAbs, htmlFile))
-      ? convergedHref(project, segment, htmlFile)
-      : null
-    const feature = featureMap.get(flowName) || null
-    entries.push({ project, report, mtimeMs: stat.mtimeMs, flow: flowName, reportHref, ...(feature ? { feature } : {}) })
-  }
-  // V2 两层：<需求>/<flow>/<flow>.json；V1 一层：<flow>/<flow>.json；V0 根平铺
-  for (const name of files.sort()) {
-    const full = path.join(smokeOut, name)
-    let stat: fs.Stats
-    try { stat = fs.statSync(full) } catch (_err) { continue }
-    if (stat.isDirectory()) {
-      let inner: fs.Dirent[] = []
-      try { inner = fs.readdirSync(full, { withFileTypes: true }) } catch (_err) { continue }
-      for (const innerEntry of inner.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (innerEntry.isDirectory()) {
-          let deepest: string[] = []
-          try { deepest = fs.readdirSync(path.join(full, innerEntry.name)) } catch (_err) { continue }
-          for (const f of deepest.sort()) {
-            if (f.endsWith('.json')) addFrom(path.join(full, innerEntry.name), name + '/' + innerEntry.name, f, name + '/' + innerEntry.name.replace(/\.json$/, ''))
-          }
-          continue
-        }
-        if (innerEntry.isFile() && innerEntry.name.endsWith('.json')) addFrom(full, name, innerEntry.name, name)
-      }
-      continue
+  const sources = collectDashboardSources(smokeOut)
+  return sources.map(source => {
+    const feature = featureMap.get(source.flow)
+    // V0/V1 同名布局同时存在：旧单段删除请求不能区分二者，明确只读。
+    const ambiguous = sources.some(other => other.flow === source.flow && other.layout !== source.layout)
+    return {
+      project, report: source.report, mtimeMs: source.mtimeMs, flow: source.flow,
+      reportHref: source.reportRel ? convergedHref(project, smokeOut, source.reportRel) : null,
+      manageable: isManageableFlowId(source.flow) && !ambiguous,
+      ...(feature ? {feature} : {}),
     }
-    if (name.endsWith('.json') && stat.isFile()) addFrom(smokeOut, '', name, name.replace(/\.json$/, ''))
-  }
-  return entries
+  })
 }
 
 function main(argv: string[]): number {
@@ -224,7 +230,11 @@ function main(argv: string[]): number {
     return 1
   }
 
-  const entries: any[] = []
+  try { validateOutput(roots, outDir) } catch (err) {
+    process.stderr.write('[smoke-dashboard] ' + String(err instanceof Error ? err.message : err) + '\n')
+    return 1
+  }
+  const entries: DashboardEntry[] = []
   for (const root of roots) entries.push(...collectEntries(root))
   const data = aggregateDashboardData(entries, { now: new Date().toISOString() })
   const html = renderDashboardHtml(data, {

@@ -15,13 +15,25 @@ import { SmokeError } from '../../errors.cjs'
 import { resolveGotoUrl } from '../../lib/navigation.cjs'
 import { parseTargetSelector } from '../../lib/targetSelector.cjs'
 import { redactUrl } from '../../lib/network.cjs'
+import type { Frame } from 'playwright-core'
+import type { GotoStep, ClockInstallStep, ClockFastForwardStep, ClockRunForStep, ClockPauseAtStep, AddInitScriptStep, TargetedStepFields, TargetInspectResult, SetViewportStep, StepContext } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
+import type { SmokeExecutor, ClockLike } from '../../types/internal.cjs'
 import { errorMessage, timeoutOf, wrap, frameSpecOf, frameTimeoutOf, resolveFrameHandle, locatorOf } from './shared.cjs'
 import { collectPerfAfterGoto } from './perfBridge.cjs'
 
-export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
+/** 假时钟面收口：page.clock 不存在时抛 page-error（需要 playwright-core ≥ 1.45 且页面为 Chromium）。 */
+function clockApiOf(rt: ExecutorRuntime): ClockLike {
+  const clock = (rt.page as unknown as { clock?: ClockLike }).clock
+  if (!clock || typeof clock.install !== 'function') {
+    throw new SmokeError('page-error', '当前环境不支持 page.clock（需要 playwright-core ≥ 1.45 且页面为 Chromium）')
+  }
+  return clock
+}
+
+export function controlMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'goto' | 'clockApi' | 'clockInstall' | 'clockFastForward' | 'clockRunFor' | 'clockPauseAt' | 'clockResume' | 'addInitScript' | 'inspectTarget' | 'startTracing' | 'stopTracing' | 'setViewport' | 'currentUrl'> {
   return {
-    async goto(op: any, ctx: any): Promise<string> {
+    async goto(op: GotoStep, ctx: StepContext): Promise<string> {
       const url = resolveGotoUrl(op, {
         flowBaseUrl: ctx && ctx.flowBaseUrl,
         launchBaseUrl: rt.baseUrl,
@@ -51,45 +63,41 @@ export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
     // 被控对象：Date / Temporal.Now / setTimeout / setInterval / requestAnimationFrame / performance。
     // install 经 init-script 机制跨导航持续生效（实测）；sleep op 恒为真实时间（driver 侧等待）。
 
-    clockApi(): any {
-      const clock = (rt.page as any).clock
-      if (!clock || typeof clock.install !== 'function') {
-        throw new SmokeError('page-error', '当前环境不支持 page.clock（需要 playwright-core ≥ 1.45 且页面为 Chromium）')
-      }
-      return clock
+    clockApi(): ClockLike {
+      return clockApiOf(rt)
     },
 
-    async clockInstall(op: any): Promise<string> {
-      const options: any = {}
+    async clockInstall(op: ClockInstallStep): Promise<string> {
+      const options: { time?: number | string } = {}
       if (op.time !== undefined) options.time = op.time
-      await this.clockApi().install(options)
+      await clockApiOf(rt).install(options)
       return 'clockInstall' + (op.time !== undefined ? ' time=' + op.time : '')
     },
 
-    async clockFastForward(op: any): Promise<string> {
+    async clockFastForward(op: ClockFastForwardStep): Promise<string> {
       // fastForward 语义：跳时间窗、到期定时器最多触发一次（setInterval 一次调用只走一拍）
-      await this.clockApi().fastForward(op.ms)
+      await clockApiOf(rt).fastForward(op.ms)
       return 'clockFastForward ' + op.ms + 'ms'
     },
 
-    async clockRunFor(op: any): Promise<string> {
+    async clockRunFor(op: ClockRunForStep): Promise<string> {
       // runFor 语义：按真实耗时推进、过程中回调照常触发（轮询一拍一拍断言用这个）
-      await this.clockApi().runFor(op.ms)
+      await clockApiOf(rt).runFor(op.ms)
       return 'clockRunFor ' + op.ms + 'ms'
     },
 
-    async clockPauseAt(op: any): Promise<string> {
-      await this.clockApi().pauseAt(op.time)
+    async clockPauseAt(op: ClockPauseAtStep): Promise<string> {
+      await clockApiOf(rt).pauseAt(op.time)
       return 'clockPauseAt ' + op.time
     },
 
     async clockResume(): Promise<string> {
-      await this.clockApi().resume()
+      await clockApiOf(rt).resume()
       return 'clockResume'
     },
 
     /** addInitScript（V4 F4）：导航前主世界注入（page.addInitScript），goto 刷新不丢；js 内联 / file 相对 cwd 二选一。 */
-    async addInitScript(op: any, ctx: any): Promise<string> {
+    async addInitScript(op: AddInitScriptStep, ctx: StepContext): Promise<string> {
       let source: string
       if (op.js !== undefined) {
         source = String(op.js)
@@ -98,17 +106,18 @@ export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
         const abs = path.isAbsolute(String(op.file)) ? String(op.file) : path.resolve(base, String(op.file))
         try {
           source = fs.readFileSync(abs, 'utf8')
-        } catch (err: any) {
-          throw new SmokeError('page-error', 'addInitScript 脚本文件读取失败: ' + op.file + ' (' + (err && err.message ? err.message : err) + ')')
+        } catch (err: unknown) {
+          const e = err as { message?: string }
+          throw new SmokeError('page-error', 'addInitScript 脚本文件读取失败: ' + op.file + ' (' + (e && e.message ? e.message : String(err)) + ')')
         }
       }
       await rt.page.addInitScript(source)
       return 'addInitScript ' + (op.js !== undefined ? '(inline ' + source.length + ' chars)' : String(op.file))
     },
 
-    async inspectTarget(op: any, ctx: any): Promise<{ total: number; matched: number; visible: number }> {
+    async inspectTarget(op: TargetedStepFields, ctx?: StepContext): Promise<TargetInspectResult> {
       // dry-run 用（dryRunDispatch）：frame 解析失败返回 0 matches，交给三分判据走 pending / suspect
-      let frame: any
+      let frame: Frame | null = null
       try {
         frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       } catch (_err) {
@@ -116,9 +125,9 @@ export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
       }
       const parsed = parseTargetSelector(op.target)
       const base = frame ? frame.locator(parsed.selector) : rt.page.locator(parsed.selector)
-      let info: any
+      let info: { total: number; flags: boolean[] } | null = null
       try {
-        info = await base.evaluateAll((els: any[]) => {
+        info = await base.evaluateAll((els: Element[]) => {
           const flags = els.map((el) => {
             const rect = el.getBoundingClientRect()
             if (!(rect.width > 0 && rect.height > 0)) return false
@@ -130,8 +139,9 @@ export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
       } catch (err) {
         throw wrap(err, { target: op.target })
       }
-      const total = info.total || 0
-      const flags: boolean[] = info.flags || []
+      const data = info as { total: number; flags: boolean[] }
+      const total = data.total || 0
+      const flags: boolean[] = data.flags || []
       if (op.index !== undefined) {
         const exists = op.index >= 0 && op.index < total
         const visible = exists && flags[op.index] ? 1 : 0
@@ -160,7 +170,7 @@ export function controlMethods(rt: ExecutorRuntime): Record<string, any> {
       return fs.existsSync(absPath)
     },
 
-    async setViewport(op: any): Promise<string> {
+    async setViewport(op: SetViewportStep): Promise<string> {
       try {
         await rt.page.setViewportSize({ width: op.width, height: op.height })
       } catch (err) {

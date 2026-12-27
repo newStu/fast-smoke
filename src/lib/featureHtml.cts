@@ -10,16 +10,29 @@
 import { escapeHtml, safeImageDataUri, fmtMs, resultBadge, BACK_NAV_JS, THEME_JS, lightboxMarkup, LIGHTBOX_JS, renderScenarioChips, renderScenarioHighlights, renderReportDetailBody, renderCheckIntroHtml, REPORT_DETAIL_STYLE } from './reportHtml.cjs'
 import { netChainSummary } from '../netassert/reportSection.cjs'
 
+import type { ReportLike, ReportPanelBundle } from './reportHtml.cjs'
+
+interface FeatureDescription { name?: string; description?: string; issues?: string[]; pending?: string[]; fixes?: string[] }
+export interface FeatureEntry extends ReportPanelBundle {
+  file: string
+  title?: string
+  desc?: string
+  shotRel?: string | null
+  detailHref?: string | null
+  fix?: string | string[]
+  pending?: string | string[]
+}
+
 /** 从单场景报告提取「冒烟遇到的问题」条目（纯函数，供板块④）。 */
-function extractProblems(report: any): string[] {
+function extractProblems(report: ReportLike): string[] {
   const items: string[] = []
   const flow = report.flow || ''
   if (report.env) {
-    const failed = (report.envChecks || []).filter((c: any) => !c.ok).map((c: any) => c.check)
+    const failed = (report.envChecks || []).filter((c) => !c.ok).map((c) => c.check)
     items.push(`[${flow}] 环境挡板，流程未执行${failed.length ? '：' + failed.join('；') : ''}`)
   }
   if (report.failedStep !== undefined && report.failedStep !== null && !report.env) {
-    const step = (report.steps || []).find((s: any) => s.index === report.failedStep)
+    const step = (report.steps || []).find((s) => s.index === report.failedStep)
     const bits = [`[${flow}] 失败于 #${report.failedStep}（${step ? step.op : '?'}）`]
     if (step && step.reason) bits.push('reason=' + step.reason)
     if (step && step.expected !== undefined) bits.push('expected=' + JSON.stringify(step.expected))
@@ -144,7 +157,7 @@ ul.plain { padding-left:22px; } ul.plain li { margin:6px 0; }
 // 灯箱脚本与单场景报告同一份（V3 R5：reportHtml 单源导出，含单元格内 ‹/› 切换）
 
 /** 验收表格行（一个功能点一行；点击行切换下方该功能点的步骤明细 / 检查项面板）。 */
-function pointRow(entry: any, idx = 0): string {
+function pointRow(entry: FeatureEntry, idx = 0): string {
   const report = entry.report || {}
   const uri = safeImageDataUri((entry.images || {})[entry.shotRel || ''])
   const shotCell = uri
@@ -165,14 +178,14 @@ function pointRow(entry: any, idx = 0): string {
   // V3 R14：场景类型 chips + 展示要点跟随功能点行（旧报告无 scenarioTypes → 不渲染）
   const scenarioHtml = renderScenarioChips(report) + renderScenarioHighlights(report)
   // F5 数据档计数（use 溯源记录过 X/N 档；无 use 记录不渲染）
-  const useSteps: any[] = (report.steps || []).filter((s: any) => s && s.use)
+  const useSteps = (report.steps || []).filter((s) => s && s.use)
   const datasetHtml = useSteps.length
-    ? '<div class="detail">数据档 <span class="mono">' + useSteps.filter((s: any) => s.ok === true).length + '/' + useSteps.length + '</span> 过</div>'
+    ? '<div class="detail">数据档 <span class="mono">' + useSteps.filter((s) => s.ok === true).length + '/' + useSteps.length + '</span> 过</div>'
     : ''
   const stat = resultBadge(report) + ' <span class="mono">' + (report.steps || []).length + ' 步 · ' + escapeHtml(fmtMs(report.durationMs)) + '</span>' + netChainHtml + scenarioHtml + datasetHtml
   const problems = extractProblems(report)
   const problemCell = problems.length
-    ? '<ul class="problem-list">' + problems.map((p: any) => '<li>' + escapeHtml(String(p).replace(/^\[[^\]]+\]\s*/, '')) + '</li>').join('') + '</ul>'
+    ? '<ul class="problem-list">' + problems.map((p) => '<li>' + escapeHtml(String(p).replace(/^\[[^\]]+\]\s*/, '')) + '</li>').join('') + '</ul>'
     : '<span class="detail">无</span>'
   const fixText = Array.isArray(entry.fix) ? entry.fix.filter(Boolean).join('；') : (entry.fix ? String(entry.fix) : '')
   const fixCell = fixText ? escapeHtml(fixText) : '<span class="detail">—</span>'
@@ -181,8 +194,8 @@ function pointRow(entry: any, idx = 0): string {
   // V6 目标列：expected（人可读目标 / 预期结果）+ expectedChecks 结果摘要（引擎把检查项作为 phase=expected 步追加，
   // 全部通过才判通过）；两者都没有时给「—」占位（老 flow 未声明 expected 不硬造内容）
   const expectedText = typeof report.expected === 'string' ? report.expected.trim() : ''
-  const expectedSteps: any[] = (report.steps || []).filter((s: any) => s && s.phase === 'expected')
-  const checksOk = expectedSteps.filter((s: any) => s && s.ok === true).length
+  const expectedSteps = (report.steps || []).filter((s) => s && s.phase === 'expected')
+  const checksOk = expectedSteps.filter((s) => s && s.ok === true).length
   const checksHtml = expectedSteps.length
     ? '<div class="detail">' + (checksOk === expectedSteps.length ? '✓' : '✕') + ' 检查 <span class="mono">' + checksOk + '/' + expectedSteps.length + '</span></div>'
     : ''
@@ -306,15 +319,15 @@ export interface FeatureHtmlOptions {
  * entries: [{ file, title?, desc?, report, images?: {rel: dataUri}, videoSrc?, detailHref? }]
  * opts: { generatedAt? }
  */
-function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOptions = {}): string {
-  const list: any[] = Array.isArray(entries) ? entries : []
+function renderFeatureReportHtml(feature: FeatureDescription, entries: FeatureEntry[], opts: FeatureHtmlOptions = {}): string {
+  const list: FeatureEntry[] = Array.isArray(entries) ? entries : []
   // V5 F3：自动聚合宽容语义——清单里有、但还没跑冒烟的功能点（file 名单）单独呈现，不计入功能点总数
   const missing: string[] = Array.isArray(opts.missing) ? opts.missing.filter((f) => typeof f === 'string') : []
   const passN = list.filter((e) => e.report && e.report.pass && !e.report.env).length
   const envN = list.filter((e) => e.report && e.report.env).length
   const failN = list.filter((e) => e.report && !e.report.pass && !e.report.env).length
-  const totalSteps = list.reduce((s: number, e: any) => s + ((e.report && e.report.steps) || []).length, 0)
-  const totalMs = list.reduce((s: number, e: any) => s + ((e.report && e.report.durationMs) || 0), 0)
+  const totalSteps = list.reduce((s: number, e) => s + ((e.report && e.report.steps) || []).length, 0)
+  const totalMs = list.reduce((s: number, e) => s + ((e.report && e.report.durationMs) || 0), 0)
 
   const chips = [
     '<span class="chip">功能点 <span class="mono">' + list.length + '</span></span>',
@@ -341,10 +354,10 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
     '<div class="col-filter"><button type="button" class="tool-btn" id="colFilterBtn" aria-expanded="false">列显示 ▾</button>' +
     '<div class="col-menu" id="colMenu" hidden>' + colMenuItems + '</div></div>' +
     '<span class="tool-info" id="featureSearchInfo"></span></div>'
-  const noteRow = (cls: string, label: string, items: any) => (
+  const noteRow = (cls: string, label: string, items: string[]) => (
     '<tr class="feature-note-row ' + cls + '"><td><strong>' + escapeHtml(label) + '</strong></td>' +
     '<td class="note-span" colspan="8"><ul class="note-list">' +
-    items.map((n: any) => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul></td></tr>'
+    items.map((n) => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul></td></tr>'
   )
   const table = tableTools + '<div class="tablebox"><table class="feature-table">' +
     '<thead><tr>' + colNames.map((label) => '<th>' + escapeHtml(label) + '</th>').join('') + '</tr></thead>' +
@@ -363,14 +376,14 @@ function renderFeatureReportHtml(feature: any, entries: any, opts: FeatureHtmlOp
   }).join('') + '</div>'
 
   // 板块③④⑤
-  const notes = (arr: any, empty: string) => (Array.isArray(arr) && arr.length
-    ? arr.map((n: any) => '<li>' + escapeHtml(n) + '</li>').join('')
+  const notes = (arr: string[] | undefined, empty: string) => (Array.isArray(arr) && arr.length
+    ? arr.map((n) => '<li>' + escapeHtml(n) + '</li>').join('')
     : '<li>' + empty + '</li>')
   const autoProblems: string[] = list.flatMap((e) => (e.report ? extractProblems(e.report) : []))
-  const manifestIssues: any[] = Array.isArray(feature.issues) ? feature.issues : []
+  const manifestIssues = Array.isArray(feature.issues) ? feature.issues : []
   const problemsHtml = (autoProblems.length || manifestIssues.length)
     ? autoProblems.map((n) => '<li>' + escapeHtml(n) + '</li>').join('') +
-      manifestIssues.map((n: any) => '<li>' + escapeHtml(n) + '</li>').join('')
+      manifestIssues.map((n) => '<li>' + escapeHtml(n) + '</li>').join('')
     : '<li>本次冒烟未发现问题。</li>'
   const fixesHtml = notes(feature.fixes, '（未填写）')
   const pendingHtml = notes(feature.pending, '（未填写）')

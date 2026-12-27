@@ -11,7 +11,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { renderRunReportHtml } from './reportHtml.cjs'
+import { renderRunReportHtml, type ReportLike } from './reportHtml.cjs'
 
 /** 同一 flow 详情页最多汇总多少份报告（防多环境/多次运行把单文件撑爆）。 */
 const MAX_FLOW_REPORTS = 12
@@ -19,9 +19,11 @@ const MAX_FLOW_REPORTS = 12
 export interface WriteRunReportHtmlOptions {
   cwd: string
   outDir: string
+  tableHref?: string | null
+  targetName?: string
 }
 
-function loadImagesFor(report: any, cwd: string): Record<string, string> {
+function loadImagesFor(report: ReportLike, cwd: string): Record<string, string> {
   const images: Record<string, string> = {}
   for (const rel of report.screenshots || []) {
     try {
@@ -32,7 +34,7 @@ function loadImagesFor(report: any, cwd: string): Record<string, string> {
   return images
 }
 
-function videoSrcFor(report: any, { cwd, outDir }: WriteRunReportHtmlOptions): string | null {
+function videoSrcFor(report: ReportLike, { cwd, outDir }: WriteRunReportHtmlOptions): string | null {
   if (!report.video) return null
   const abs = path.join(cwd, report.video)
   if (!fs.existsSync(abs)) return null
@@ -40,10 +42,10 @@ function videoSrcFor(report: any, { cwd, outDir }: WriteRunReportHtmlOptions): s
 }
 
 /** 收集同 flow 报告（当前报告 + outDir 内同 flow 的其它 smoke-report JSON，按 mtime 旧→新）。 */
-function collectFlowReports(report: any, { outDir }: WriteRunReportHtmlOptions): any[] {
+function collectFlowReports(report: ReportLike, { outDir }: WriteRunReportHtmlOptions): ReportLike[] {
   const flow = typeof report.flow === 'string' ? report.flow : ''
   const currentBase = report.reportName || report.flow || 'smoke'
-  const items: Array<{ report: any; mtimeMs: number }> = []
+  const items: Array<{ report: ReportLike; mtimeMs: number }> = []
   if (flow) {
     let names: string[] = []
     try { names = fs.readdirSync(outDir) } catch (_err) { names = [] }
@@ -52,7 +54,7 @@ function collectFlowReports(report: any, { outDir }: WriteRunReportHtmlOptions):
       const base = name.slice(0, -'.json'.length)
       if (base === currentBase) continue
       let mtimeMs = 0
-      let parsed: any
+      let parsed: ReportLike | null
       try {
         const full = path.join(outDir, name)
         const stat = fs.statSync(full)
@@ -76,8 +78,8 @@ function collectFlowReports(report: any, { outDir }: WriteRunReportHtmlOptions):
  * report.video 是相对 cwd 的路径；详情页里视频链接取相对 outDir（`<flowName>/video.webm`）。
  * 返回写入路径。
  */
-function writeRunReportHtml(report: any, opts: WriteRunReportHtmlOptions): string {
-  const bundles = collectFlowReports(report, opts).map((item: any) => ({
+function writeRunReportHtml(report: ReportLike, opts: WriteRunReportHtmlOptions): string {
+  const bundles = collectFlowReports(report, opts).map((item) => ({
     report: item,
     images: loadImagesFor(item, opts.cwd),
     videoSrc: videoSrcFor(item, opts),
@@ -86,11 +88,11 @@ function writeRunReportHtml(report: any, opts: WriteRunReportHtmlOptions): strin
     reports: bundles,
     generatedAt: new Date().toISOString(),
     // 双产物互链（导出模板方案 V2）：full 页带「数据表」跳转
-    tableHref: (opts as any).tableHref ?? null,
+    tableHref: opts.tableHref ?? null,
   })
   // V3 R6：--report-name 覆盖报告文件基名（同 flow 多环境独立报告）；缺省沿用 flow 名
   // V2：targetName 覆盖完整文件名（姊妹完整报告 .report.full.html 用）
-  const target = path.join(opts.outDir, (opts as any).targetName || (report.reportName || report.flow || 'smoke') + '.report.html')
+  const target = path.join(opts.outDir, opts.targetName || (report.reportName || report.flow || 'smoke') + '.report.html')
   fs.writeFileSync(target, html, 'utf8')
   return target
 }

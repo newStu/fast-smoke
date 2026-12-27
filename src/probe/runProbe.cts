@@ -179,13 +179,13 @@ async function runProbe(options: RunProbeOptions): Promise<ProbeRunResult> {
       await ensureSelectorEngines()
       const setupExec = createPlaywrightExecutor({ page, baseUrl: options.url })
       const setupVars: Record<string, unknown> = {}
-      const setupCtx = { cwd, flowBaseUrl: options.url, waitTimeout: timeoutMs, flowOutDir: path.join(outRoot, 'probe') }
+      const setupCtx = { cwd, flowBaseUrl: options.url, waitTimeout: timeoutMs, flowOutDir: path.join(outRoot, 'probe'), flowName: 'probe-setup', mode: 'batch' as const, screenshots: [] }
       try {
         for (const step of options.setupSteps) {
           await dispatchOp(setupExec, step, setupCtx, setupVars)
         }
       } finally {
-        setupExec.dispose()
+        if (typeof setupExec.dispose === 'function') setupExec.dispose()
       }
       if (settleMs > 0) await page.waitForTimeout(settleMs)
     }

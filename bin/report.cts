@@ -6,6 +6,7 @@
  * Ctrl+C 退出。不依赖 MCP 客户端，给「直接看报告列表 / 发给同事本机看」用。
  */
 
+import { errorMessageOf } from '../src/errors.cjs'
 import path from 'node:path'
 import { startReportServer } from '../src/mcp/reportServer.cjs'
 
@@ -64,8 +65,8 @@ async function main(argv: string[]): Promise<number | null> {
   let info: any
   try {
     info = await startReportServer({ cwd, port: parsed.port })
-  } catch (err: any) {
-    process.stderr.write('[smoke-report] 报告列表服务启动失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+  } catch (err: unknown) {
+    process.stderr.write('[smoke-report] 报告列表服务启动失败: ' + errorMessageOf(err) + '\n')
     return 1
   }
   process.stdout.write('[smoke-report] 冒烟报告列表: ' + info.baseUrl + '\n')

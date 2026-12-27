@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createMcpServer } from '../src/mcp/protocol.cjs'
 import { defineMcpTools } from '../src/mcp/tools.cjs'
+import type { McpToolDef } from '../src/types/internal.cjs'
 
 const USAGE = '用法: node bin/mcp.cjs [--cwd <项目根>]\n'
   + '  --cwd <dir>   固定项目根（缺省 process.cwd()）；工具的 scripts/flows/ 与 smoke-out/ 都相对它解析\n'
@@ -60,7 +61,8 @@ function createProjectMcpServer({ cwd }: { cwd?: string } = {}): any {
   const tools = defineMcpTools(ctx)
   const server = createMcpServer({ tools, serverInfo, ctx })
   // 工具层挂的清理钩子（关停本机报告页服务；不暴露在 MCP 工具目录里）
-  if (typeof tools.close === 'function') server.onShutdown(() => tools.close())
+  const toolsWithClose = tools as McpToolDef[] & { close?: () => void }
+  if (typeof toolsWithClose.close === 'function') server.onShutdown(() => toolsWithClose.close!())
   return { server, ctx, tools, serverInfo }
 }
 

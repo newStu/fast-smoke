@@ -7,11 +7,14 @@
  * 这里的纯函数只处理报告面；node --test 直测。
  */
 
+import type { FlowDefinition, TransitionEntry } from '../types/internal.cjs'
+type ReportTransitions = { transitions?: TransitionEntry[] }
+
 /** budget 可断言的指标键（白名单单源：flowSchema 校验 / 执行器判定 / repeat 重算三处共用）。 */
 const TRANSITION_BUDGET_KEYS = ['settleMs']
 
 /** flow 是否用了 transition op（setup / steps 扫描；expectedChecks 是只读检查段，不可能是 transition）。 */
-function flowUsesTransitions(flow: any): boolean {
+function flowUsesTransitions(flow: Pick<FlowDefinition, 'steps' | 'setup'> | null | undefined): boolean {
   const phases = [flow && flow.setup, flow && flow.steps]
   for (const ops of phases) {
     if (!Array.isArray(ops)) continue
@@ -36,12 +39,12 @@ function medianOf(values: number[]): number {
  * 遍数不一致（提前中止）对齐不上的条目丢弃；无 transition 数据的 reports 返回 undefined
  * （combineRepeatReports 回落第一遍原值）。
  */
-function combineTransitionsForRepeat(reports: any[]): any[] | undefined {
+function combineTransitionsForRepeat(reports: ReportTransitions[]): TransitionEntry[] | undefined {
   const groups = (Array.isArray(reports) ? reports : [])
-    .map((report: any) => (Array.isArray(report && report.transitions) ? report.transitions : []))
-    .filter((list: any[]) => list.length)
+    .map((report) => (report && Array.isArray(report.transitions) ? report.transitions : []))
+    .filter((list) => list.length)
   if (!groups.length) return undefined
-  const byStep = new Map<number, any[]>()
+  const byStep = new Map<number, TransitionEntry[]>()
   for (const list of groups) {
     for (const item of list) {
       if (typeof item.stepIndex !== 'number') continue
@@ -49,12 +52,12 @@ function combineTransitionsForRepeat(reports: any[]): any[] | undefined {
       byStep.get(item.stepIndex)!.push(item)
     }
   }
-  const combined: any[] = []
+  const combined: Array<TransitionEntry & { stepIndex: number }> = []
   for (const [stepIndex, group] of byStep) {
     if (group.length !== groups.length) continue
-    const budgetItem = group.find((item: any) => typeof item.budget === 'number')
+    const budgetItem = group.find((item) => typeof item.budget === 'number')
     const budget = budgetItem && typeof budgetItem.budget === 'number' ? budgetItem.budget : undefined
-    const settleMsValues = group.map((item: any) => (typeof item.settleMs === 'number' ? item.settleMs : null))
+    const settleMsValues = group.map((item) => (typeof item.settleMs === 'number' ? item.settleMs : null))
     const settleMs = settleMsValues.some((v: number | null) => v === null) ? null : medianOf(settleMsValues as number[])
     const violation = budget && typeof settleMs === 'number' && settleMs > budget
       ? { budget, actual: settleMs }
@@ -66,18 +69,18 @@ function combineTransitionsForRepeat(reports: any[]): any[] | undefined {
       settleMs,
       ...(budget !== undefined ? { budget } : {}),
       ...(violation ? { violation } : {}),
-      ...(group.some((item: any) => item.clockDistorted === true) ? { clockDistorted: true } : {}),
+      ...(group.some((item) => item.clockDistorted === true) ? { clockDistorted: true } : {}),
     })
   }
-  combined.sort((a: any, b: any) => a.stepIndex - b.stepIndex)
+  combined.sort((a, b) => a.stepIndex - b.stepIndex)
   return combined
 }
 
 /** data-table「过渡耗时」列可读结论（无 transition 返回 null → 单元格留空）。 */
-function transitionReadoutOf(report: any): string | null {
+function transitionReadoutOf(report: ReportTransitions | null | undefined): string | null {
   const items = report && Array.isArray(report.transitions) ? report.transitions : []
   if (!items.length) return null
-  const violated: any[] = items.filter((item: any) => item.violation)
+  const violated = items.filter((item): item is TransitionEntry & {violation: NonNullable<TransitionEntry['violation']>} => !!item.violation)
   if (!violated.length) return items.length + ' 次过渡全达标'
   const bits: string[] = []
   for (const item of violated.slice(0, 2)) {

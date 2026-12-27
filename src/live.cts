@@ -13,12 +13,45 @@ import http from 'node:http'
 import path from 'node:path'
 import C from './constants.cjs'
 import { validateSingleOp } from './flowSchema.cjs'
-import { stripAnsi } from './errors.cjs'
+import { stripAnsi, errorMessageOf } from './errors.cjs'
+import type { FlowDefinition, FlowStep, StepContext, SmokeExecutor, EventWriterLike, LiveAttachSpec } from './types/internal.cjs'
 
 const COMMANDS = new Set(['state', 'op', 'pause', 'resume', 'stop'])
 const TOKEN_HEADER = 'x-smoke-token'
 
-function sendJson(res: any, status: number, body: any): void {
+/** live 控制指令回执（op 执行结果 / 关闭兜底；HTTP 响应与事件流镜像共用）。 */
+interface OpCommandResult {
+  ok: boolean
+  error?: string
+  reason?: string
+  detail?: string
+  ms: number
+}
+
+/** buildState 的快照面（diagnostics 缺字段兜底 null / 空数组；error 仅在诊断抛错时补）。 */
+interface LiveStateSnapshot {
+  step: number | null
+  url: string | null
+  readyState: string | null
+  requestsTail: Array<Record<string, unknown>>
+  inFlight: boolean
+  visibleCount: number
+  visibleSummary: string[]
+  consoleErrors: unknown[]
+  screenshot: string | null
+  error?: string
+}
+
+/** 步骤执行进度（setProgress 由 executeStep / runFlow 边界写入）。 */
+interface LiveProgress {
+  stepIndex: number | null
+  totalSteps: number | null
+  op: string | null
+  phase: string | null
+  startedAt: number | null
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: Record<string, unknown>): void {
   try {
     const payload = JSON.stringify(body)
     res.writeHead(status, {
@@ -67,8 +100,9 @@ async function listenWithPortScan(server: http.Server, requestedPort: unknown): 
     try {
       await listenOnPort(server, start + i)
       return
-    } catch (err: any) {
-      if (err && err.code === 'EADDRINUSE') continue
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'EADDRINUSE') continue
       throw err
     }
   }
@@ -82,22 +116,43 @@ function toRelPosix(cwd: string, absPath: string): string {
 
 interface LiveControllerArgs {
   flowName: string
-  flow: any
+  flow: FlowDefinition
   mode: string
-  writer: { emit: (payload: any) => void } | null
+  writer: Pick<EventWriterLike, 'emit'> | null
   requestedPort?: unknown
   cwd?: string
+}
+
+/** live 控制器返回面（结构上是 LiveControllerLike + host / paused / stalled 读数；port 保留 null 兜底）。 */
+interface LiveController {
+  port: number | null
+  token: string
+  url: string
+  host: string
+  tokenHeader: string
+  readonly paused: boolean
+  readonly stalled: boolean
+  readonly aborted: boolean
+  attach(spec: LiveAttachSpec): void
+  setStepRunning(value: unknown): void
+  setProgress(patch: Record<string, unknown>): void
+  consumeRearm(): boolean
+  noteStall(): void
+  pauseForFailure(): void
+  waitWhilePaused(): Promise<void>
+  waitBoundary(): Promise<boolean>
+  close(): Promise<void>
 }
 
 /**
  * 创建并启动 live 控制器（异步解析监听端口）。
  */
-async function createLiveController({ flowName, flow, mode, writer, requestedPort, cwd }: LiveControllerArgs): Promise<any> {
+async function createLiveController({ flowName, flow, mode, writer, requestedPort, cwd }: LiveControllerArgs): Promise<LiveController> {
   const token = crypto.randomBytes(24).toString('hex')
-  let executor: any = null
-  let ctx: any = null
-  let vars: any = null
-  let runOp: ((op: any) => Promise<any>) | null = null
+  let executor: SmokeExecutor | null = null
+  let ctx: StepContext | null = null
+  let vars: Record<string, unknown> | null = null
+  let runOp: ((op: FlowStep) => Promise<string>) | null = null
   let paused = false
   let stalled = false
   let aborted = false
@@ -107,9 +162,9 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
   let commandSeq = 0
   let closeRequested = false
   let draining: Promise<void> | null = null
-  const queue: any[] = []
+  const queue: Array<{ op: FlowStep; resolve: (r: OpCommandResult) => void }> = []
   const waiters: Array<() => void> = []
-  const progress: any = {
+  const progress: LiveProgress = {
     stepIndex: null,
     totalSteps: null,
     op: null,
@@ -117,7 +172,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
     startedAt: null,
   }
 
-  const writerEmit = (payload: any): void => {
+  const writerEmit = (payload: Record<string, unknown>): void => {
     if (writer) writer.emit(payload)
   }
 
@@ -135,7 +190,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
     return a.length === b.length && crypto.timingSafeEqual(a, b)
   }
 
-  async function buildState(): Promise<any> {
+  async function buildState(): Promise<Record<string, unknown>> {
     // 元信息在开始时快照，避免 diagnostics 跨导航期间 progress 已推进（currentStep 读到下一步
     // 而 snapshot 是导航期抛 Execution context destroyed 后的空快照，造成 state 自相矛盾）。
     const meta = {
@@ -149,7 +204,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       stepRunning,
       pendingOps: queue.length,
     }
-    let snapshot: any = {
+    let snapshot: LiveStateSnapshot = {
       step: meta.createdStep,
       url: null,
       readyState: null,
@@ -183,8 +238,8 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
             snapshot.screenshot = rel
           } catch (_shotErr) { /* 截图失败不影响 state */ }
         }
-      } catch (err: any) {
-        snapshot.error = stripAnsi(err && err.message ? err.message : String(err))
+      } catch (err) {
+        snapshot.error = stripAnsi(errorMessageOf(err))
       }
     }
     return {
@@ -203,7 +258,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
     }
   }
 
-  async function executeEntry(entry: any): Promise<void> {
+  async function executeEntry(entry: { op: FlowStep; resolve: (r: OpCommandResult) => void }): Promise<void> {
     const startedAt = Date.now()
     if (!executor || typeof runOp !== 'function') {
       entry.resolve({ ok: false, error: 'runner 环境尚未就绪', reason: 'not-ready', detail: 'runner 环境尚未就绪', ms: 0 })
@@ -213,12 +268,15 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       const detail = await runOp(entry.op)
       const text = detail === undefined || detail === null ? '' : String(detail)
       entry.resolve({ ok: true, detail: text, ms: Date.now() - startedAt })
-    } catch (err: any) {
-      const message = stripAnsi(err && err.message ? err.message : String(err))
+    } catch (err) {
+      const message = stripAnsi(errorMessageOf(err))
+      const kind = err && typeof err === 'object' && typeof (err as { kind?: unknown }).kind === 'string'
+        ? (err as { kind: string }).kind
+        : 'page-error'
       entry.resolve({
         ok: false,
         error: message,
-        reason: err && err.kind ? err.kind : 'page-error',
+        reason: kind,
         detail: message,
         ms: Date.now() - startedAt,
       })
@@ -237,7 +295,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       try {
         while (queue.length && canDrain()) {
           const entry = queue.shift()
-          await executeEntry(entry)
+          if (entry) await executeEntry(entry)
         }
       } finally {
         draining = null
@@ -264,7 +322,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
     }
   }
 
-  async function handleCommand(payload: any): Promise<any> {
+  async function handleCommand(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const command = payload && payload.command
     if (typeof command !== 'string' || !COMMANDS.has(command)) {
       return { ok: false, command: command === undefined ? null : String(command), error: '未知指令（支持 state / op / pause / resume / stop）' }
@@ -298,16 +356,16 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       return { ok: false, command, error: 'op 校验失败: ' + messages }
     }
     if (closeRequested) return { ok: false, command, error: 'runner 正在关闭' }
-    const op = payload.op
-    const promise = new Promise((resolve) => {
+    const op = payload.op as FlowStep
+    const promise = new Promise<OpCommandResult>((resolve) => {
       queue.push({ op, resolve })
     })
     if (canDrain()) scheduleDrain()
-    const result: any = await promise
+    const result = await promise
     return { ...result, command, op: op.op }
   }
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {
     void (async () => {
       try {
         if (!isLocalHost(req.headers.host)) {
@@ -342,7 +400,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
           sendJson(res, 413, { ok: false, error: 'payload too large' })
           return
         }
-        let payload: any
+        let payload: unknown
         try {
           payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
         } catch (_err) {
@@ -354,11 +412,11 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
           return
         }
         const id = ++commandSeq
-        const result = await handleCommand(payload)
+        const result = await handleCommand(payload as Record<string, unknown>)
         writerEmit({ type: 'control', id, command: result.command, ok: !!result.ok, result })
         sendJson(res, 200, result)
-      } catch (err: any) {
-        sendJson(res, 500, { ok: false, error: stripAnsi(err && err.message ? err.message : String(err)) })
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: stripAnsi(errorMessageOf(err)) })
       }
     })()
   })
@@ -376,14 +434,14 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
     get paused() { return paused },
     get stalled() { return stalled },
     get aborted() { return aborted },
-    attach({ executor: exec, ctx: runCtx, vars: runVars, runOp: opRunner }: any) {
+    attach({ executor: exec, ctx: runCtx, vars: runVars, runOp: opRunner }: LiveAttachSpec) {
       executor = exec
       ctx = runCtx
       vars = runVars
       runOp = opRunner
     },
     setStepRunning(value: unknown) { stepRunning = !!value },
-    setProgress(patch: any) { Object.assign(progress, patch || {}) },
+    setProgress(patch: Record<string, unknown>) { Object.assign(progress, patch || {}) },
     consumeRearm() {
       const value = rearmFlag
       rearmFlag = false
@@ -406,7 +464,7 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
       wakeWaiters()
       while (queue.length) {
         const entry = queue.shift()
-        entry.resolve({ ok: false, error: 'runner 已关闭', reason: 'not-ready', detail: 'runner 已关闭', ms: 0 })
+        if (entry) entry.resolve({ ok: false, error: 'runner 已关闭', reason: 'not-ready', detail: 'runner 已关闭', ms: 0 })
       }
       await new Promise<void>((resolve) => {
         try {
@@ -414,8 +472,9 @@ async function createLiveController({ flowName, flow, mode, writer, requestedPor
         } catch (_err) {
           resolve()
         }
-        if (typeof (server as any).closeAllConnections === 'function') {
-          try { (server as any).closeAllConnections() } catch (_err) { /* ignore */ }
+        const closer = server as unknown as { closeAllConnections?: () => void }
+        if (typeof closer.closeAllConnections === 'function') {
+          try { closer.closeAllConnections() } catch (_err) { /* ignore */ }
         }
       })
     },

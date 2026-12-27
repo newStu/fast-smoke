@@ -29,6 +29,8 @@ import { SAFE_FILE_NAME_RE } from './lib/patterns.cjs'
 const ADAPTER_NAME_RE = SAFE_FILE_NAME_RE
 
 /** executor 必须实现的方法（测试 / 降级注入可按此核对）。 */
+import type { SmokeExecutor } from './types/internal.cjs'
+
 const EXECUTOR_METHODS: readonly string[] = Object.freeze([
   'goto',
   'click',
@@ -58,7 +60,7 @@ const EXECUTOR_METHODS: readonly string[] = Object.freeze([
 ])
 
 /** 定义 / 校验一个适配器（项目侧入口，可 node --test 直测）。 */
-function defineAdapter<T extends Record<string, any>>(spec: T): Readonly<T & { preflight: (...args: any[]) => Promise<any> }> {
+function defineAdapter<T extends Record<string, unknown>>(spec: T): Readonly<T & { preflight: (...args: unknown[]) => Promise<unknown> }> {
   if (!spec || typeof spec !== 'object') throw new Error('defineAdapter: 需要传入适配器对象')
   if (typeof spec.name !== 'string' || !ADAPTER_NAME_RE.test(spec.name)) {
     throw new Error('defineAdapter: name 必须是字母 / 数字 / . _ - 组成的非空字符串')
@@ -70,7 +72,7 @@ function defineAdapter<T extends Record<string, any>>(spec: T): Readonly<T & { p
   if (spec.castLocale !== undefined && typeof spec.castLocale !== 'function') {
     throw new Error('defineAdapter: castLocale 必须是函数（可选）')
   }
-  const adapter: Record<string, any> = {
+  const adapter: Record<string, unknown> = {
     name: spec.name,
     launch: spec.launch,
     preflight: spec.preflight || (async () => []),
@@ -79,18 +81,20 @@ function defineAdapter<T extends Record<string, any>>(spec: T): Readonly<T & { p
   if (spec.castLocale !== undefined) adapter.castLocale = spec.castLocale
   // anyTarget（V2 远程线）：适配器与具体项目无关（如内置远程适配器），flow.target 不参与一致性校验。
   if (spec.anyTarget === true) adapter.anyTarget = true
-  return Object.freeze(adapter) as any
+  return Object.freeze(adapter) as unknown as Readonly<T & { preflight: (...args: unknown[]) => Promise<unknown> }>
 }
 
-function isAdapterShape(value: any): boolean {
-  return !!value && typeof value === 'object'
-    && typeof value.name === 'string' && ADAPTER_NAME_RE.test(value.name)
-    && typeof value.launch === 'function'
+function isAdapterShape(value: unknown): boolean {
+  const v = value as { name?: unknown; launch?: unknown }
+  return !!v && typeof v === 'object'
+    && typeof v.name === 'string' && ADAPTER_NAME_RE.test(v.name)
+    && typeof v.launch === 'function'
 }
 
-function assertExecutorShape(executor: any): void {
+function assertExecutorShape(executor: SmokeExecutor): void {
   if (!executor || typeof executor !== 'object') throw new Error('executor 必须是对象')
-  const missing = EXECUTOR_METHODS.filter((name) => typeof executor[name] !== 'function')
+  const shape = executor as unknown as Record<string, unknown>
+  const missing = EXECUTOR_METHODS.filter((name) => typeof shape[name] !== 'function')
   if (missing.length) throw new Error('executor 缺少方法: ' + missing.join(', '))
 }
 

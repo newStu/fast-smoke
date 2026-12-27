@@ -15,6 +15,8 @@ import { readHeadersObjectArg, readBoolArg } from './args.cjs'
 import { HTTP_URL_RE } from '../lib/patterns.cjs'
 import { wholeEnvRefName, loadEnvConfig, expandEnvRefs } from '../lib/envConfig.cjs'
 import { runProbe } from '../probe/runProbe.cjs'
+import type { McpToolArgs, McpCtx, McpReportState, McpArtifactAddress, McpRunStatus } from '../types/internal.cjs'
+type ProbePatternLike = { id?: unknown; confidence?: unknown; recipes?: unknown; matches?: Array<{ selector?: unknown }> }
 
 /** probe 加载超时上限（页面加载秒级；留足慢环境余量） */
 const PROBE_MAX_TIMEOUT_MS = 120000
@@ -42,13 +44,15 @@ function resolveProbeUrl(cwd: string, value: unknown): string {
 /** flow 起探：借已有 flow 的 baseUrl（顶层 baseUrl 字段）；只取连接信息，不执行步骤。 */
 function resolveProbeUrlFromFlow(cwd: string, name: unknown): string {
   const flow = requireFlowParam(cwd, name)
-  let parsed: any
+  let parsed: unknown
   try {
     parsed = JSON.parse(fs.readFileSync(flow.abs, 'utf8'))
-  } catch (err: any) {
-    throw new McpToolError('flow 不是合法 JSON: ' + flow.rel + '（' + (err && err.message ? err.message : String(err)) + '）')
+  } catch (err: unknown) {
+    const e = err as { message?: string }
+    throw new McpToolError('flow 不是合法 JSON: ' + flow.rel + '（' + (e && e.message ? e.message : String(err)) + '）')
   }
-  const baseUrl = parsed && typeof parsed.baseUrl === 'string' ? parsed.baseUrl.trim() : ''
+  const parsedFlow = (parsed ?? {}) as Record<string, unknown>
+  const baseUrl = typeof parsedFlow.baseUrl === 'string' ? parsedFlow.baseUrl.trim() : ''
   if (!baseUrl) {
     throw new McpToolError('flow 没有 baseUrl，无法起探: ' + flow.rel + '（给 flow 顶层 baseUrl，或直接传 url 参数）')
   }
@@ -56,14 +60,17 @@ function resolveProbeUrlFromFlow(cwd: string, name: unknown): string {
 }
 
 /** patterns 摘要：不回传原始 DOM 证据（塞爆模型上下文），只回传模式 / 置信度 / 配方 / 匹配数与前几个选择器。 */
-function summarizePatterns(patterns: any[]): any[] {
-  return (Array.isArray(patterns) ? patterns : []).map((pattern) => ({
+function summarizePatterns(patterns: unknown[]): Array<Record<string, unknown>> {
+  return (Array.isArray(patterns) ? patterns : []).map((raw) => {
+    const pattern = raw as ProbePatternLike
+    return ({
     id: pattern.id,
     confidence: pattern.confidence,
     recipes: pattern.recipes,
     matchCount: Array.isArray(pattern.matches) ? pattern.matches.length : 0,
-    selectors: (Array.isArray(pattern.matches) ? pattern.matches : []).slice(0, 4).map((m: any) => m.selector),
-  }))
+    selectors: (Array.isArray(pattern.matches) ? (pattern.matches as Array<{ selector?: unknown }>) : []).slice(0, 4).map((m) => m.selector),
+    })
+  })
 }
 
 /** 绝对路径 → cwd 内相对 POSIX（产物恒在 <cwd>/smoke-out/probe/ 下，越界不可能；防御性兜底）。 */
@@ -77,7 +84,7 @@ function toPosixRel(cwd: string, abs: string): string {
  * smoke_probe handler：跑一次只读探测，返回精简结果与产物地址。
  * 探测失败按 errorKind 分诊：env（不可达 / 加载失败，对齐 exit 2 语义）/ usage（用法错误，exit 1）。
  */
-async function probeNow(args: any, c: any, reportState: any): Promise<any> {
+async function probeNow(args: McpToolArgs, c: McpCtx, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = c.cwd
   const hasUrl = args.url !== undefined && args.url !== null && args.url !== ''
   const hasFlow = args.flow !== undefined && args.flow !== null && args.flow !== ''
@@ -121,7 +128,7 @@ async function probeNow(args: any, c: any, reportState: any): Promise<any> {
   }
 
   // 精简索引直接从产物回读（nodes 是 AI 组 flow 的唯一阅读面；probe.json 原始证据不回传）
-  let nodes: any[] = []
+  let nodes: Array<Record<string, unknown>> = []
   try {
     const artifact = JSON.parse(fs.readFileSync(result.probePath!, 'utf8'))
     nodes = Array.isArray(artifact.nodes) ? artifact.nodes : []

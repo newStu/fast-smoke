@@ -11,20 +11,44 @@
  * - 纯函数，node --test 直测；未知/缺参数/requires 未满足全部在校验期报错。
  */
 
-import { AUTO_VARS, isValidVarName, substituteStepParams } from './vars.cjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { AUTO_VARS, isValidVarName, substituteStepParams, type StepLike } from './vars.cjs'
 import { SAFE_FILE_NAME_RE } from './patterns.cjs'
 import { validateSingleOp, validateExpectedCheckEntry, type ValidationError } from '../flowSchema.cjs'
+
+type JsonMap = Record<string, unknown>
+interface StepDefinition {
+  description?: string; params?: Record<string, string | null>; requires?: string[]
+  steps: StepLike[]; checks?: StepLike[]; meta?: {probe?: JsonMap}
+}
+interface StepLibrary { kind: string; version: number; steps: Record<string, StepDefinition> }
+type RawFlow = JsonMap & {steps?: unknown; setup?: unknown; expectedChecks?: unknown}
 
 const STEP_LIB_KIND = 'smoke-steps'
 const STEP_LIB_VERSION = 1
 const STEP_NAME_RE = SAFE_FILE_NAME_RE
 const STEP_LIB_TOP_FIELDS = ['kind', 'version', 'name', 'description', 'steps']
+/** 项目步骤库固定目录（smoke-kit 导出与 run --list-steps 自动发现共用一个单源） */
+const STEPS_DIR = 'scripts/steps'
+
+/** 自动发现项目 scripts/steps/*.steps.json（按文件名排序，相对 cwd 的 POSIX 路径；目录不存在返回空）。 */
+function discoverStepLibraries(cwd: string): string[] {
+  try {
+    return fs.readdirSync(path.join(cwd, STEPS_DIR))
+      .filter((name: string) => name.endsWith('.steps.json'))
+      .sort()
+      .map((name: string) => STEPS_DIR + '/' + name)
+  } catch (_err) {
+    return []
+  }
+}
 /** checks（V3 R11）：步骤定义内声明的只读校验 op，use 展开时追加进 flow 的 expectedChecks。
  *  meta（场景探测方案 F2）：节点可选元数据（现仅 meta.probe 溯源：recipeId / patternId / selector），
  *  引擎零消费、报告渲染层读取做「probe 节点 · 配方 <id>」来源标注。 */
 const STEP_DEF_FIELDS = ['description', 'params', 'requires', 'checks', 'steps', 'meta']
 
-function isPlainObject(value: unknown): value is Record<string, any> {
+function isPlainObject(value: unknown): value is JsonMap {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
@@ -37,7 +61,7 @@ function envParamName(name: unknown): string {
 }
 
 /** 校验单个步骤库文件内容。返回 { ok, errors: [{ path, message }] }。 */
-function validateStepLibrary(lib: any, pathPrefix = 'stepsLib'): { ok: boolean; errors: ValidationError[] } {
+function validateStepLibrary(lib: unknown, pathPrefix = 'stepsLib'): { ok: boolean; errors: ValidationError[] } {
   const errors: ValidationError[] = []
   if (!isPlainObject(lib)) {
     pushError(errors, pathPrefix, '步骤库必须是 JSON 对象')
@@ -153,20 +177,22 @@ function validateStepLibrary(lib: any, pathPrefix = 'stepsLib'): { ok: boolean; 
  * inputs: [{ path, lib }]（path 仅用于错误信息）
  * 返回 { ok, library?: { kind, version, steps }, errors }。
  */
-function mergeStepLibraries(inputs: any[]): { ok: boolean; library?: { kind: string; version: number; steps: Record<string, any> }; errors: ValidationError[] } {
+function mergeStepLibraries(inputs: Array<{path?: string; lib: unknown}>): { ok: boolean; library?: StepLibrary; errors: ValidationError[] } {
   const errors: ValidationError[] = []
-  const merged: Record<string, any> = {}
+  const merged: StepLibrary['steps'] = {}
   for (const input of inputs || []) {
     const label = input && input.path ? input.path : 'stepsLib'
     const check = validateStepLibrary(input && input.lib, label)
     for (const err of check.errors) errors.push(err)
     if (!check.ok) continue
-    for (const name of Object.keys(input.lib.steps)) {
+    // validateStepLibrary checked this raw JSON above.
+    const source = (input.lib as StepLibrary).steps
+    for (const name of Object.keys(source)) {
       if (Object.prototype.hasOwnProperty.call(merged, name)) {
         pushError(errors, label + '.steps.' + name, '步骤 "' + name + '" 在多个步骤库文件里重复定义')
         continue
       }
-      merged[name] = input.lib.steps[name]
+      merged[name] = source[name]
     }
   }
   if (errors.length) return { ok: false, errors }
@@ -180,9 +206,9 @@ function coerceParamValue(value: unknown): string | null {
 }
 
 export interface ExpandFlowStepsOptions {
-  paramOverrides?: Record<string, any>
+  paramOverrides?: JsonMap
   /** V3 R15：环境配置 profile 的 params（低于 SMOKE_PARAM_* 环境变量，高于步骤库默认值） */
-  defaultParams?: Record<string, any>
+  defaultParams?: JsonMap
   env?: Record<string, string | undefined>
 }
 
@@ -192,7 +218,7 @@ export interface StepProvenanceEntry {
   use: string
   seq: number
   params: Record<string, string>
-  meta?: any
+  meta?: {probe: JsonMap}
 }
 
 /**
@@ -200,16 +226,16 @@ export interface StepProvenanceEntry {
  * options: { paramOverrides?: {k:String}, env?: object }
  * 返回 { ok, flow: 展开后的 flow, provenance: { setup, steps }（与展开后数组同长逐位对齐）, errors: [{ path, message }] }。
  */
-function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOptions = {}): { ok: boolean; flow: any; provenance: { setup: Array<StepProvenanceEntry | null>; steps: Array<StepProvenanceEntry | null> }; errors: ValidationError[] } {
+function expandFlowSteps(flow: RawFlow, library: StepLibrary | null | undefined, options: ExpandFlowStepsOptions = {}): { ok: boolean; flow: RawFlow; provenance: { setup: Array<StepProvenanceEntry | null>; steps: Array<StepProvenanceEntry | null> }; errors: ValidationError[] } {
   const errors: ValidationError[] = []
-  const stepsLib: Record<string, any> = library && library.steps ? library.steps : {}
+  const stepsLib: StepLibrary['steps'] = library && library.steps ? library.steps : {}
   const paramOverrides = options.paramOverrides || {}
   const defaultParams = options.defaultParams || {}
   const env: Record<string, string | undefined> = options.env || {}
   const usedSteps = new Set<string>()
   let useEntrySeq = 0
 
-  function expandEntry(entry: any, path: string): { ops: any[]; checks: any[]; prov: Array<StepProvenanceEntry | null> } {
+  function expandEntry(entry: unknown, path: string): { ops: unknown[]; checks: unknown[]; prov: Array<StepProvenanceEntry | null> } {
     if (!isPlainObject(entry) || typeof entry.use !== 'string') return { ops: [entry], checks: [], prov: [null] }
     const name = entry.use
     const def = stepsLib[name]
@@ -222,7 +248,7 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
         pushError(errors, path + '.use', '步骤 "' + name + '" 需要先执行前置步骤 "' + req + '"（requires）')
       }
     }
-    const declared: Record<string, any> = isPlainObject(def.params) ? def.params : {}
+    const declared: JsonMap = isPlainObject(def.params) ? def.params : {}
     const entryFields = Object.keys(entry).filter((key) => key !== 'use')
     for (const key of entryFields) {
       if (!Object.prototype.hasOwnProperty.call(declared, key)) {
@@ -263,15 +289,15 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
     const prov: StepProvenanceEntry = { use: name, seq, params: { ...paramMap }, ...(meta ? { meta } : {}) }
     // checks（V3 R11）：节点内声明的只读校验随参数一起代入，按 use 出现顺序追加进 expectedChecks
     const checks = Array.isArray(def.checks)
-      ? def.checks.map((check: any) => substituteStepParams(check, paramMap))
+      ? def.checks.map((check) => substituteStepParams(check, paramMap))
       : []
-    const ops = def.steps.map((op: any) => substituteStepParams(op, paramMap))
+    const ops = def.steps.map((op) => substituteStepParams(op, paramMap))
     return { ops, checks, prov: ops.map(() => prov) }
   }
 
-  function expandOps(ops: any, prefix: string): { out: any[]; checks: any[]; prov: Array<StepProvenanceEntry | null> } {
-    const out: any[] = []
-    const checks: any[] = []
+  function expandOps(ops: unknown, prefix: string): { out: unknown[]; checks: unknown[]; prov: Array<StepProvenanceEntry | null> } {
+    const out: unknown[] = []
+    const checks: unknown[] = []
     const prov: Array<StepProvenanceEntry | null> = []
     if (!Array.isArray(ops)) return { out, checks, prov }
     for (let i = 0; i < ops.length; i += 1) {
@@ -283,8 +309,8 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
     return { out, checks, prov }
   }
 
-  const expandedFlow: any = { ...flow }
-  const checksFromLib: any[] = []
+  const expandedFlow: RawFlow = { ...flow }
+  const checksFromLib: unknown[] = []
   let setupProv: Array<StepProvenanceEntry | null> = []
   let stepsProv: Array<StepProvenanceEntry | null> = []
   if (flow && Array.isArray(flow.setup)) {
@@ -306,14 +332,14 @@ function expandFlowSteps(flow: any, library: any, options: ExpandFlowStepsOption
 }
 
 /** --list-steps 输出：步骤名 + 说明 + 参数默认 + requires。 */
-function describeStepLibrary(library: any): string {
-  const steps: Record<string, any> = (library && library.steps) || {}
+function describeStepLibrary(library: StepLibrary | null | undefined): string {
+  const steps: StepLibrary['steps'] = (library && library.steps) || {}
   const names = Object.keys(steps)
   const lines = ['步骤库步骤（' + names.length + '）：']
   for (const name of names) {
-    const def = steps[name] || {}
+    const def: Partial<StepDefinition> = steps[name] || {}
     lines.push('  ' + name + (def.description ? ' — ' + def.description : ''))
-    const declared: Record<string, any> = isPlainObject(def.params) ? def.params : {}
+    const declared: JsonMap = isPlainObject(def.params) ? def.params : {}
     const paramKeys = Object.keys(declared)
     if (paramKeys.length) {
       lines.push('    params: ' + paramKeys.map((key) => (declared[key] === null ? key + '（无默认，须提供）' : key + '（默认 ' + declared[key] + '）')).join('，'))
@@ -332,6 +358,8 @@ export {
   STEP_LIB_KIND,
   STEP_LIB_VERSION,
   STEP_NAME_RE,
+  STEPS_DIR,
+  discoverStepLibraries,
   validateStepLibrary,
   mergeStepLibraries,
   expandFlowSteps,

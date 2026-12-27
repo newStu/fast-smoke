@@ -14,7 +14,10 @@ import { normalizeText } from '../../lib/textSelector.cjs'
 import { buildEvaluateExpression } from '../../lib/vars.cjs'
 import { describeValue } from '../../report.cjs'
 import C from '../../constants.cjs'
+import type { Page, Frame, FileChooser } from 'playwright-core'
+import type { StepContext, AssertStep, ClickStep, EvaluateStep, InputStep, KeyStep, MoveStep, ScrollStep, SelectOptionStep, TypeStep, UploadStep, WaitGoneStep, WaitStep } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
+import type { SmokeExecutor } from '../../types/internal.cjs'
 import { delay, timeoutOf, wrap, frameSpecOf, frameTimeoutOf, resolveFrameHandle, locatorOf } from './shared.cjs'
 import { describeTarget } from './selectorEngine.cjs'
 
@@ -24,7 +27,7 @@ export function buildKeyCombo(key: string, modifiers?: string[]): string {
 }
 
 /** input / type 共用实现：mode='fill' 整段 fill；mode='type' 逐字 pressSequentially（每字触发 keydown/input）。 */
-async function doInputOp(rt: ExecutorRuntime, op: any, ctx: any, mode: 'fill' | 'type', perCharDelay: number): Promise<void> {
+async function doInputOp(rt: ExecutorRuntime, op: InputStep | TypeStep, ctx: StepContext, mode: 'fill' | 'type', perCharDelay: number): Promise<void> {
   const timeout = timeoutOf(op.waitTimeout, ctx)
   const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
   try {
@@ -47,10 +50,11 @@ async function doInputOp(rt: ExecutorRuntime, op: any, ctx: any, mode: 'fill' | 
         // 没有 setSelectionRange，退化键盘全选 + ArrowRight（折叠到末尾，不改内容）
         let ranged = false
         try {
-          ranged = await locator.evaluate((el: any) => {
+          ranged = await locator.evaluate((el: HTMLElement) => {
             try {
-              if (el && typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
-                el.setSelectionRange(el.value.length, el.value.length)
+              const host = el as HTMLInputElement
+              if (el && typeof host.setSelectionRange === 'function' && typeof host.value === 'string') {
+                host.setSelectionRange(host.value.length, host.value.length)
                 return true
               }
             } catch (_err) { /* 非文本输入控件忽略 */ }
@@ -75,7 +79,7 @@ async function doInputOp(rt: ExecutorRuntime, op: any, ctx: any, mode: 'fill' | 
       const text = String(op.value)
       if (text.length > 0) await locator.pressSequentially(text, { delay: perCharDelay })
     } else {
-      let value = typeof op.value === 'string' ? op.value : String(op.value)
+      let value = String(op.value)
       if (op.clear === false) {
         // 追加：input/textarea 保持读现值拼接 + fill（行为零变化）；contenteditable 无 .value，
         // 改 focus 后键盘置尾逐字敲——追加语义靠键盘而非拼接，不读现值
@@ -99,11 +103,11 @@ async function doInputOp(rt: ExecutorRuntime, op: any, ctx: any, mode: 'fill' | 
   }
 }
 
-export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
+export function actionMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'click' | 'move' | 'input' | 'type' | 'key' | 'selectOption' | 'upload' | 'scroll' | 'wait' | 'waitGone' | 'assert' | 'evaluate'> {
   return {
-    async click(op: any, ctx: any): Promise<string> {
+    async click(op: ClickStep, ctx: StepContext): Promise<string> {
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
-      const options: any = { timeout: timeoutOf(op.waitTimeout, ctx) }
+      const options: { timeout: number; button?: 'left' | 'right' | 'middle'; clickCount?: number; position?: { x: number; y: number } } = { timeout: timeoutOf(op.waitTimeout, ctx) }
       if (op.button) options.button = op.button
       if (op.double) options.clickCount = 2
       if (op.offset) options.position = { x: op.offset.x, y: op.offset.y }
@@ -115,7 +119,7 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'click ' + describeTarget(op.target, op.index)
     },
 
-    async move(op: any, ctx: any): Promise<string> {
+    async move(op: MoveStep, ctx: StepContext): Promise<string> {
       if (op.target !== undefined) {
         const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
         try {
@@ -126,14 +130,14 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
         return 'hover ' + describeTarget(op.target, op.index)
       }
       try {
-        await rt.page.mouse.move(op.x, op.y)
+        await rt.page.mouse.move(op.x as number, op.y as number)
       } catch (err) {
         throw wrap(err)
       }
       return 'move ' + op.x + ',' + op.y
     },
 
-    async input(op: any, ctx: any): Promise<string> {
+    async input(op: InputStep, ctx: StepContext): Promise<string> {
       // typeDelay：设置后 input 走逐字输入；不写保持整段 fill（旧行为不变）
       const typeDelay = typeof op.typeDelay === 'number' && Number.isFinite(op.typeDelay) ? Math.max(0, op.typeDelay) : null
       if (typeDelay !== null) {
@@ -144,13 +148,13 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'input ' + describeTarget(op.target, op.index)
     },
 
-    async type(op: any, ctx: any): Promise<string> {
+    async type(op: TypeStep, ctx: StepContext): Promise<string> {
       const perCharDelay = typeof op.delay === 'number' && Number.isFinite(op.delay) ? Math.max(0, op.delay) : 0
       await doInputOp(rt, op, ctx, 'type', perCharDelay)
       return 'type ' + describeTarget(op.target, op.index) + ' (delay=' + perCharDelay + ')'
     },
 
-    async key(op: any): Promise<string> {
+    async key(op: KeyStep): Promise<string> {
       const combo = buildKeyCombo(op.key, op.modifiers)
       try {
         await rt.page.keyboard.press(combo)
@@ -160,19 +164,19 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'key ' + combo
     },
 
-    async selectOption(op: any, ctx: any): Promise<string> {
+    async selectOption(op: SelectOptionStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.waitTimeout, ctx)
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       // 选项容器与触发元素同 frame：指定 frame 时选项也在该 Frame 内找（page.locator 换成 frame.locator）
-      const optionScope: any = frame || rt.page
+      const optionScope: Frame | Page = frame || rt.page
       const optionSelector = op.optionTarget || '[role="option"]'
       const wanted = normalizeText(op.label)
       const deadline = Date.now() + timeout
       try {
         await (await locatorOf(rt, op.target, op.index, frame)).click({ timeout })
         for (;;) {
-          const visibleMatches: number[] = await optionScope.locator(optionSelector).evaluateAll((els: any[], label: string) => {
-            const norm = (v: any) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim()
+          const visibleMatches: number[] = await optionScope.locator(optionSelector).evaluateAll((els: HTMLElement[], label: string) => {
+            const norm = (v: unknown) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim()
             const out: number[] = []
             for (let i = 0; i < els.length; i += 1) {
               const el = els[i]
@@ -203,7 +207,7 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'selectOption ' + describeTarget(op.target, op.index) + ' → ' + op.label
     },
 
-    async upload(op: any, ctx: any): Promise<string> {
+    async upload(op: UploadStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.waitTimeout, ctx)
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
@@ -216,10 +220,10 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       try {
         // Playwright 原生 filechooser：点 target 弹出文件选择器 → setFiles 灌入真实文件
         // （不走 DataTransfer 伪造；页面 change/files 处理与用户选文件一致；filechooser 是 page 级事件，iframe 内触发同样收到）。
-        const [chooser]: any[] = await Promise.all([
+        const [chooser] = (await Promise.all([
           rt.page.waitForEvent('filechooser', { timeout }),
           (await locatorOf(rt, op.target, op.index, frame)).click({ timeout }),
-        ])
+        ])) as FileChooser[]
         await chooser.setFiles(files)
       } catch (err) {
         throw wrap(err, { target: op.target })
@@ -227,12 +231,12 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'upload ' + files.length + ' file(s) → ' + describeTarget(op.target, op.index)
     },
 
-    async scroll(op: any, ctx: any): Promise<string> {
+    async scroll(op: ScrollStep, ctx: StepContext): Promise<string> {
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       try {
         const locator = await locatorOf(rt, op.target, op.index, frame)
         if (op.to) {
-          await locator.evaluate((el: any, to: string) => {
+          await locator.evaluate((el: HTMLElement, to: string) => {
             el.scrollTop = to === 'top' ? 0 : el.scrollHeight
           }, op.to)
           return 'scroll ' + describeTarget(op.target, op.index) + ' to ' + op.to
@@ -245,7 +249,7 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       }
     },
 
-    async wait(op: any, ctx: any): Promise<string> {
+    async wait(op: WaitStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.timeout, ctx)
       const state = op.state || 'visible'
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), timeout)
@@ -255,7 +259,7 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
           timeout,
         })
       } catch (err) {
-        const wrapped: any = wrap(err, { target: op.target })
+        const wrapped = wrap(err, { target: op.target }) as SmokeError
         if (wrapped.kind === 'target-not-found') {
           wrapped.message = 'wait 等待超时（state=' + state + ', timeout=' + timeout + 'ms）: ' + wrapped.message
         }
@@ -264,14 +268,14 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'wait ' + state + ' ' + describeTarget(op.target, op.index)
     },
 
-    async waitGone(op: any, ctx: any): Promise<string> {
+    async waitGone(op: WaitGoneStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.timeout, ctx)
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), timeout)
       const deadline = Date.now() + timeout
       try {
         const locator = await locatorOf(rt, op.target, op.index, frame)
         for (;;) {
-          const visible: number = await locator.evaluateAll((els: any[]) => {
+          const visible: number = await locator.evaluateAll((els: HTMLElement[]) => {
             let count = 0
             for (const el of els) {
               const rect = el.getBoundingClientRect()
@@ -293,11 +297,11 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       }
     },
 
-    async assert(op: any, ctx: any): Promise<string> {
+    async assert(op: AssertStep, ctx: StepContext): Promise<string> {
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
-      let info: any
+      let info: { count: number; visibleTexts: string[] }
       try {
-        info = await (await locatorOf(rt, op.target, op.index, frame)).evaluateAll((els: any[]) => {
+        info = await (await locatorOf(rt, op.target, op.index, frame)).evaluateAll((els: HTMLElement[]) => {
           const visibleTexts: string[] = []
           for (const el of els) {
             const rect = el.getBoundingClientRect()
@@ -312,7 +316,7 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
         throw wrap(err, { target: op.target })
       }
       const visibleTexts: string[] = info.visibleTexts.map((text: string) => normalizeText(text))
-      const mismatch = (label: string, expected: any, actual: any): SmokeError => new SmokeError(
+      const mismatch = (label: string, expected: unknown, actual: unknown): SmokeError => new SmokeError(
         'assert-mismatch',
         'assert ' + label + ' 不符: expected ' + JSON.stringify(expected) + ', actual ' + JSON.stringify(actual) + ' (target: ' + op.target + ')',
         { expected, actual, target: op.target },
@@ -343,12 +347,13 @@ export function actionMethods(rt: ExecutorRuntime): Record<string, any> {
       return 'assert ok ' + describeTarget(op.target, op.index)
     },
 
-    async evaluate(op: any, ctx: any): Promise<{ detail: string; value: any }> {
+    async evaluate(op: EvaluateStep, ctx: StepContext): Promise<{ detail: string; value: unknown }> {
       let expression: string
       try {
         expression = buildEvaluateExpression(op.js)
-      } catch (err: any) {
-        throw new SmokeError('page-error', err && err.message ? err.message : String(err))
+      } catch (err: unknown) {
+        const e = err as { message?: string }
+        throw new SmokeError('page-error', e && e.message ? e.message : String(err))
       }
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       try {

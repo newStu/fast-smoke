@@ -8,39 +8,43 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import type { FlowDefinition, ExpectedCheck, RunReport, StepRecord, RepeatSummary, RepeatRunSummary, ConsoleErrorEntry, EnvCheckItem } from './types/internal.cjs'
 import { combinePerfForRepeat } from './perf/metrics.cjs'
 import { combineTransitionsForRepeat } from './transition/metrics.cjs'
 
 const REPORT_KIND = 'smoke-report'
 const REPORT_VERSION = 1
 
-function normalizeNetwork(network: any): { total: number; requests: any[] } {
+type ReportInput = Record<string, unknown>
+
+function normalizeNetwork(network: unknown): { total: number; requests: Array<Record<string, unknown>> } {
   if (!network || typeof network !== 'object') return { total: 0, requests: [] }
+  const n = network as Record<string, unknown>
   return {
-    total: Number(network.total) || 0,
-    requests: Array.isArray(network.requests) ? network.requests : [],
+    total: Number(n.total) || 0,
+    requests: Array.isArray(n.requests) ? (n.requests as Array<Record<string, unknown>>) : [],
   }
 }
 
 /** 由执行结果组装报告（不做 I/O，字段顺序稳定，便于 diff 与 node --test）。 */
-function buildReport(input: any = {}): any {
-  const flow = input.flow && typeof input.flow === 'object' ? input.flow : {}
-  const report: any = {
+function buildReport(input: ReportInput = {}): RunReport {
+  const flow = (input.flow && typeof input.flow === 'object' ? input.flow : {}) as Partial<FlowDefinition> & Record<string, unknown>
+  const report: RunReport = {
     kind: REPORT_KIND,
     version: REPORT_VERSION,
-    flow: flow.name || input.flowName || '',
-    target: input.target !== undefined ? input.target : (flow.target !== undefined ? flow.target : null),
+    flow: String(flow.name ?? input.flowName ?? ''),
+    target: (input.target !== undefined ? input.target : (flow.target !== undefined ? flow.target : null)) as RunReport['target'],
     pass: !!input.pass,
     env: !!input.env,
-    mode: input.mode || 'batch',
-    envChecks: Array.isArray(input.envChecks) ? input.envChecks : [],
-    failedStep: input.failedStep === undefined || input.failedStep === null ? null : input.failedStep,
-    steps: Array.isArray(input.steps) ? input.steps : [],
+    mode: (input.mode || 'batch') as RunReport['mode'],
+    envChecks: (Array.isArray(input.envChecks) ? input.envChecks : []) as EnvCheckItem[],
+    failedStep: (input.failedStep === undefined || input.failedStep === null ? null : input.failedStep) as RunReport['failedStep'],
+    steps: (Array.isArray(input.steps) ? input.steps : []) as StepRecord[],
     network: normalizeNetwork(input.network),
-    consoleErrors: Array.isArray(input.consoleErrors) ? input.consoleErrors : [],
-    screenshots: Array.isArray(input.screenshots) ? input.screenshots : [],
-    trace: input.trace === undefined ? null : input.trace,
-    video: input.video === undefined ? null : input.video,
+    consoleErrors: (Array.isArray(input.consoleErrors) ? input.consoleErrors : []) as ConsoleErrorEntry[],
+    screenshots: (Array.isArray(input.screenshots) ? input.screenshots : []) as string[],
+    trace: (input.trace === undefined ? null : input.trace) as RunReport['trace'],
+    video: (input.video === undefined ? null : input.video) as RunReport['video'],
     durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
   }
   // description：flow 顶层内容介绍（写 flow 时填，报告列表 / 详情页「这条在测什么」）
@@ -49,23 +53,23 @@ function buildReport(input: any = {}): any {
   const expected = input.expected !== undefined ? input.expected : flow.expected
   if (expected !== undefined && expected !== null && expected !== '') report.expected = String(expected)
   const expectedChecks = Array.isArray(input.expectedChecks)
-    ? input.expectedChecks
-    : (Array.isArray(flow.expectedChecks) ? flow.expectedChecks : null)
+    ? (input.expectedChecks as ExpectedCheck[])
+    : (Array.isArray(flow.expectedChecks) ? (flow.expectedChecks as ExpectedCheck[]) : null)
   if (expectedChecks && expectedChecks.length) report.expectedChecks = expectedChecks
-  if (input.repeat !== undefined && input.repeat !== null) report.repeat = input.repeat
+  if (input.repeat !== undefined && input.repeat !== null) report.repeat = input.repeat as RepeatSummary
   // P2b 扩展（按需出现，保持 batch 报告形状不变）：
   // - dry-run 的 pending 清单；- stalled 记录；- stopped（live stop 指令中止）
-  if (input.pending !== undefined) report.pending = Array.isArray(input.pending) ? input.pending : []
-  if (Array.isArray(input.stalled) && input.stalled.length) report.stalled = input.stalled
+  if (input.pending !== undefined) report.pending = (Array.isArray(input.pending) ? input.pending : []) as RunReport['pending']
+  if (Array.isArray(input.stalled) && input.stalled.length) report.stalled = input.stalled as RunReport['stalled']
   if (input.stopped) report.stopped = true
   // 网络断言板块（V3 R3）：仅 flow 用了网络断言能力时出现，旧报告形状不变
-  if (input.requestSequence !== undefined && input.requestSequence !== null) report.requestSequence = input.requestSequence
+  if (input.requestSequence !== undefined && input.requestSequence !== null) report.requestSequence = input.requestSequence as RunReport['requestSequence']
   // 页面加载性能板块（perf 方案 F3）：仅 flow 带 perf 且采到导航时出现，旧报告形状不变
-  if (input.perf !== undefined && input.perf !== null) report.perf = input.perf
+  if (input.perf !== undefined && input.perf !== null) report.perf = input.perf as RunReport['perf']
   // 节流仿真署名（perf V2 方案 F-A）：仅 flow 声明 throttle 时出现，旧报告形状不变
-  if (input.throttle !== undefined && input.throttle !== null) report.throttle = input.throttle
+  if (input.throttle !== undefined && input.throttle !== null) report.throttle = input.throttle as Record<string, unknown>
   // SPA 软导航板块（方案 F3）：仅 flow 带 transition 且采到过渡时出现，旧报告形状不变
-  if (Array.isArray(input.transitions) && input.transitions.length) report.transitions = input.transitions
+  if (Array.isArray(input.transitions) && input.transitions.length) report.transitions = input.transitions as RunReport['transitions']
   // V3 单C（R6/R14）：环境标识与场景类型——按需出现，旧报告形状不变
   if (typeof input.reportName === 'string' && input.reportName) report.reportName = input.reportName
   if (typeof input.envLabel === 'string' && input.envLabel) report.envLabel = input.envLabel
@@ -74,20 +78,20 @@ function buildReport(input: any = {}): any {
   // V3 R8：CLI 注入请求头只记头名，值一律打码（调用方给原始值，这里统一脱敏）
   if (Array.isArray(input.extraHeaders) && input.extraHeaders.length) {
     report.extraHeaders = input.extraHeaders
-      .filter((header: any) => header && typeof header.name === 'string' && header.name.trim())
-      .map((header: any) => ({ name: header.name, value: '***' }))
+      .filter((header: { name?: unknown }) => header && typeof header.name === 'string' && header.name.trim())
+      .map((header: { name?: unknown }) => ({ name: String(header.name), value: '***' }))
   }
-  if (Array.isArray(input.scenarioTypes) && input.scenarioTypes.length) report.scenarioTypes = input.scenarioTypes.map(String)
+  if (Array.isArray(input.scenarioTypes) && input.scenarioTypes.length) report.scenarioTypes = (input.scenarioTypes as unknown[]).map(String)
   return report
 }
 
 /** 退出码映射：环境问题 2 优先；否则 pass 0 / 失败 1。 */
-function exitCodeForReport(report: any): 0 | 1 | 2 {
+function exitCodeForReport(report: RunReport | Record<string, unknown> | null): 0 | 1 | 2 {
   if (report && report.env) return 2
   return report && report.pass ? 0 : 1
 }
 
-function summarizeRun(report: any, exitCode: number, run: number): any {
+function summarizeRun(report: RunReport, exitCode: 0 | 1 | 2, run: number): RepeatRunSummary {
   return {
     run,
     pass: !!report.pass,
@@ -98,7 +102,7 @@ function summarizeRun(report: any, exitCode: number, run: number): any {
 }
 
 /** 每步耗时 min/max（跨多遍；只在某遍存在的步骤按已有值算）。 */
-function summarizeStepMs(reports: any[]): Array<{ index: number; op: string; minMs: number; maxMs: number }> {
+function summarizeStepMs(reports: RunReport[]): Array<{ index: number; op: string; minMs: number; maxMs: number }> {
   const byIndex = new Map<number, { index: number; op: string; minMs: number; maxMs: number }>()
   for (const report of reports) {
     for (const step of report.steps || []) {
@@ -120,8 +124,8 @@ function summarizeStepMs(reports: any[]): Array<{ index: number; op: string; min
  * 结论不一致 → 整体判 fail，failedStep 附失败那遍的 failedStep。
  * entries: [{ report, exitCode }]（按跑序），expectedRuns 为请求的遍数（提前中止时 < 预期 → 不一致）。
  */
-function combineRepeatReports(entries: any[], expectedRuns?: number): { report: any; exitCode: 0 | 1 | 2 } {
-  const list: any[] = Array.isArray(entries) ? entries : []
+function combineRepeatReports(entries: Array<{ report: RunReport; exitCode: 0 | 1 | 2 }>, expectedRuns?: number): { report: RunReport; exitCode: 0 | 1 | 2 } {
+  const list: Array<{ report: RunReport; exitCode: 0 | 1 | 2 }> = Array.isArray(entries) ? entries : []
   if (!list.length) throw new Error('combineRepeatReports: 至少需要一遍报告')
   const first = list[0].report
   const expected = expectedRuns == null ? list.length : expectedRuns
@@ -188,7 +192,7 @@ function combineRepeatReports(entries: any[], expectedRuns?: number): { report: 
   return { report, exitCode: exitCodeForReport(report) }
 }
 
-function writeReport(report: any, filePath: string): void {
+function writeReport(report: RunReport, filePath: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   fs.writeFileSync(filePath, JSON.stringify(report, null, 2) + '\n', 'utf8')
 }

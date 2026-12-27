@@ -18,6 +18,7 @@ export interface FeatureInfo {
 
 export interface FlowFeatureInfo {
   name: string
+  id?: string
   href: string | null
 }
 
@@ -75,7 +76,7 @@ function featureMapForProject(
     const htmlFile = featureHtmlFileOf(feature)
     const href = opts.hrefFor ? opts.hrefFor(feature, htmlFile) : null
     for (const flow of feature.flows) {
-      if (!map.has(flow)) map.set(flow, { name: feature.name, href })
+      if (!map.has(flow)) map.set(flow, { name: feature.name, id: feature.group ? feature.group + '/' + feature.slug : feature.slug, href })
     }
   }
   return map

@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { McpToolError } from './protocol.cjs'
+import type { McpArtifactAddress, McpReportState, McpRunRecord, McpRunState, McpRunStatus, McpToolArgs } from '../types/internal.cjs'
 import { OUT_DIR, resolveFlowFile, resolveWithinCwd, flowOutFile, toPosix } from './paths.cjs'
 
 const RUN_BIN = path.join(__dirname, '..', '..', 'bin', 'run.cjs')
@@ -45,7 +46,7 @@ const WAIT_MAX_EVENTS = 5000
  * - fileUrl：file:// 地址（恒可用，不依赖报告服务）；
  * - url：http 地址（仅当产物落在 <cwd>/smoke-out/ 且本机报告服务已启动；否则 null）。
  */
-function artifactAddress(cwd: string, relPosix: string, reportState: any, outDirRel = OUT_DIR): { path: string; absPath: string; fileUrl: string; url: string | null } {
+function artifactAddress(cwd: string, relPosix: string, reportState?: McpReportState | null, outDirRel = OUT_DIR): McpArtifactAddress {
   const absPath = path.resolve(cwd, relPosix.split('/').join(path.sep))
   let url: string | null = null
   if (reportState && typeof reportState.urlFor === 'function' && relPosix.startsWith(outDirRel + '/')) {
@@ -59,16 +60,17 @@ function artifactAddress(cwd: string, relPosix: string, reportState: any, outDir
   }
 }
 
-function pageBaseUrlOf(reportState: any): string | null {
+function pageBaseUrlOf(reportState?: McpReportState | null): string | null {
   return reportState && typeof reportState.baseUrl === 'function' ? reportState.baseUrl() : null
 }
 
-function readJsonFile(abs: string, what: string): any {
+function readJsonFile(abs: string, what: string): unknown {
   let raw: string
   try {
     raw = fs.readFileSync(abs, 'utf8')
-  } catch (err: any) {
-    throw new McpToolError(what + '不存在或不可读: ' + abs + '（' + (err && err.message ? err.message : String(err)) + '）')
+  } catch (err: unknown) {
+    const e = err as { message?: string }
+    throw new McpToolError(what + '不存在或不可读: ' + abs + '（' + (e && e.message ? e.message : String(err)) + '）')
   }
   try {
     return JSON.parse(raw)
@@ -104,7 +106,7 @@ function requireAdapterParam(cwd: string, adapterRel: unknown): { abs: string; r
  * → smoke-out/<flow>/<flow>.json（V1 一页一夹，只读）→ smoke-out/<flow>.json（V0 平铺，只读）。
  * 不存在 / 解析失败 → null。
  */
-function latestReportSummary(cwd: string, flowName: string): any {
+function latestReportSummary(cwd: string, flowName: string): Record<string, unknown> | null {
   const primary = flowOutFile(cwd, flowName, '.json')
   const candidates: string[] = []
   if (primary.ok) candidates.push(primary.abs)
@@ -114,9 +116,9 @@ function latestReportSummary(cwd: string, flowName: string): any {
   }
   const reportPath = candidates.find((candidate) => { try { return fs.statSync(candidate).isFile() } catch (_err) { return false } })
   if (!reportPath) return null
-  let report: any
+  let report: Record<string, unknown> | null = null
   try {
-    report = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+    report = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Record<string, unknown>
   } catch (_err) {
     return null
   }
@@ -125,9 +127,10 @@ function latestReportSummary(cwd: string, flowName: string): any {
     mtimeIso = fs.statSync(reportPath).mtime.toISOString()
   } catch (_err) { /* ignore */ }
   // F5 数据档汇总计数（use 溯源记录的过 X/N 档；无 use 记录 → null，消费方按旧形状渲染零变化）
-  const useSteps: any[] = Array.isArray(report.steps) ? report.steps.filter((s: any) => s && s.use) : []
+  const stepsRaw = Array.isArray(report.steps) ? (report.steps as Array<Record<string, unknown>>) : []
+  const useSteps = stepsRaw.filter((s) => s && s.use)
   const useDatasets = useSteps.length
-    ? { total: useSteps.length, passed: useSteps.filter((s: any) => s.ok === true).length }
+    ? { total: useSteps.length, passed: useSteps.filter((s) => s.ok === true).length }
     : null
   return {
     pass: !!report.pass,
@@ -204,7 +207,7 @@ function eventsFileHasDone(abs: string): boolean {
 }
 
 /** 后台 run 注册表（每个 MCP server 实例一份；测试可独立建）。 */
-function makeRunState(): { runs: Map<string, any>; latestByFlow: Map<string, any> } {
+function makeRunState(): McpRunState {
   return {
     runs: new Map(),        // runId -> record
     latestByFlow: new Map(), // flowName -> 最近一次 record（含已退出，供 read_report / read_events 关联状态）
@@ -212,9 +215,9 @@ function makeRunState(): { runs: Map<string, any>; latestByFlow: Map<string, any
 }
 
 /** 给客户端看的后台 run 状态摘要。 */
-function runStatusOf(run: any, hasDone: boolean): any {
+function runStatusOf(run: McpRunRecord | null | undefined, hasDone: boolean): McpRunStatus | null {
   if (!run) return null
-  const status: any = {
+  const status: McpRunStatus = {
     runId: run.runId,
     pid: run.pid,
     alive: run.alive,
@@ -229,7 +232,7 @@ function runStatusOf(run: any, hasDone: boolean): any {
   return status
 }
 
-async function waitForRunExit(run: any, maxMs: number): Promise<void> {
+async function waitForRunExit(run: McpRunRecord | null | undefined, maxMs: number): Promise<void> {
   if (!run || !run.alive) return
   let timer: ReturnType<typeof setTimeout> | null = null
   try {

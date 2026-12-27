@@ -14,6 +14,8 @@ import { urlMatches } from '../../netassert/traffic.cjs'
 import { writeTrafficExchange, bodySizeFlags, isTextualContentType, trafficDirFor } from '../../netassert/traffic.cjs'
 import { collectImplicitCaptureRules } from '../../netassert/flowScan.cjs'
 import C from '../../constants.cjs'
+import type { Page, Request as PWRequest, Response as PWResponse, WebSocket as PWWebSocket, ConsoleMessage, Route } from 'playwright-core'
+import type { RequestEntry, StreamEntry, MockRecord, CaptureRule, TrafficExchange, ConsoleErrorEntry, SmokeExecutor, RequestSummary } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
 import { errorMessage, headerOf } from './shared.cjs'
 
@@ -33,11 +35,11 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
   const streamEntries = rt.streamEntries
   const emit = rt.emit
 
-  function requestResourceType(request: any): string {
+  function requestResourceType(request: PWRequest | null): string {
     try { return typeof request?.resourceType === 'function' ? String(request.resourceType()) : '' } catch (_err) { return '' }
   }
 
-  function matchesCaptureRule(request: any, url: string, method: string): boolean {
+  function matchesCaptureRule(request: PWRequest, url: string, method: string): boolean {
     const captureRules = rt.captureRules
     const rtype = requestResourceType(request)
     if (rtype !== 'xhr' && rtype !== 'fetch') return false
@@ -52,7 +54,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
   }
 
   /** apiCapture / apiAssert / paramDep 注册捕获规则（导出给 netAssert 组使用）。 */
-  function ensureCaptureRule(rule: { urlPattern?: string; method?: string; all?: boolean; source: string }): void {
+  function ensureCaptureRule(rule: CaptureRule): void {
     const captureRules = rt.captureRules
     const dup = captureRules.some((r) => r.source === rule.source && r.urlPattern === rule.urlPattern && r.method === rule.method && !!r.all === !!rule.all)
     if (!dup) captureRules.push(rule)
@@ -63,7 +65,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
   }
 
   /** 异步读体 + 落盘（meta 同步登记 seq 保证顺序；exchange.finished 在体读完 / 失败后置 true）。 */
-  function captureTraffic(entry: any, response: any, request: any, failureText?: string): Promise<void> {
+  function captureTraffic(entry: RequestEntry, response: PWResponse | null, request: PWRequest, failureText?: string): Promise<void> {
     const trafficExchanges = rt.trafficExchanges
     const trafficBySeq = rt.trafficBySeq
     const trafficDir = rt.trafficDir
@@ -73,7 +75,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     let responseHeaders: Record<string, string> = {}
     try { requestHeaders = typeof request?.headers === 'function' ? (request.headers() || {}) : {} } catch (_err) { /* ignore */ }
     try { responseHeaders = response && typeof response.headers === 'function' ? (response.headers() || {}) : {} } catch (_err) { /* ignore */ }
-    const exchange: any = {
+    const exchange: TrafficExchange = {
       seq,
       ts: entry.ts,
       finishedAt: entry.finishedAt == null ? null : entry.finishedAt,
@@ -140,14 +142,14 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     return task
   }
 
-  const onRequest = (request: any): void => {
+  const onRequest = (request: PWRequest): void => {
     // 记录请求所属 frame URL（V3 R1）：request op 的 frame 过滤按精确匹配该 URL
     let frameUrl: string | null = null
     try {
       const frame = typeof request.frame === 'function' ? request.frame() : null
       frameUrl = frame && typeof frame.url === 'function' ? frame.url() : null
     } catch (_err) { /* detach 中的 frame 取不到按 null */ }
-    const entry = {
+    const entry: RequestEntry = {
       seq: requests.length + 1,
       url: request.url(),
       method: request.method(),
@@ -163,15 +165,16 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     requests.push(entry)
     requestMap.set(request, entry)
   }
-  const onResponse = (response: any): void => {
+  const onResponse = (response: PWResponse): void => {
     const request = response.request()
     const entry = requestMap.get(request)
     if (!entry) return
-    entry.status = response.status()
+    const status = response.status()
+    entry.status = status
     entry.finished = true
     entry.finishedAt = Date.now()
-    if (entry.status >= 500) {
-      emit({ type: 'request', url: redactUrl(entry.url), method: entry.method, status: entry.status })
+    if (status >= 500) {
+      emit({ type: 'request', url: redactUrl(entry.url), method: entry.method, status })
     }
     // P0-6：自动捕获 text/event-stream（SSE）响应流
     try {
@@ -204,7 +207,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     } catch (_err) { /* ignore */ }
     if (matchesCaptureRule(request, entry.url, entry.method)) captureTraffic(entry, response, request)
   }
-  const onRequestFailed = (request: any): void => {
+  const onRequestFailed = (request: PWRequest): void => {
     const entry = requestMap.get(request)
     if (!entry) return
     entry.status = 0
@@ -220,20 +223,21 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
       captureTraffic(entry, null, request, failureText)
     }
   }
-  const onConsole = (message: any): void => {
+  const onConsole = (message: ConsoleMessage): void => {
     if (message.type() !== 'error') return
-    const item = { type: 'console', text: redactText(message.text()), ts: Date.now() }
+    const item: ConsoleErrorEntry = { type: 'console', text: redactText(message.text()), ts: Date.now() }
     consoleErrors.push(item)
     emit({ type: 'console-error', channel: 'console', text: item.text })
   }
-  const onPageError = (error: any): void => {
-    const item = { type: 'pageerror', text: redactText(error && error.message ? error.message : String(error)), ts: Date.now() }
+  const onPageError = (error: Error): void => {
+    const e = error as { message?: string }
+    const item: ConsoleErrorEntry = { type: 'pageerror', text: redactText(e && e.message ? e.message : String(error)), ts: Date.now() }
     consoleErrors.push(item)
     emit({ type: 'console-error', channel: 'pageerror', text: item.text })
   }
-  const onWebSocket = (ws: any): void => {
-    const wsEntry = {
-      kind: 'ws' as const,
+  const onWebSocket = (ws: PWWebSocket): void => {
+    const wsEntry: StreamEntry = {
+      kind: 'ws',
       url: typeof ws.url === 'function' ? String(ws.url()) : '',
       openedAt: Date.now(),
       closedAt: null as number | null,
@@ -242,7 +246,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     }
     streamEntries.push(wsEntry)
     if (typeof ws.on === 'function') {
-      ws.on('framereceived', (frame: any) => {
+      ws.on('framereceived', (frame: { payload: string | Buffer }) => {
         const payload = frame && frame.payload !== undefined ? frame.payload : ''
         wsEntry.events.push(typeof payload === 'string' ? payload : Buffer.from(payload).toString('utf8'))
       })
@@ -252,7 +256,7 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
       })
     }
   }
-  const attachPageListeners = (targetPage: any): void => {
+  const attachPageListeners = (targetPage: Page): void => {
     if (!targetPage || typeof targetPage.on !== 'function') return
     targetPage.on('request', onRequest)
     targetPage.on('response', onResponse)
@@ -261,12 +265,14 @@ export function setupNetworkState(rt: ExecutorRuntime): void {
     targetPage.on('pageerror', onPageError)
     targetPage.on('websocket', onWebSocket)
   }
-  const detachPageListeners = (targetPage: any): void => {
+  const detachPageListeners = (targetPage: Page): void => {
     if (!targetPage) return
-    const detach = (event: string, handler: any): void => {
+    // off 的 event/listener 联合类型收不进一个签名——收口处做窄断言（handler 已是具体监听函数）
+    const detach = (event: string, handler: (...args: never[]) => void): void => {
       try {
-        if (typeof targetPage.off === 'function') targetPage.off(event, handler)
-        else if (typeof targetPage.removeListener === 'function') targetPage.removeListener(event, handler)
+        const p = targetPage as unknown as { off?: (e: string, h: (...args: never[]) => void) => void; removeListener?: (e: string, h: (...args: never[]) => void) => void }
+        if (typeof p.off === 'function') p.off(event, handler)
+        else if (typeof p.removeListener === 'function') p.removeListener(event, handler)
       } catch (_err) { /* 页面已关闭时忽略 */ }
     }
     detach('request', onRequest)
@@ -295,7 +301,7 @@ export function ensureCaptureRuleOf(rt: ExecutorRuntime, rule: { urlPattern?: st
 }
 
 /** 执行器素材方法（挂在 executor 上）：网络状态快照 / 摘要 / 请求序列 / 流量交换 / console 错误。 */
-export function networkStateMethods(rt: ExecutorRuntime): Record<string, any> {
+export function networkStateMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'getNetworkState' | 'getRequestSequence' | 'getTrafficExchanges' | 'getNetworkSummary' | 'getConsoleErrors'> {
   return {
     async getNetworkState(): Promise<{ inFlight: number; lastCompletedAt: number | null; lastActivityAt: number | null }> {
       let inFlight = rt.pendingCaptures.size
@@ -314,10 +320,10 @@ export function networkStateMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** 报告 requestSequence 原始素材（requests + mock 历史；组装 / 打码在 netassert/reportSection.cts）。 */
-    async getRequestSequence(): Promise<any> {
+    async getRequestSequence(): Promise<{ entries: Array<Record<string, unknown>>; mocks: MockRecord[] }> {
       await rt.pendingCaptureTasks().catch(() => {})
       return {
-        entries: rt.requests.map((entry: any) => ({
+        entries: rt.requests.map((entry: RequestEntry) => ({
           seq: entry.seq,
           url: entry.url,
           method: entry.method,
@@ -328,20 +334,20 @@ export function networkStateMethods(rt: ExecutorRuntime): Record<string, any> {
           // V4 F2：挂起请求（hold）带 held / heldId；released 三态——true 已释放 / false 收尾放行未释放
           ...(entry.held ? { held: true, heldId: entry.heldId, released: entry.released === true, ...(entry.released !== undefined ? { releasedBy: entry.releasedBy } : {}) } : {}),
         })),
-        mocks: rt.mockHistory.map((record: any) => ({ ...record })),
+        mocks: rt.mockHistory.map((record: MockRecord) => ({ ...record })),
       }
     },
 
     /** 流量捕获素材（live / 诊断 / 后续契约文档用）。 */
-    getTrafficExchanges(): any[] {
+    getTrafficExchanges(): TrafficExchange[] {
       return rt.trafficExchanges.slice()
     },
 
-    getNetworkSummary(): any {
+    getNetworkSummary(): { total: number; requests: RequestSummary[] } {
       return summarizeNetwork(rt.requests)
     },
 
-    getConsoleErrors(): any[] {
+    getConsoleErrors(): ConsoleErrorEntry[] {
       return rt.consoleErrors.slice()
     },
   }

@@ -24,6 +24,25 @@ npx smoke-run --url <base> scripts/flows/login-case.json \
 
 MCP 线（架构治理方案 F3）：`smoke_probe({ url } 或 { flow })` 一步替代 ①——直接返回精简 `nodes[]` 索引 + `patterns` 摘要 + 产物地址（不用再读 probe.json 原始证据），产物仍落 `smoke-out/probe/`；之后 ②–⑤ 照旧（MCP 用 `smoke_dry_run` / `smoke_run_flow` 替代 CLI ④⑤）。
 
+## 交付硬门禁：探测结果必须落节点库（不许只交 `.md` 总结）
+
+「扫描 / 探测页面」的交付物**只有一种**：`smoke-out/probe/<base>.steps.json` 物化节点库（+ `.probe.json` 场景清单）。只交一份手写 Markdown 总结 = 没交付——节点库才是 flow 可直接 `use`、可校验、可复跑的单源，散文总结会漂移且无法被 dry-run 验证。
+
+## 测试交接：导出节点库给测试走 `smoke-kit`
+
+用户说「导出节点库给测试」「打个交接包」「让测试自己跑冒烟」时，不要手工挑文件压缩——**手工压缩容易把 `smoke-env.local.json` / `.env` / storageState 真实凭据一起发出去**。走确定性 CLI：
+
+```bash
+npx smoke-kit                                   # 收集 scripts/steps/ + 脱敏模板 + README/NODES 渲染 + 黑名单安检 + zip
+npx smoke-kit --url https://test.example.com/login   # 先现场探一个页面，probe 节点库一并并入
+npx smoke-kit --no-zip                          # 只出目录：AI 在 README.md 末尾补一小段业务说明后再压
+```
+
+- AI 分工：机器侧 `smoke-kit` 干完 90%（收集 / 校验 / 脱敏 / 文档 / 安检 / zip）；AI 只做 10% 可选补写（README 末尾补「本轮建议优先覆盖的业务路线」，不改 JSON 契约）；补写完对目录重新 `npx smoke-kit --no-zip`（覆盖式重建会丢手写内容，补写内容写在最终 zip 前完成，或自行 `zip` 该目录）；
+- 包内绝不带真实凭据：`--env` 源只取字段结构，baseUrl / headers / 敏感参数一律 `env:SMOKE_*` 占位；打包前黑名单二次扫描（`.env` / `*storageState*` / `*secret*` / 明文 Bearer token），命中即中止 exit 1；
+- 交付三件套说清楚：zip 路径、包含节点数、待测试自行填写的变量清单（manifest.json `pendingVars`）；
+- 测试侧自助闭环：解压 → 按 README.md 三步填账号 → `npm run list-steps` / `dry-run` / `smoke --report`。
+
 ## 节点索引阅读法
 
 - probe 产物 `<base>.probe.json`：`patterns[]`（模式 / 置信度 / 匹配选择器 / 挂的配方 id）+ `nodes[]`（物化节点索引：name / recipeId / intent / datasets / selector）；

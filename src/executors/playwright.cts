@@ -23,6 +23,7 @@
 
 import { chromium, _electron } from 'playwright-core'
 import type { PlaywrightExecutorArgs, ExecutorRuntime } from './playwright/shared.cjs'
+import type { SmokeExecutor, ExecutorEmitPayload, RequestEntry, TrafficExchange } from '../types/internal.cjs'
 import { setupNetworkState } from './playwright/networkState.cjs'
 import { networkStateMethods } from './playwright/networkState.cjs'
 import { mockMethods } from './playwright/mock.cjs'
@@ -40,7 +41,7 @@ export type { PlaywrightExecutorArgs }
 /**
  * 创建 Playwright 执行器。
  */
-function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, flowOutDir, runIndex = 0 }: PlaywrightExecutorArgs = {}): any {
+function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, flowOutDir, runIndex = 0 }: PlaywrightExecutorArgs = {}): SmokeExecutor {
   if (!initialPage || typeof initialPage.locator !== 'function') throw new Error('createPlaywrightExecutor: 缺少 Playwright page')
   const mainPage = initialPage
 
@@ -50,7 +51,7 @@ function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, f
     flow,
     flowOutDir,
     runIndex,
-    emit: (payload: any): void => {
+    emit: (payload: ExecutorEmitPayload): void => {
       if (typeof onEvent === 'function') onEvent(payload)
     },
     wrap,
@@ -67,15 +68,15 @@ function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, f
 
     /** 捕获的请求条目：{ seq, url, method, status, ts, finishedAt, finished, frameUrl, mockHit, mockPattern, trafficSeq }；status null = 尚无响应。 */
     requests: [],
-    requestMap: new WeakMap<object, any>(),
+    requestMap: new WeakMap<object, RequestEntry>(),
     consoleErrors: [],
 
     /** mock 路由表：urlPattern 原串 → [{ matcher, handler, action }]（可叠加、可按 pattern 清除）。 */
-    mockRoutes: new Map<string, any[]>(),
+    mockRoutes: new Map(),
     /** mock 规则摘要历史（报告 R13：规则清单 + 命中次数；clear 后仍保留命中统计）。 */
     mockHistory: [],
     /** mock hold 挂起队列（V4 F2）：规则 id → [{ route, entry }]；mockRelease 取队首，收尾统一放行。 */
-    heldByRule: new Map<string, Array<{ route: any; entry: any }>>(),
+    heldByRule: new Map(),
 
     /** 流式捕获表（P0-6）：SSE / WebSocket 连接与帧记录（监听写入，streamAssert 读）。 */
     streamEntries: [],
@@ -84,7 +85,7 @@ function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, f
 
     captureRules: [],
     trafficExchanges: [],
-    trafficBySeq: new Map<number, any>(),
+    trafficBySeq: new Map<number, TrafficExchange>(),
     pendingCaptures: new Set<Promise<void>>(),
     trafficDir: null,
 
@@ -98,13 +99,14 @@ function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, f
     transitionEntries: [],
     transitionClockDistorted: false,
 
-    executor: null as any,
+    // 装配后回填（waitForQuiet 等跨组协作在装配完成前不会触发）；此处窄断言绕开初始化顺序
+    executor: null as unknown as SmokeExecutor,
 
-    frameSpecOf: (op: any, ctx: any) => frameSpecOf(op, ctx),
-    frameTimeoutOf: (op: any, ctx: any) => frameTimeoutOf(op, ctx),
+    frameSpecOf: (op, ctx) => frameSpecOf(op, ctx),
+    frameTimeoutOf: (op, ctx) => frameTimeoutOf(op, ctx),
     frameDescriptors: () => frameDescriptors(rt),
     resolveFrameHandle: (spec: unknown, timeoutMs: number) => resolveFrameHandle(rt, spec, timeoutMs),
-    locatorOf: (target: unknown, index: unknown, frame: any) => locatorOf(rt, target, index, frame),
+    locatorOf: (target, index, frame) => locatorOf(rt, target, index, frame),
   }
 
   // ── 装配时序（与拆分前的同步语句顺序等价；返回前监听 / init 全部就位）──
@@ -112,7 +114,7 @@ function createPlaywrightExecutor({ page: initialPage, baseUrl, onEvent, flow, f
   rt.attachPageListeners(mainPage)
   initPerfAndThrottle(rt)
 
-  const executor: any = {
+  const executor: SmokeExecutor = {
     ...actionMethods(rt),
     ...controlMethods(rt),
     ...perfMethods(rt),

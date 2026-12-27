@@ -33,9 +33,19 @@ import {
   waitForRunExit,
 } from './shared.cjs'
 import { readBoolArg, readStepsArg, buildRunCliArgs } from './args.cjs'
+import type { McpToolArgs, McpCtx, McpReportState, McpRunState, McpEventsResult, McpArtifactAddress, McpRunStatus, RunReport } from '../types/internal.cjs'
+
+/** 步骤库摘要条目（listFlows 返回）。 */
+interface StepLibrarySummary {
+  file: string
+  name?: string
+  ok: boolean
+  steps?: Array<{ name: string; description: string; requires: unknown[]; params: Record<string, unknown> }>
+  error?: string
+}
 
 /** 读项目 scripts/steps/*.steps.json 摘要（供 AI 发现可用步骤库与步骤名；坏文件标 error 不炸清单）。 */
-function readStepLibraries(cwd: string): any[] {
+function readStepLibraries(cwd: string): StepLibrarySummary[] {
   const dirAbs = path.join(cwd, STEPS_DIR)
   let names: string[] = []
   try {
@@ -62,18 +72,37 @@ function readStepLibraries(cwd: string): any[] {
           }
         }) : [],
       }
-    } catch (err: any) {
-      return { file: rel, ok: false, steps: [], error: err && err.message ? err.message : String(err) }
+    } catch (err: unknown) {
+      const e = err as { message?: string }
+      return { file: rel, ok: false, steps: [], error: e && e.message ? e.message : String(err) }
     }
   })
 }
 
+/** 清单条目（smoke-flow / smoke-feature 两态）。 */
+interface FlowListEntry {
+  kind?: string
+  file: string
+  name?: string
+  group?: string | null
+  target?: unknown
+  locale?: unknown
+  steps?: number
+  setup?: number
+  points?: number
+  latestReport?: Record<string, unknown> | null
+  error?: string
+}
+
 /** 解析一个 flow / feature 清单文件并生成清单条目（file 名可带需求目录前缀 `<g>/<file>`）。 */
-function describeFlowFile(cwd: string, abs: string, fileLabel: string, canonicalName: string): any {
-  let parsed: any
+function describeFlowFile(cwd: string, abs: string, fileLabel: string, canonicalName: string): FlowListEntry {
+  let parsed: Record<string, unknown> | null = null
   try {
-    parsed = JSON.parse(fs.readFileSync(abs, 'utf8'))
+    parsed = JSON.parse(fs.readFileSync(abs, 'utf8')) as Record<string, unknown>
   } catch (_err) {
+    return { file: fileLabel, error: 'parse-failed' }
+  }
+  if (!parsed || typeof parsed !== 'object') {
     return { file: fileLabel, error: 'parse-failed' }
   }
   if (!parsed || typeof parsed !== 'object') {
@@ -83,7 +112,7 @@ function describeFlowFile(cwd: string, abs: string, fileLabel: string, canonical
     return {
       kind: 'smoke-feature',
       file: fileLabel,
-      name: parsed.name || fileLabel,
+      name: (parsed.name as string) || fileLabel,
       points: Array.isArray(parsed.points) ? parsed.points.length : 0,
       latestReport: latestReportSummary(cwd, canonicalName),
     }
@@ -92,7 +121,7 @@ function describeFlowFile(cwd: string, abs: string, fileLabel: string, canonical
     return {
       kind: 'smoke-flow',
       file: fileLabel,
-      name: parsed.name || '',
+      name: (parsed.name as string) || '',
       group: canonicalName.includes('/') ? canonicalName.split('/')[0] : null,
       target: parsed.target === undefined ? null : parsed.target,
       locale: parsed.locale === undefined ? null : parsed.locale,
@@ -104,12 +133,12 @@ function describeFlowFile(cwd: string, abs: string, fileLabel: string, canonical
   return { file: fileLabel, error: 'unknown-kind' }
 }
 
-async function listFlows(args: any, ctx: any, reportState: any): Promise<any> {
+async function listFlows(args: McpToolArgs, ctx: McpCtx, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   if (reportState) await reportState.ensure()
   const pageBaseUrl = pageBaseUrlOf(reportState)
   const flowsDirAbs = path.join(cwd, FLOWS_DIR)
-  const flows: any[] = []
+  const flows: FlowListEntry[] = []
   const stepLibraries = readStepLibraries(cwd)
   let entries: fs.Dirent[] = []
   try {
@@ -141,23 +170,23 @@ async function listFlows(args: any, ctx: any, reportState: any): Promise<any> {
  * ETIMEDOUT 或带 signal）与子进程启动失败（ENOENT 等），不再把超时误报成启动失败。
  * 返回 null 表示无启动/超时错误。
  */
-function describeDryRunSpawnFailure(result: any, timeoutMs: number): string | null {
-  const err = result && result.error ? result.error : null
+function describeDryRunSpawnFailure(result: ReturnType<typeof spawnSync>, timeoutMs: number): string | null {
+  const err = result && result.error ? result.error as NodeJS.ErrnoException : null
   const signal = result && result.signal ? result.signal : null
   if (err && err.code === 'ETIMEDOUT') {
     return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（ETIMEDOUT）；可加大 timeoutMs 重试'
   }
   if (signal) {
-    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（signal=' + signal + '）；可加大 timeoutMs 重试'
+    return 'dry-run 超过 ' + timeoutMs + 'ms 被终止（signal=' + String(signal) + '）；可加大 timeoutMs 重试'
   }
   if (err) {
-    return 'dry-run 子进程启动失败: ' + err.message
+    return 'dry-run 子进程启动失败: ' + (err.message || String(err))
   }
   return null
 }
 
 /** dry-run（选择器分诊，秒级）：复用 bin/run.cjs --dry-run 子进程，跑完读报告回传。 */
-async function dryRunFlow(args: any, ctx: any, reportState: any): Promise<any> {
+async function dryRunFlow(args: McpToolArgs, ctx: McpCtx, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   const { cliArgs: targetArgs, flow } = buildRunCliArgs(args, cwd)
   const timeoutMs = args.timeoutMs === undefined ? DRY_RUN_DEFAULT_TIMEOUT_MS : Number(args.timeoutMs)
@@ -169,7 +198,7 @@ async function dryRunFlow(args: any, ctx: any, reportState: any): Promise<any> {
   const cliArgs = [...targetArgs, '--dry-run']
   if (requireSteps) cliArgs.push('--require-steps')
   for (const file of stepFiles) cliArgs.push('--steps', file)
-  const result: any = spawnSync(process.execPath, [RUN_BIN, ...cliArgs], {
+  const result = spawnSync(process.execPath, [RUN_BIN, ...cliArgs], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -185,7 +214,7 @@ async function dryRunFlow(args: any, ctx: any, reportState: any): Promise<any> {
     // 校验失败 / 环境起不来等不落报告的路径：把 stderr 带回去
     throw new McpToolError('dry-run 未落报告（exit=' + result.status + '）\n' + String(result.stderr || '').trim())
   }
-  const report = readJsonFile(reportPath, 'dry-run 报告')
+  const report = readJsonFile(reportPath, 'dry-run 报告') as RunReport
   if (reportState) await reportState.ensure()
   const reportRel = outRel.rel
   return {
@@ -202,15 +231,15 @@ async function dryRunFlow(args: any, ctx: any, reportState: any): Promise<any> {
  * 若该 flow 是本 server 起的 run 且事件流已有 done，则等 run 子进程退出（≤5s）再读，
  * 避免客户端「见 done 即取报告」撞上报告尚未写完的窗口。
  */
-async function readReport(args: any, ctx: any, runState: any, reportState: any): Promise<any> {
+async function readReport(args: McpToolArgs, ctx: McpCtx, runState?: McpRunState | null, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   if (reportState) await reportState.ensure()
-  let target: any
+  let target: { ok: true; abs: string; rel: string } | { ok: false; error: string }
   if (args.flow !== undefined && args.path !== undefined) {
     throw new McpToolError('flow 与 path 只能给一个')
   }
   if (args.flow !== undefined) {
-    const run = runState ? runState.latestByFlow.get(args.flow) : null
+    const run = runState ? runState.latestByFlow.get(args.flow as string) ?? null : null
     // V3 补齐：该 flow 有 tracked run 时按其 reportRel（reportName 可改基名）回查
     target = run && run.reportRel ? resolveWithinCwd(cwd, run.reportRel) : flowOutFile(cwd, String(args.flow), '.json')
     if (!target.ok) throw new McpToolError(target.error)
@@ -239,9 +268,9 @@ async function readReport(args: any, ctx: any, runState: any, reportState: any):
     throw new McpToolError('文件超过 ' + REPORT_MAX_BYTES + ' 字节上限，拒绝读取: ' + target.rel)
   }
   const report = readJsonFile(target.abs, '报告')
-  const address = artifactAddress(cwd, target.rel, reportState)
+  const address: McpArtifactAddress = artifactAddress(cwd, target.rel, reportState)
   // 同场景 HTML 报告（--report 产物）若存在，一并给可打开地址
-  let reportHtml: any = null
+  let reportHtml: McpArtifactAddress | null = null
   if (target.rel.endsWith('.json')) {
     const htmlRel = target.rel.slice(0, -'.json'.length) + '.report.html'
     if (fs.existsSync(path.resolve(cwd, htmlRel.split('/').join(path.sep)))) {
@@ -269,13 +298,13 @@ async function readReport(args: any, ctx: any, runState: any, reportState: any):
  * 传入 runState 且 flow 是本 server 起的后台 run 时，结果附 run 状态（pid / alive / exitCode）；
  * run 刚起步、事件流还没创建时返回空批次而不是报错（便于客户端立即开轮询）。
  */
-function readEvents(args: any, ctx: any, runState: any): any {
+function readEvents(args: McpToolArgs, ctx: McpCtx, runState?: McpRunState | null): McpEventsResult {
   const cwd = ctx.cwd
-  let target: any
+  let target: { ok: true; abs: string; rel: string } | { ok: false; error: string }
   if (args.flow !== undefined && args.path !== undefined) {
     throw new McpToolError('flow 与 path 只能给一个')
   }
-  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow) : null
+  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow as string) ?? null : null
   if (args.flow !== undefined) {
     // V3 补齐：该 flow 有 tracked run 时按它的实际事件流路径（reportName 可能改了基名）回查
     target = trackedRun && trackedRun.eventsRel ? resolveWithinCwd(cwd, trackedRun.eventsRel) : flowOutFile(cwd, String(args.flow), '.live.jsonl')
@@ -298,7 +327,7 @@ function readEvents(args: any, ctx: any, runState: any): any {
   }
   if (!fs.existsSync(target.abs)) {
     if (trackedRun) {
-      const empty: any = {
+      const empty: McpEventsResult = {
         path: target.rel,
         fileSizeBytes: 0,
         events: [],
@@ -317,7 +346,7 @@ function readEvents(args: any, ctx: any, runState: any): any {
   }
 
   const fd = fs.openSync(target.abs, 'r')
-  let events: any[] = []
+  let events: McpEventsResult['events'] = []
   let nextOffset = offset
   let fileSizeBytes = 0
   let truncated = false
@@ -326,7 +355,7 @@ function readEvents(args: any, ctx: any, runState: any): any {
   try {
     fileSizeBytes = fs.fstatSync(fd).size
     if (offset >= fileSizeBytes) {
-      const result: any = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const result: McpEventsResult = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
       const status = runStatusOf(trackedRun, false)
       if (status) result.run = status
       return result
@@ -338,17 +367,17 @@ function readEvents(args: any, ctx: any, runState: any): any {
     // 行尾不完整的半行（写入进行中）留到下次：游标只推进到最后一个换行为止
     const lastNewline = text.lastIndexOf('\n')
     if (lastNewline < 0) {
-      const result: any = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
+      const result: McpEventsResult = { path: target.rel, fileSizeBytes, events: [], nextOffset: offset, truncated: false, hasDone: false }
       const status = runStatusOf(trackedRun, false)
       if (status) result.run = status
       return result
     }
     text = text.slice(0, lastNewline + 1)
     const lines = text.split('\n').filter((line) => line.length > 0)
-    const parsed: any[] = []
+    const parsed: McpEventsResult['events'] = []
     for (const line of lines) {
       try {
-        parsed.push(JSON.parse(line))
+        parsed.push(JSON.parse(line) as McpEventsResult['events'][number])
       } catch (_err) {
         brokenLines += 1
       }
@@ -360,7 +389,7 @@ function readEvents(args: any, ctx: any, runState: any): any {
   } finally {
     fs.closeSync(fd)
   }
-  const result: any = {
+  const result: McpEventsResult = {
     path: target.rel,
     fileSizeBytes,
     events,

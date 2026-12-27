@@ -11,6 +11,7 @@ import { VAR_NAME_RE, SAFE_FILE_NAME_RE, HTTP_URL_RE } from '../lib/patterns.cjs
 import { wholeEnvRefName } from '../lib/envConfig.cjs'
 import { resolveWithinCwd } from './paths.cjs'
 import { DEFAULT_ADAPTER_REL, requireFlowParam, requireAdapterParam } from './shared.cjs'
+import type { McpToolArgs } from '../types/internal.cjs'
 
 /** 可选 steps 参数：cwd 内相对路径的 *.steps.json 数组（显式指定步骤库，避免加载无关库 / 解决重名隔离）。 */
 function readStepsArg(value: unknown, cwd: string, name = 'steps'): string[] {
@@ -118,7 +119,7 @@ function readStorageStateArg(cwd: string, value: unknown): string | null {
 }
 
 /** 组装公共 CLI 参数（除 --adapter / flow 路径外）；返回 --env-label 值供出参回显。 */
-function buildCommonCliArgs(args: any, cwd: string): { cliArgs: string[]; url: string | null; envLabel: string | null } {
+function buildCommonCliArgs(args: McpToolArgs, cwd: string): { cliArgs: string[]; url: string | null; envLabel: string | null } {
   const cliArgs: string[] = []
   const url = readUrlArg(args.url)
   if (url) {
@@ -141,7 +142,7 @@ function buildCommonCliArgs(args: any, cwd: string): { cliArgs: string[]; url: s
 }
 
 /** flow + 适配器/远程线 + 公共参数 → 完整 CLI 参数（flow 路径放最后）。 */
-function buildRunCliArgs(args: any, cwd: string): { cliArgs: string[]; flow: { abs: string; rel: string }; common: { cliArgs: string[]; url: string | null; envLabel: string | null } } {
+function buildRunCliArgs(args: McpToolArgs, cwd: string): { cliArgs: string[]; flow: { abs: string; rel: string }; common: { cliArgs: string[]; url: string | null; envLabel: string | null } } {
   const flow = requireFlowParam(cwd, args.flow)
   const common = buildCommonCliArgs(args, cwd)
   const cliArgs: string[] = []

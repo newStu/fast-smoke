@@ -5,9 +5,10 @@
  */
 
 import { buildReport } from '../report.cjs'
+import type { FlowDefinition, RunMode, RunReport } from '../types/internal.cjs'
 
 function normalizeEnvChecks(list: unknown): Array<{ check: string; ok: boolean; hint: string; skipped?: boolean }> {
-  const raw: any[] = Array.isArray(list) ? list : []
+  const raw: Array<Record<string, unknown>> = Array.isArray(list) ? list : []
   return raw.map((item) => ({
     check: item && item.check !== undefined ? String(item.check) : '',
     ok: !!(item && item.ok),
@@ -18,17 +19,17 @@ function normalizeEnvChecks(list: unknown): Array<{ check: string; ok: boolean; 
 }
 
 interface EnvFailureArgs {
-  flow: any
-  adapter: any
-  mode: string
+  flow: FlowDefinition
+  adapter: { name: string }
+  mode: RunMode
   durationMs: number
   envChecks: unknown
   /** V3 R6：环境挡板报告同样带环境标识（reportName / envLabel / authSource），按需出现 */
   identity?: { reportName?: string; envLabel?: string; authSource?: string }
 }
 
-function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks, identity }: EnvFailureArgs): any {
-  const id: any = identity && typeof identity === 'object' ? identity : {}
+function createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks, identity }: EnvFailureArgs): RunReport {
+  const id: { reportName?: string; envLabel?: string; authSource?: string } = identity && typeof identity === 'object' ? identity : {}
   return buildReport({
     flow,
     target: flow.target || adapter.name,

@@ -13,16 +13,18 @@
 import { SmokeError } from '../../errors.cjs'
 import { redactUrl, recentRequests, countMatchedRequests } from '../../lib/network.cjs'
 import { filterRequestsByFrameUrl } from '../../lib/frames.cjs'
-import { evaluateOrder, evaluateForbid, evaluateRequestCount, evaluateParamDep } from '../../netassert/order.cjs'
+import { evaluateOrder, evaluateForbid, evaluateRequestCount, evaluateParamDep, type ParamDepExchangeLookup } from '../../netassert/order.cjs'
 import { evaluateResponseOrder } from '../../netassert/responseOrder.cjs'
-import { evaluateApiAssert } from '../../netassert/traffic.cjs'
+import { evaluateApiAssert, type ApiAssertSpec } from '../../netassert/traffic.cjs'
 import C from '../../constants.cjs'
+import type { RequestStep, ApiCaptureStep, ApiAssertStep, NetAssertStep, OrderStep, ForbidStep, ParamDepStep, ResponseOrderStep, StepContext, RequestEntry, TrafficExchange, BudgetViolation } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
+import type { SmokeExecutor } from '../../types/internal.cjs'
 import { delay, timeoutOf, wrap, frameSpecOf, frameTimeoutOf, resolveFrameHandle } from './shared.cjs'
 
-export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
+export function netAssertMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'request' | 'apiCapture' | 'apiAssert' | 'netAssert'> {
   return {
-    async request(op: any, ctx: any): Promise<string> {
+    async request(op: RequestStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.timeout, ctx)
       // frame 过滤（V3 R1）：指定 frame 时只统计该 Frame 内发出的请求（捕获时记录的 frameUrl 精确匹配）
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
@@ -106,7 +108,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** apiCapture（契约方案）：在 op 执行位置注册捕获规则（作用于其后的响应）。 */
-    async apiCapture(op: any): Promise<string> {
+    async apiCapture(op: ApiCaptureStep): Promise<string> {
       rt.ensureCaptureRule({
         ...(op.urlPattern !== undefined ? { urlPattern: String(op.urlPattern) } : { all: true }),
         ...(op.method !== undefined ? { method: String(op.method).toUpperCase() } : {}),
@@ -116,12 +118,12 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** apiAssert（契约方案）：对已捕获的真实流量做契约断言（不主动发请求）。 */
-    async apiAssert(op: any, ctx: any): Promise<string> {
+    async apiAssert(op: ApiAssertStep, ctx: StepContext): Promise<string> {
       const timeout = timeoutOf(op.timeout, ctx)
       rt.ensureCaptureRule({ urlPattern: String(op.urlPattern), source: 'apiAssert', ...(op.method !== undefined ? { method: String(op.method).toUpperCase() } : {}) })
       const atLeast = op.atLeast === undefined ? 1 : op.atLeast
       const mode = op.mode === 'exact' ? 'exact' : 'subset'
-      const spec: any = {
+      const spec: ApiAssertSpec = {
         urlPattern: op.urlPattern,
         atLeast,
         mode,
@@ -135,8 +137,8 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
         ...(op.requestHeaders !== undefined ? { requestHeaders: op.requestHeaders } : {}),
       }
       const assertionCount = ['status', 'responseJson', 'requestJson', 'responseContains', 'requestContains', 'headers', 'requestHeaders']
-        .filter((field) => op[field] !== undefined).length
-      const expectedSpec: any = {
+        .filter((field) => (op as unknown as Record<string, unknown>)[field] !== undefined).length
+      const expectedSpec: ApiAssertSpec = {
         urlPattern: op.urlPattern,
         atLeast,
         mode,
@@ -167,7 +169,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
                 actual: { matched: 0, passed: 0, requestsTail },
               })
             }
-            const latest: any = evaluation.latestFailure || {}
+            const latest = (evaluation.latestFailure ?? {}) as { entrySeq?: number; mismatches?: Array<Record<string, unknown>> }
             throw new SmokeError('api-assert-mismatch', 'apiAssert 断言不符（timeout=' + timeout + 'ms）: ' + op.urlPattern +
               ' matched ' + evaluation.matched + ' passed ' + evaluation.passed + '；最近条目 #' + latest.entrySeq +
               ' mismatches=' + JSON.stringify((latest.mismatches || []).slice(0, 5)), {
@@ -184,7 +186,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** 网络断言检查 op（expectedChecks phase:'expected'）：order / forbid / paramDep。 */
-    async netAssert(op: any, ctx: any): Promise<string> {
+    async netAssert(op: NetAssertStep, ctx: StepContext): Promise<string> {
       const frame = await resolveFrameHandle(rt, frameSpecOf(op, ctx), frameTimeoutOf(op, ctx))
       const frameUrl = frame ? frame.url() : null
       try {
@@ -193,7 +195,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
           const deadline = Date.now() + timeout
           let result = evaluateOrder(rt.requests, { urls: op.urls, strict: op.strict === true, frameUrl })
           // V4 F2：前置锚点挂起中（in-flight 无 finishedAt）等释放完成再判，不把挂起当失败；超时按原语义失败
-          while (!result.ok && result.violations.some((v: any) => v.kind === 'unfinished') && Date.now() < deadline) {
+          while (!result.ok && result.violations.some((v) => v.kind === 'unfinished') && Date.now() < deadline) {
             await delay(C.API_ASSERT_POLL_MS)
             result = evaluateOrder(rt.requests, { urls: op.urls, strict: op.strict === true, frameUrl })
           }
@@ -215,7 +217,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
               expected: { urlPattern: op.urlPattern, ...(op.method !== undefined ? { method: op.method } : {}) },
               actual: {
                 matchedCount: result.matched.length,
-                matched: result.matched.map((entry: any) => ({ url: redactUrl(entry.url), method: entry.method, status: entry.status, ts: entry.ts })),
+                matched: result.matched.map((entry) => ({ url: redactUrl(entry.url), method: entry.method, status: entry.status, ts: entry.ts })),
                 actualSequence: result.actualSequence,
               },
             })
@@ -226,12 +228,12 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
           rt.ensureCaptureRule({ urlPattern: String(op.from), source: 'paramDep.from' })
           rt.ensureCaptureRule({ urlPattern: String(op.request), source: 'paramDep.request' })
           await rt.pendingCaptureTasks()
-          const lookup = {
-            responseBodyText: (entry: any): string | null => {
+          const lookup: ParamDepExchangeLookup = {
+            responseBodyText: (entry): string | null => {
               const ex = entry.trafficSeq != null ? rt.trafficBySeq.get(entry.trafficSeq) : null
               return ex ? ex.responseBodyText : null
             },
-            requestBodyText: (entry: any): string | null => {
+            requestBodyText: (entry): string | null => {
               const ex = entry.trafficSeq != null ? rt.trafficBySeq.get(entry.trafficSeq) : null
               return ex ? ex.requestBodyText : null
             },
@@ -251,7 +253,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
           const deadline = Date.now() + timeout
           let result = evaluateResponseOrder(rt.requests, { first: op.first, second: op.second, expect: op.expect })
           // V4 F2/F5：锚点挂起中（无 finishedAt / ts）等释放完成再判，不把 in-flight 当失败
-          while (!result.ok && result.violations.some((v: any) => v.kind === 'unfinished') && Date.now() < deadline) {
+          while (!result.ok && result.violations.some((v) => v.kind === 'unfinished') && Date.now() < deadline) {
             await delay(C.API_ASSERT_POLL_MS)
             result = evaluateResponseOrder(rt.requests, { first: op.first, second: op.second, expect: op.expect })
           }
@@ -265,7 +267,7 @@ export function netAssertMethods(rt: ExecutorRuntime): Record<string, any> {
           }
           return 'responseOrder ok ' + op.first.urlPattern + ' → ' + op.second.urlPattern
         }
-        throw new SmokeError('not-implemented', '未知网络断言检查 op: ' + op.op)
+        throw new SmokeError('not-implemented', '未知网络断言检查 op: ' + (op as { op?: string }).op)
       } catch (err) {
         throw wrap(err)
       }

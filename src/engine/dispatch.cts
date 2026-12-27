@@ -9,6 +9,7 @@ import { SmokeError } from '../errors.cjs'
 import { SHOT_NAME_RE } from '../flowSchema.cjs'
 import { validateUrlPattern } from '../lib/network.cjs'
 import { delay, toRelPosix } from './util.cjs'
+import type { FlowStep, SmokeExecutor, StepContext } from '../types/internal.cjs'
 
 const DISPATCH_OPS = new Set([
   'click', 'move', 'input', 'type', 'key', 'selectOption', 'upload', 'scroll', 'evaluate', 'request', 'mock',
@@ -33,14 +34,15 @@ const DISPATCH_OPS = new Set([
  * 校验期放行 ${var} 占位，这里拦展开后的非法结果（报 invalid-url-pattern / invalid-screenshot-name，
  * 区别于校验期的「未传参数」）。
  */
-function validateResolvedOp(op: any): void {
-  if (op.op === 'screenshot' && typeof op.name === 'string' && !SHOT_NAME_RE.test(op.name)) {
-    throw new SmokeError('invalid-screenshot-name', 'screenshot.name 展开后不是安全文件名（只含字母 / 数字 / . _ -）: ' + op.name)
+function validateResolvedOp(op: object): void {
+  const o = op as { op?: string; name?: unknown; urlPattern?: unknown; request?: unknown; from?: unknown }
+  if (o.op === 'screenshot' && typeof o.name === 'string' && !SHOT_NAME_RE.test(o.name)) {
+    throw new SmokeError('invalid-screenshot-name', 'screenshot.name 展开后不是安全文件名（只含字母 / 数字 / . _ -）: ' + o.name)
   }
   const patterns: Array<[string, unknown]> = [
-    ['urlPattern', op.urlPattern],
-    ['request', op.op === 'paramDep' ? op.request : undefined],
-    ['from', op.op === 'paramDep' ? op.from : undefined],
+    ['urlPattern', o.urlPattern],
+    ['request', o.op === 'paramDep' ? o.request : undefined],
+    ['from', o.op === 'paramDep' ? o.from : undefined],
   ]
   for (const [field, value] of patterns) {
     if (value === undefined || value === null) continue
@@ -50,12 +52,12 @@ function validateResolvedOp(op: any): void {
 }
 
 /** 逐 op 分发：engine 自带 sleep / log / screenshot，其余一律走 executor 抽象面。 */
-async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string, unknown>): Promise<any> {
+async function dispatchOp(executor: SmokeExecutor, op: FlowStep, ctx: StepContext, vars: Record<string, unknown>): Promise<string> {
   validateResolvedOp(op)
   switch (op.op) {
     case 'goto': return executor.goto(op, ctx)
     case 'click': return executor.click(op, ctx)
-    case 'transition': return executor.transition(op, ctx)
+    case 'transition': return executor.transition!(op, ctx)
     case 'move': return executor.move(op, ctx)
     case 'input': return executor.input(op, ctx)
     case 'type': return executor.type(op, ctx)
@@ -77,13 +79,13 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     }
     case 'request': return executor.request(op, ctx)
     case 'mock': return executor.mock(op, ctx)
-    case 'mockRelease': return executor.mockRelease(op, ctx)
-    case 'clockInstall': return executor.clockInstall(op, ctx)
-    case 'clockFastForward': return executor.clockFastForward(op, ctx)
-    case 'clockRunFor': return executor.clockRunFor(op, ctx)
-    case 'clockPauseAt': return executor.clockPauseAt(op, ctx)
-    case 'clockResume': return executor.clockResume(ctx)
-    case 'addInitScript': return executor.addInitScript(op, ctx)
+    case 'mockRelease': return executor.mockRelease!(op, ctx)
+    case 'clockInstall': return executor.clockInstall!(op, ctx)
+    case 'clockFastForward': return executor.clockFastForward!(op, ctx)
+    case 'clockRunFor': return executor.clockRunFor!(op, ctx)
+    case 'clockPauseAt': return executor.clockPauseAt!(op, ctx)
+    case 'clockResume': return executor.clockResume!(ctx)
+    case 'addInitScript': return executor.addInitScript!(op, ctx)
     case 'download': {
       if (typeof executor.download !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 download')
       const result = await executor.download(op, ctx)
@@ -102,21 +104,19 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
     case 'clipboardAssert':
     case 'expectDialog':
     case 'streamCapture':
-    case 'streamAssert': {
-      if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
-      return executor[op.op](op, ctx)
-    }
+    case 'streamAssert':
     case 'apiCapture':
     case 'apiAssert': {
-      if (typeof executor[op.op] !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
-      return executor[op.op](op, ctx)
+      const fn = (executor as unknown as Record<string, unknown>)[op.op]
+      if (typeof fn !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持 ' + op.op)
+      return (fn as (o: FlowStep, c: StepContext) => Promise<string>)(op, ctx)
     }
     case 'order':
     case 'forbid':
     case 'paramDep':
     case 'responseOrder': {
       if (typeof executor.netAssert !== 'function') throw new SmokeError('not-implemented', '当前执行器不支持网络断言检查 ' + op.op)
-      return executor.netAssert(op, ctx)
+      return executor.netAssert!(op, ctx)
     }
     case 'setViewport': return executor.setViewport(op, ctx)
     case 'sleep': {
@@ -128,7 +128,7 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
       const abs = path.join(ctx.flowOutDir, op.name + '.png')
       // frame 作用域（V3 R1）：指定 frame（或 flow 级默认）截 iframe 元素本身；缺省保持整页截图
       const frameSpec = op.frame !== undefined ? op.frame : (ctx && ctx.frameDefault)
-      const shotOptions: Record<string, unknown> = { fullPage: false }
+      const shotOptions: { fullPage: boolean; frame?: unknown; showScrollbars?: boolean } = { fullPage: false }
       if (frameSpec !== undefined) shotOptions.frame = frameSpec
       if (op.showScrollbars === true) shotOptions.showScrollbars = true
       await executor.screenshotTo(abs, shotOptions)
@@ -137,7 +137,7 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
       return 'screenshot ' + rel
     }
     default:
-      throw new SmokeError('not-implemented', '未实现的 op: ' + op.op)
+      throw new SmokeError('not-implemented', '未实现的 op: ' + (op as { op: string }).op)
   }
 }
 
@@ -146,10 +146,11 @@ async function dispatchOp(executor: any, op: any, ctx: any, vars: Record<string,
  * - goto / click 后：pageUrl = 当前页面 URL（executor 提供 currentUrl 时）
  * - upload 后：lastFile = 最后一个上传文件的 basename
  */
-async function applyAutoVars(op: any, executor: any, vars: Record<string, unknown>): Promise<void> {
+async function applyAutoVars(op: FlowStep, executor: SmokeExecutor, vars: Record<string, unknown>): Promise<void> {
   try {
-    if (op.op === 'upload' && Array.isArray(op.files) && op.files.length) {
-      vars.lastFile = path.basename(String(op.files[op.files.length - 1]))
+    const files = (op as { files?: unknown }).files
+    if (op.op === 'upload' && Array.isArray(files) && files.length) {
+      vars.lastFile = path.basename(String(files[files.length - 1]))
     }
     if ((op.op === 'goto' || op.op === 'click' || op.op === 'expectPopup' || op.op === 'switchPage' || op.op === 'closePage') && typeof executor.currentUrl === 'function') {
       const url = await executor.currentUrl()

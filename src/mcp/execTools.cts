@@ -39,6 +39,7 @@ import {
 } from './shared.cjs'
 import { readBoolArg, readReportNameArg, readStepsArg, buildRunCliArgs } from './args.cjs'
 import { readEvents } from './readTools.cjs'
+import type { McpToolArgs, McpCtx, McpReportState, McpRunRecord, McpRunState, McpEventsResult, McpArtifactAddress, McpRunStatus } from '../types/internal.cjs'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -54,8 +55,11 @@ function maskCommandForDisplay(cliArgs: string[]): string[] {
   return out
 }
 
+/** done 事件面（waitFlow 摘要回传）。 */
+type McpDoneEvent = { type: 'done' } & Record<string, unknown>
+
 /** 事件流尾部找最后一条 done 事件（事件数超 WAIT_MAX_EVENTS 被截断时兜底取摘要）。 */
-function findLastDoneEvent(abs: string): any {
+function findLastDoneEvent(abs: string): McpDoneEvent | null {
   try {
     const stat = fs.statSync(abs)
     if (!stat.size) return null
@@ -68,7 +72,7 @@ function findLastDoneEvent(abs: string): any {
       for (const line of lines) {
         if (!line.includes('"done"')) continue
         try {
-          const event = JSON.parse(line)
+          const event = JSON.parse(line) as McpDoneEvent
           if (event && event.type === 'done') return event
         } catch (_err) { /* 半行跳过 */ }
       }
@@ -86,7 +90,7 @@ function findLastDoneEvent(abs: string): any {
  * 返回从 offset 起的增量事件 + done 摘要 + 报告摘要（含可打开地址）。拉模式下的「准推送」：
  * 避免 AI 反复多轮轮询 smoke_read_events；超时返回 timedOut:true 与 nextOffset 可续等。
  */
-async function waitFlow(args: any, ctx: any, runState: any, reportState: any): Promise<any> {
+async function waitFlow(args: McpToolArgs, ctx: McpCtx, runState?: McpRunState | null, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   if (args.flow !== undefined && args.path !== undefined) throw new McpToolError('flow 与 path 只能给一个')
   if (args.flow === undefined && args.path === undefined) throw new McpToolError('需要 flow（名）或 path（cwd 内相对路径）参数之一')
@@ -100,8 +104,8 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
   if (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 50 || pollIntervalMs > 5000) {
     throw new McpToolError('pollIntervalMs 需要 50–5000 的整数毫秒')
   }
-  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow) : null
-  let target: any
+  const trackedRun = runState && args.flow !== undefined ? runState.latestByFlow.get(args.flow as string) ?? null : null
+  let target: { ok: true; abs: string; rel: string } | { ok: false; error: string }
   if (args.flow !== undefined) {
     target = trackedRun && trackedRun.eventsRel ? resolveWithinCwd(cwd, trackedRun.eventsRel) : flowOutFile(cwd, args.flow, '.live.jsonl')
     if (!target.ok) throw new McpToolError(target.error)
@@ -121,21 +125,22 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
   const started = Date.now()
   const deadline = started + timeoutMs
   let currentOffset = offset
-  const events: any[] = []
+  const events: McpEventsResult['events'] = []
   let hasDone = false
   let timedOut = false
-  let doneEvent: any = null
+  let doneEvent: McpDoneEvent | null = null
   for (;;) {
     while (events.length < WAIT_MAX_EVENTS) {
-      const delta: any = args.flow !== undefined
+      const delta = (args.flow !== undefined
         ? readEvents({ flow: args.flow, offset: currentOffset, limit: Math.max(1, WAIT_MAX_EVENTS - events.length) }, ctx, runState)
         : readEvents({ path: target.rel, offset: currentOffset, limit: Math.max(1, WAIT_MAX_EVENTS - events.length) }, ctx, runState)
+      ) as McpEventsResult
       currentOffset = delta.nextOffset
       if (Array.isArray(delta.events) && delta.events.length) events.push(...delta.events)
       if (delta.hasDone) {
         hasDone = true
-        doneEvent = (delta.events || []).find((event: any) => event && event.type === 'done') || null
-        if (!doneEvent) doneEvent = events.find((event: any) => event && event.type === 'done') || { type: 'done' }
+        doneEvent = (delta.events || []).find((event) => event && event.type === 'done') || null
+        if (!doneEvent) doneEvent = (events.find((event) => event && event.type === 'done') || { type: 'done' }) as McpDoneEvent
         break
       }
       if (!delta.truncated) break
@@ -152,11 +157,11 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
   }
   // done 事件先于报告落盘：等后台 run 子进程退出（≤5s）再读报告摘要
   if (hasDone && (!doneEvent || typeof doneEvent.pass !== 'boolean')) {
-    doneEvent = findLastDoneEvent(target.abs) || doneEvent || { type: 'done' }
+    doneEvent = findLastDoneEvent(target.abs) || doneEvent || ({ type: 'done' } as McpDoneEvent)
   }
   if (hasDone && trackedRun && trackedRun.alive) await waitForRunExit(trackedRun, RUN_EXIT_WAIT_MS)
 
-  let report: any = null
+  let report: Record<string, unknown> | null = null
   if (hasDone) {
     let reportRel: string | null = null
     if (trackedRun && trackedRun.reportRel) reportRel = trackedRun.reportRel
@@ -174,10 +179,10 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
       }
       if (resolved.ok && fs.existsSync(resolved.abs)) {
         try {
-          const full = readJsonFile(resolved.abs, '报告')
+          const full = readJsonFile(resolved.abs, '报告') as Record<string, unknown>
           if (reportState) await reportState.ensure()
-          const address = artifactAddress(cwd, resolved.rel, reportState)
-          let reportHtml: any = null
+          const address: McpArtifactAddress = artifactAddress(cwd, resolved.rel, reportState)
+          let reportHtml: McpArtifactAddress | null = null
           if (resolved.rel.endsWith('.json')) {
             const htmlRel = resolved.rel.slice(0, -'.json'.length) + '.report.html'
             if (fs.existsSync(path.resolve(cwd, htmlRel.split('/').join(path.sep)))) {
@@ -200,7 +205,7 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
     }
   }
 
-  const result: any = {
+  const result: Record<string, unknown> = {
     path: target.rel,
     events,
     nextOffset: currentOffset,
@@ -211,7 +216,7 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
   if (doneEvent) result.done = doneEvent
   if (report) result.report = report
   if (trackedRun) {
-    const status = runStatusOf(trackedRun, hasDone)
+    const status: McpRunStatus | null = runStatusOf(trackedRun, hasDone)
     if (status) result.run = status
   }
   if (timedOut) result.next = '仍在运行；可带 offset=' + currentOffset + ' 再调 smoke_wait_flow 继续等'
@@ -225,7 +230,7 @@ async function waitFlow(args: any, ctx: any, runState: any, reportState: any): P
  * stderr 重定向到同文件夹 <base>.run.log），立即返回 run 句柄；客户端用 smoke_read_events 轮询到
  * done，再用 smoke_read_report 取报告。同一 flow 已有存活的 run 时拒绝（共用同一组 smoke-out 产物）。
  */
-async function startRun(args: any, ctx: any, runState: any, reportState: any): Promise<any> {
+async function startRun(args: McpToolArgs, ctx: McpCtx, runState?: McpRunState | null, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   const { cliArgs: targetArgs, flow, common } = buildRunCliArgs(args, cwd)
   const reportName = readReportNameArg(args.reportName)
@@ -241,7 +246,7 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   }
   let reportColumns: string[] | null = null
   if (args.reportColumns !== undefined && args.reportColumns !== null) {
-    if (!Array.isArray(args.reportColumns) || args.reportColumns.some((item: any) => typeof item !== 'string' || !item.trim())) {
+    if (!Array.isArray(args.reportColumns) || (args.reportColumns as unknown[]).some((item) => typeof item !== 'string' || !String(item).trim())) {
       throw new McpToolError('reportColumns 需要列键字符串数组（如 ["flow","pass","durationMs"]）')
     }
     reportColumns = (args.reportColumns as string[]).map((item) => item.trim())
@@ -273,7 +278,7 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   const flowKey = canonicalFlowNameFromRel(flow.rel)
   // V3 补齐：reportName（--report-name）改报告 / 事件流基名；缺省沿用 flow 名
   const reportBase = reportName || flowName
-  const previous = runState.latestByFlow.get(flowKey)
+  const previous = runState!.latestByFlow.get(flowKey) ?? null
   if (previous && previous.alive) {
     throw new McpToolError(
       '该 flow 已有后台 run 在跑: ' + flowKey + '（pid=' + previous.pid + '，runId=' + previous.runId + '）；'
@@ -311,7 +316,7 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   if (repeat > 1) cliArgs.push('--repeat', String(repeat))
 
   const logFd = fs.openSync(logAbs, 'w')
-  let child: any
+  let child: import('node:child_process').ChildProcess
   try {
     child = spawn(process.execPath, cliArgs, {
       cwd,
@@ -322,10 +327,10 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   } finally {
     fs.closeSync(logFd)
   }
-  let resolveExit: (value: any) => void = () => {}
+  let resolveExit: (value: { code: number | null; signal?: string | null; error?: string }) => void = () => {}
   const exitPromise = new Promise((resolve) => { resolveExit = resolve })
   const runId = 'run-' + flowKey.replace('/', '-') + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
-  const record: any = {
+  const record: McpRunRecord = {
     runId,
     flow: flowKey,
     group: groupOf.group,
@@ -338,20 +343,21 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
     exitPromise,
     startedAt: new Date().toISOString(),
   }
-  child.on('exit', (code: number | null, signal: string | null) => {
+  child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
     record.alive = false
     record.exitCode = code === null ? (signal ? 128 : null) : code
     resolveExit({ code, signal })
   })
-  child.on('error', (err: any) => {
+  child.on('error', (err: unknown) => {
+    const e = err as { message?: string }
     record.alive = false
     record.exitCode = -1
-    record.error = err && err.message ? err.message : String(err)
+    record.error = e && e.message ? e.message : String(err)
     resolveExit({ code: -1, error: record.error })
   })
   child.unref()
-  runState.runs.set(runId, record)
-  runState.latestByFlow.set(flowKey, record)
+  runState!.runs.set(runId, record)
+  runState!.latestByFlow.set(flowKey, record)
 
   if (reportState) await reportState.ensure()
   const outPrefix = groupOf.group ? OUT_DIR + '/' + groupOf.group : OUT_DIR
@@ -362,7 +368,7 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
   record.reportRel = reportRel
   record.eventsRel = eventsRel
   record.htmlRel = htmlRel
-  const addresses = {
+  const addresses: { report: McpArtifactAddress; events: McpArtifactAddress; log: McpArtifactAddress; reportHtml: McpArtifactAddress | null } = {
     report: artifactAddress(cwd, reportRel, reportState),
     events: artifactAddress(cwd, eventsRel, reportState),
     log: artifactAddress(cwd, logRel, reportState),
@@ -396,7 +402,7 @@ async function startRun(args: any, ctx: any, runState: any, reportState: any): P
 /** 功能级报告聚合（P6 bin/feature.cjs）：同步子进程。feature 名 = 清单 slug：先找需求子目录
  * scripts/flows/<slug>/<slug>.feature.json（V2，聚合落 smoke-out/<slug>/），再回退 flows 根目录
  * <slug>.feature.json（V1 兼容，聚合落 smoke-out/<功能名>/）。 */
-async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<any> {
+async function aggregateFeature(args: McpToolArgs, ctx: McpCtx, reportState?: McpReportState | null): Promise<Record<string, unknown>> {
   const cwd = ctx.cwd
   if (typeof args.feature !== 'string' || !isSafeFlowName(args.feature)) {
     throw new McpToolError('feature 名只允许 [A-Za-z0-9._-] 且不以 . 开头: ' + String(args.feature))
@@ -413,13 +419,13 @@ async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<
     throw new McpToolError('功能清单不存在: ' + manifest.rel + '（功能清单放 scripts/flows/<需求slug>/<slug>.feature.json）')
   }
   const manifestGroup = groupedManifest ? args.feature : null
-  let feature: any
+  let feature: Record<string, unknown>
   try {
-    feature = JSON.parse(fs.readFileSync(manifest.abs, 'utf8'))
+    feature = JSON.parse(fs.readFileSync(manifest.abs, 'utf8')) as Record<string, unknown>
   } catch (_err) {
     throw new McpToolError('功能清单不是合法 JSON: ' + manifest.rel)
   }
-  if (!feature || feature.kind !== 'smoke-feature' || !Array.isArray(feature.points) || !feature.points.length) {
+  if (!feature || feature.kind !== 'smoke-feature' || !Array.isArray(feature.points) || !(feature.points as unknown[]).length) {
     throw new McpToolError('功能清单必须是 { kind: "smoke-feature", name, points: [...] } 且 points 非空: ' + manifest.rel)
   }
   let outRel: string | null = null
@@ -431,18 +437,18 @@ async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<
   const outDirRel = outRel || 'smoke-out'
   const cliArgs = [FEATURE_BIN, manifest.rel]
   if (outRel) cliArgs.push('--out=' + outRel)
-  const result: any = spawnSync(process.execPath, cliArgs, {
+  const result = spawnSync(process.execPath, cliArgs, {
     cwd,
     encoding: 'utf8',
     timeout: FEATURE_DEFAULT_TIMEOUT_MS,
   })
   if (result.error) {
-    throw new McpToolError('feature 聚合子进程启动失败: ' + result.error.message)
+    throw new McpToolError('feature 聚合子进程启动失败: ' + (result.error as Error).message)
   }
   if (result.signal) {
     throw new McpToolError('feature 聚合超过 ' + FEATURE_DEFAULT_TIMEOUT_MS + 'ms 被终止（signal=' + result.signal + '）')
   }
-  const featureName = feature.name || 'feature'
+  const featureName = (feature.name as string) || 'feature'
   // V2 需求清单聚合报告落 <outDir>/<slug>/<slug>.feature.html；V1 兼容清单落 <outDir>/<功能名>/
   const featureDirName = manifestGroup || featureName
   const htmlAbs = path.join(cwd, outDirRel, featureDirName, featureDirName + '.feature.html')
@@ -450,7 +456,7 @@ async function aggregateFeature(args: any, ctx: any, reportState: any): Promise<
   if (reportState) await reportState.ensure()
   return {
     exitCode: result.status === null ? 1 : result.status,
-    feature: feature.name || args.feature,
+    feature: (feature.name as string) || args.feature,
     htmlPath: htmlRel,
     htmlAddress: htmlRel ? artifactAddress(cwd, htmlRel, reportState) : null,
     pageBaseUrl: pageBaseUrlOf(reportState),

@@ -12,12 +12,14 @@
 import { SmokeError } from '../../errors.cjs'
 import { headersSubsetMatch, querySubsetMatch, parseUrlPattern } from '../../lib/network.cjs'
 import { planMockResponse, describeMockRule } from '../../netassert/mockPlan.cjs'
+import type { Route } from 'playwright-core'
+import type { MockStep, MockReleaseStep, MockRecord, StepContext, SmokeExecutor } from '../../types/internal.cjs'
 import type { ExecutorRuntime } from './shared.cjs'
 import { delay, readBodyFile, wrap } from './shared.cjs'
 
-export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
+export function mockMethods(rt: ExecutorRuntime): Pick<SmokeExecutor, 'mock' | 'mockRelease' | 'flushHeldRequests'> {
   return {
-    async mock(op: any, ctx: any): Promise<string> {
+    async mock(op: MockStep, ctx: StepContext): Promise<string> {
       const pattern = String(op.urlPattern)
       if (op.clear) {
         const list = rt.mockRoutes.get(pattern) || []
@@ -31,8 +33,8 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
         return 'mock clear ' + pattern
       }
       // 响应体来源：bodyFile 注册期预读（缺失即报 page-error，与旧版一致）；json 直接序列化。
-      const bodyCache = new Map<string, { body: any; contentType: string }>()
-      const loadBodyFile = (file: string): { body: any; contentType: string } => {
+      const bodyCache = new Map<string, { body: Buffer; contentType: string }>()
+      const loadBodyFile = (file: string): { body: Buffer; contentType: string } => {
         const cached = bodyCache.get(file)
         if (cached) return cached
         const base = ctx && ctx.cwd ? ctx.cwd : process.cwd()
@@ -57,18 +59,16 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
       } else {
         // invalid：原实现（.cjs）会把 pattern 当子串（parseUrlPattern 返回 invalid 时走 else 分支）；
         // 行为零变化起见用 any 透传，实际调用前 flowSchema 已 validateUrlPattern（死路径）
-        const legacy = parsed as any
         const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         matcher = new RegExp(escaped)
-        void legacy
       }
       const action = op.action || (Array.isArray(op.sequence) && op.sequence.length ? 'sequence' : 'fulfill')
       const status = op.status === undefined ? 200 : op.status
       // 命中计数 + 按命中次数分支（V3 R4：delayMs / sequence / failTimes，纯函数 planMockResponse）
-      const record: any = { ...describeMockRule({ ...op, action }), hits: 0, cleared: false }
+      const record: MockRecord = { ...describeMockRule({ ...op, action }), hits: 0, cleared: false }
       rt.mockHistory.push(record)
       let hitIndex = 0
-      const handler = async (route: any): Promise<void> => {
+      const handler = async (route: Route): Promise<void> => {
         try {
           const req = typeof route.request === 'function' ? route.request() : null
           // 匹配面扩展（V4 F1）：method / headers / query 是命中的一部分，不匹配直接透传且不计数
@@ -87,7 +87,7 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
           const plan = planMockResponse(op, hitIndex)
           hitIndex += 1
           record.hits = hitIndex
-          const entry = req ? rt.requestMap.get(req) : null
+          const entry = req ? (rt.requestMap.get(req) ?? null) : null
           // occurrence 未到的命中放行真实后端（passthrough）：不计入 mockHit 标注
           if (plan.action === 'passthrough') { await route.continue(); return }
           if (entry) { entry.mockHit = true; entry.mockPattern = pattern }
@@ -109,7 +109,7 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
             await route.continue()
             return
           }
-          let body: any = ''
+          let body: string | Buffer = ''
           let contentType = 'text/plain; charset=utf-8'
           if (plan.json !== undefined) {
             body = JSON.stringify(plan.json)
@@ -135,7 +135,7 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
     },
 
     /** mockRelease（V4 F2）：释放 mock hold 挂起队列的队首请求；带响应字段则伪造响应，否则透传真实后端。 */
-    async mockRelease(op: any, ctx: any): Promise<string> {
+    async mockRelease(op: MockReleaseStep, ctx: StepContext): Promise<string> {
       const id = String(op.id)
       const queue = rt.heldByRule.get(id)
       if (!queue || queue.length === 0) {
@@ -148,7 +148,7 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
       try {
         if (typeof op.delayMs === 'number' && op.delayMs > 0) await delay(op.delayMs)
         if (hasResponse) {
-          let body: any = ''
+          let body: string | Buffer = ''
           let contentType = 'text/plain; charset=utf-8'
           if (op.json !== undefined) {
             body = JSON.stringify(op.json)
@@ -159,7 +159,7 @@ export function mockMethods(rt: ExecutorRuntime): Record<string, any> {
             body = loaded.body
             contentType = loaded.contentType
           }
-          const fulfillOptions: any = { status: op.status === undefined ? 200 : op.status, body, contentType }
+          const fulfillOptions: { status: number; body: string | Buffer; contentType: string; headers?: Record<string, string> } = { status: op.status === undefined ? 200 : op.status, body, contentType }
           if (op.headers !== undefined && Object.keys(op.headers).length > 0) fulfillOptions.headers = op.headers
           await item.route.fulfill(fulfillOptions)
         } else {

@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.12.2（2026-12-27）—— smoke-kit 导出包 .env.example 默认提供「按需开启」注释区
+
+- `renderEnvExampleDotenv` 在待填变量清单后追加「按需开启」区（默认注释、不进 README 待填清单）：`SMOKE_API_TOKEN`（附 `headers.Authorization: Bearer env:SMOKE_API_TOKEN` 接线说明）与 `SMOKE_STORAGE_STATE`（附 storageState env 引用 / 文件路径两种接法）。当前用例线未声明时保持注释即可跑；需要鉴权 / 登录态的用例按注释接线后取消注释填值。
+- 变量已被源 profile / 节点声明（envVars 里已存在）时不重复出现在按需开启区。
+- README 第 2 步补一句按需开启区说明。JSON 模板（smoke-env.example.json）不支持注释，接线说明只写 .env.example。
+- 零契约变化：flow v1 / report JSON / 三态退出码不动；新增 kit.sanitize 回归（默认提供 + 已声明去重）。
+
+## 0.12.1（2026-12-27）—— 修复功能分组看板身份、链接与报告管理
+
+- 看板 CLI 与 MCP 本地页共用实体报告扫描，V2 用 `group/flow` 作为稳定管理 ID；V0 / V1 旧单段、同一 flow 的多份 report-name、同名功能分组和步明细均独立识别；失败、慢步骤与 AI 摘要不再丢组。
+- detail/feature href 按真实源文件与汇聚位置逐段编码，避免 V2 feature 路径重复编码；旧平铺与单层同名不覆盖，歧义管理入口只读。MCP 报告页保持只读，不跟随外部目录链接。
+- 管理 API 保留 full-role 及项目白名单，严格核对 smoke-report 实体、精确单段/两段身份、路径/链接边界；平铺/单层同名拒绝歧义删除，命名报告可识别，功能组和其他场景保留；删除与汇聚串行。静态看板无尾斜杠入口仍 200，修正相对链接基座。
+- 本补丁延续精确运行时依赖 playwright-core 1.65.1、ajv 8.20.0，不改 flow v1/report JSON 产出语义或三态退出码。新增三项目临时真实 Edge 链接、mock 管理、Python ASGI 及旧布局兼容回归；本地重打包，不覆盖 0.12.0。
+
+## 0.12.0（2026-12-27）—— 架构治理：执行器拆分 + 内部类型收紧 + MCP smoke_probe + 依赖拍板（架构治理与能力补齐方案）
+
+依赖不变：仍只有 `playwright-core`（精确锁 `1.65.1`）与 `ajv`（精确锁 `8.20.0`）。零破坏性变化：flow v1 schema、报告 JSON 字段、`0 / 1 / 2` 三态退出码契约全部不动。
+
+### 执行器模块化（F1）
+
+- `src/executors/playwright.cts`（2,277 行）拆为「装配壳 + 10 子模块」（`selectorEngine` / `networkState` / `perfBridge` / `diagnostics` / `actions` / `shared` / `mock` / `netAssert` / `control` / `capabilities`），单文件全部 ≤450 行；`createPlaywrightExecutor` 等对外导出与装配时序零变化（setupNetworkState → attachPageListeners → initPerfAndThrottle → 组装 → 回填 rt.executor，跨组协作经 rt 懒调用）。
+
+### 核心内部类型收紧（F2）
+
+- 新增 `src/types/internal.cts` 类型单源：FlowStep 45-op discriminated union、`SmokeExecutor` 接口、StepContext、请求 / 流量 / 流式 / perf / transition 条目、`StepRecord` / `RunReport` / `EnvCheckItem` / `LiveEvent` / `RepeatSummary` / `RunFlowSharedContext` 等；
+- `typecheck` 护栏落地：`npm run typecheck` 同时跑 `tsconfig.json` 与 `tsconfig.build.json`（此前只检测试类型面、漏源码自身）；
+- 主链路（engine + executors/playwright + mcp + report/executor 契约面）`any` 全清零，全仓 `src/` 与 `bin/` 显式 `any` 经 TypeScript AST 计数压至 237（架构治理阶段复测；动态 JSON / 校验器边界按 `Record<string, unknown>` + 逐点窄断言收口）；执行器方法使用 playwright-core `Page` / `Request` / `Response` / `Frame` / `Route` / `Dialog` / `CDPSession` 真类型；看板、报告渲染/落盘、性能/过渡汇总、步骤库及 CLI 异常边界使用共享类型。新增架构回归门禁：核心零显式 any，全源码 ≤250，执行器子模块 ≤450 行，中英文首页 ≤120 行。
+
+### MCP 工具面补齐 `smoke_probe`（F3）
+
+- 第 8 个 MCP 工具 `smoke_probe`：url / flow 二选一起探（借 flow 顶层 `baseUrl`），只读扫描控件 → 返回 `nodes[]` 物化索引 + `patterns` 摘要 + 产物地址（`smoke-out/probe/`，越界路径拒绝），不回传原始 matches 防爆上下文；AI 冷启动闭环（探测 → 读节点 → 写 flow → `smoke_dry_run` → `smoke_run_flow`）不再退回 CLI；入参 `headers` / `skipPreflight` / `timeoutMs`（≤120000）/ `settleMs`；探测引擎零改动。
+
+### 依赖策略与文档口径（F4）
+
+- **依赖保持精确锁（拍板）**：`playwright-core` 降 1.49.0 实测有假时钟 / CDP 行为差异（全量测试 1 项失败），回退并保持 `"playwright-core": "1.65.1"`、`"ajv": "8.20.0"` 不放宽范围——宿主双份安装问题由宿主升级到同一精确版本的新包解决；
+- `CHANGELOG` 口径勘误：0.5–0.10 各版本「仍只有 playwright-core」修正为 `playwright-core` + `ajv`（ajv 实自 0.4.x 网络断言板块已进依赖）；
+- README 分层瘦身：首页只留「30 秒定位 / 5 分钟最小闭环 / 进阶索引」，高密度内容下沉 `docs/guide.md`，新增 `docs/advanced-determinism.md`（竞态 hold·responseOrder / 假时钟 / 弱网节流 / 性能与过渡预算专题，中英同步）。双语首页均按 120 行门禁检查。
+
+## 0.12.0（2026-12-27）—— 测试交接包 `smoke-kit`（测试交接包方案）
+
+依赖不变：仍只有 `playwright-core` 与 `ajv`。新 CLI 是旁路能力，不动 runFlow / probe / 步骤库 / flow 契约。
+
+### `npx smoke-kit`：测试交接包一键导出
+
+- 交接加固：先装配暂存、扫描后发布；通过清单指纹确认旧包未改才能重导（不会读取或删除接收人的本地账号文件），同名冲突/缺失节点/无法完整扫描拒绝；节点敏感参数默认值及 use 覆盖脱敏，包依赖精确版本锁。自动扫描不能替代对业务自由文本、内联脚本、外部文件依赖的人工核对。
+
+- **一条确定性 CLI 收口交接链路**：收集 `scripts/steps/*.steps.json`（`--steps` 显式选，逐库 `validateStepLibrary` 校验）→ 脱敏配置模板 → 渲染文档 → 装配包目录 → 黑名单安检 → zip。测试同学解压后按 README.md 三步填自己的测试账号即可开跑，零口口相传。
+- **脱敏严格白名单（方案 §4.1）**：`--env` 源（缺省 `smoke-env.json`）只取字段结构——baseUrl 改 `env:SMOKE_BASE_URL`、headers 值一律 `env:SMOKE_HEADER_<头名>`（已有 `Bearer env:X` 形态保留）、storageState 统一 `env:SMOKE_STORAGE_STATE`、敏感名 / 非空参数改 `env:SMOKE_PARAM_<参数名>`、envFiles 只写 `['.env']` 模板引用；所有被引用变量自动汇总进 `.env.example` 待填清单，绝不携带真实值。
+- **黑名单硬拦截**：打包前二次扫描待打包目录，命中 `.env`（`.env.example` 放行）/ `smoke-env.local.json` / `*storageState*` / `*secret*` / 明文 `Bearer` 长 token 即中止（exit 1）、不产脏包。
+- **NODES.md 单源自动渲染**：由节点库直接生成中文速查表——来源徽标（项目沉淀 / probe 配方）、参数表（必填 / 默认值 / `SMOKE_PARAM_` 覆盖名）、requires / checks、probe 节点附最小 use 粘贴示例；零人工维护零漂移。
+- **零依赖确定性 zip**：`src/kit/zip.cts` 用 `zlib.deflateRawSync` 手拼最小 ZIP（UTF-8 文件名 + deflate + CRC-32 查表），不调系统 zip / PowerShell，Windows / CI 输出逐字节一致（同输入同输出）。
+- **`--url` 现场探测并入**：先跑 `runProbe` 把物化节点库一并收进包与 NODES.md；目标不可达 exit 2、不产出半包。
+- **示例 flow 自动挑拣**：优先含 `use` 节点组合的、其次 steps 最少，挑 1–2 条；项目无 flow 时生成最小骨架（能演示 use 就演示 use）。
+- **退出码**：0 成功 / 1 用法错误或安检拦截（错误带校验明细）/ 2 环境（probe 不可达）。
+- 步骤库自动发现 `discoverStepLibraries` 从 `bin/run.cts` 下沉 `src/lib/stepLibrary.cts`（与 kit 共用单源，行为零变化）；`smoke-case` skill 增补交付硬门禁（探测只交节点库不许只交 `.md`）与 `smoke-kit` 路由。
+
 ## 0.11.0（2026-12-26）—— 引擎缺口全量补齐 + 配方库扩充至 66 条
 
 依赖不变：仍只有 `playwright-core` 与 `ajv`。全部新增 op 与参数可选，既有 flow 与报告零破坏性变化。
@@ -22,7 +78,7 @@
 
 ## 0.10.0（2026-12-26）—— 场景探测 probe + 结构化配方库（场景探测与用例配方辅助方案）
 
-依赖不变：仍只有 `playwright-core`（probe 是页内 evaluate 扫描，零新依赖）。probe 是旁路能力，不动 runFlow 与既有 flow 契约。
+依赖：`playwright-core` + `ajv`（口径勘误见 0.5.0，下同）。probe 是页内 evaluate 扫描、零新增依赖。probe 是旁路能力，不动 runFlow 与既有 flow 契约。
 
 ### 冒烟结果导出复制弹窗与双产物互链（V2，冒烟结果导出模板方案_V2）
 
@@ -60,7 +116,7 @@
 
 ## 0.9.0（2026-12-25）—— 节流仿真 + CLS/INP（perf 方案 V2 F-A/F-B）
 
-依赖不变：仍只有 `playwright-core`。全部新字段可选，不带 `throttle` / `perf` 的 flow 与旧报告形状零变化。
+依赖：`playwright-core` + `ajv`（口径勘误见 0.5.0）。全部新字段可选，不带 `throttle` / `perf` 的 flow 与旧报告形状零变化。
 
 ### 节流仿真（F-A）
 
@@ -80,7 +136,7 @@
 - Chrome scroll anchoring：滚动态下视口锚点之前插 DOM 的位移被滚动补偿吸收、采不到——需要稳定采到 CLS 的场景把注入放在 scrollY=0（或锚点之后可视区）；注入须晚于输入 500ms（recent input 判定窗口），click 回调内的布局改动会被 hadRecentInput 排除。
 ## 0.8.0（2026-12-25）—— SPA 软导航度量（transition，SPA软导航度量方案 F1–F4）
 
-依赖不变：仍只有 `playwright-core`。全部新字段可选，不带 `transition` 的 flow 与旧报告形状零变化。
+依赖：`playwright-core` + `ajv`（口径勘误见 0.5.0）。全部新字段可选，不带 `transition` 的 flow 与旧报告形状零变化。
 
 ### transition op（F1/F2）
 
@@ -95,7 +151,7 @@
 
 ## 0.6.0（2026-12-25）—— 页面加载性能（perf 方案 F1–F4）
 
-依赖不变：仍只有 `playwright-core`。全部新字段可选，不带 `perf` 的 flow 与旧报告形状零变化。
+依赖：`playwright-core` + `ajv`（口径勘误见 0.5.0）。全部新字段可选，不带 `perf` 的 flow 与旧报告形状零变化。
 
 ### 采集（F1）
 
@@ -112,7 +168,7 @@
 
 ## 0.5.0（2026-12-25）—— 竞态确定性能力包（V4）
 
-依赖不变：仍只有 `playwright-core`（建议 ≥1.45，内置 `page.clock`）。全部新字段可选，V1 flow 零改动兼容。
+依赖：`playwright-core` + `ajv`（2026-12-26 口径勘误：`ajv` 自 0.4.x 网络断言板块就已进入 dependencies，本条及 0.6–0.10 的「仍只有 playwright-core」表述有误；运行时依赖一直有两个）。全部新字段可选，V1 flow 零改动兼容。
 
 ### mock 增强（V4 F1）
 

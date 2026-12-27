@@ -4,6 +4,22 @@
 
 完整用法参考。快速上手见 [README](../README.md)。
 
+## 为什么值得接入（工时账本）
+
+以下按一个真实多项目仓库（3 个前端项目、71 条 flow 的日常使用）推算，口径写在每行里，不是实验室数字：
+
+| 测试场景 | 纯人工 | 走 fast-smoke | 再配 AI | 省多少（fast-smoke + AI） |
+| --- | --- | --- | --- | --- |
+| 单功能验收（首次） | 30–70 min 手点 + 截图存证 | 写 flow 20–50 min，一次投入 | AI 起草 flow + `--dry-run` 自验选择器，人只给预期与判图 | **省一半以上** |
+| 单功能验收（第二次起） | 30–70 min，每次重来 | batch 跑 2–10 min + 看报告 | 改预期重跑即可，AI 初判报告 | **省 85–95%** |
+| 回归（几十个功能面） | 1–2 天，贵到通常不做 | `--repeat 3` 挂机几十分钟 | AI 读报告给结论，人只收尾把关 | **省 90%+，且从「不做」变「每次改完都跑」** |
+| flaky / 环境排查 | 反复手点复现 | `envChecks` 前置 + 失败诊断包一次给全 | AI 读诊断包 / `--trace` 定位给修法 | 省三分之二以上 |
+| 测试报告 / 截图存证 | 5–15 min 手工整理 | 报告自动产出 | AI 初判 `final.png` 与报告，人签字确认 | 基本归零 |
+
+按传统测试岗工时构成加权（回归 ~40% / 验收 ~30% / 报告 ~15% / 探索与沟通 ~15%）：**执行类工时省 50–65%**，省下的时间转移到用例设计与探索性测试——一个人干原来两个人的执行活。
+
+AI 的角色只有写和看两端（读随包 `smoke-flow` skill 或 MCP）：起草 flow、判报告，执行循环永远不进模型——重跑 0 token。它取代不了测试判断：测什么、边界在哪、什么挡发版；它取代的是「点第三十遍同一个页面」。
+
 ## 安装与接入
 
 **环境**：Node ≥ 18（建议 22 LTS）+ 本机 Edge（Windows 默认有；macOS 装 Edge 或 `SMOKE_RUNNER_CHANNEL=chrome`）。
@@ -30,7 +46,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --adapter scripts/smoke-adapter.cj
 node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com scripts/flows/<name>.json
 ```
 
-事件流 JSONL 写 stdout，摘要写 stderr；报告 / 截图 / 事件流落 `<cwd>/smoke-out/`（按需求分文件夹：`scripts/flows/<需求slug>/<flow>.json` → `smoke-out/<需求slug>/<flow>/`；flows 根目录临时 flow → `smoke-out/tmp/<flow>/`，下同）。
+事件流 JSONL 写 stdout，摘要写 stderr；报告 / 截图 / 事件流落 `<cwd>/smoke-out/`（按需求分文件夹：`scripts/flows/<需求slug>/<flow>.json` → `smoke-out/<需求slug>/<flow>/`；flows 根目录临时 flow → `smoke-out/tmp/<flow>/`，下同）。**flow 源码位置 = 归属声明**：flow 文件夹内收报告 JSON `<name>.json`、`<name>.report.html`、`<name>.live.jsonl`、`final.png` 与截图 / trace / video；flow 里用了 `apiCapture` / `apiAssert` 时另有接口契约文档 `<name>.api.json` + 彩色 `<name>.api.html`；`--report-name` 只改文件夹内基名（V0 平铺 / V1 一页一夹旧产物读侧兼容只读）。
 
 | 选项 | 说明 |
 | --- | --- |
@@ -133,6 +149,8 @@ flow = `{ kind:'smoke-flow', version:1, name, steps:[...] }`，步骤按序执�
 }
 ```
 
+**接口契约文档（apiCapture / apiAssert flow 自动产出，失败也产）**：把第一遍的真实流量汇总成「前端发了什么 / 后端返回什么」的自包含页面——每个字段按 🟢 已断言 / 🟠 未断言 / 🔴 不符 / ⚪ 非 JSON·二进制 着色（着色口径是「断言是否覆盖」，不代表前端是否消费），头部表敏感头打码，小 body（≤1 MiB）内嵌 JSON 树、大 body 只给大小 / 类型并链接到 flow 产物文件夹内 `traffic/run-<n>/` 原始文件（≥100 MiB 另标 huge）。`<name>.api.json` 是同内容的机器可读版（同在产物文件夹），AI 排查契约失败先读它再读 traffic 原文；报告列表服务 / MCP `pageBaseUrl` 静态托管 `smoke-out/`，HTML 直接点开。
+
 ## 步骤库（`*.steps.json`）
 
 开发把可复用节点连同依赖 / 参数默认值写进独立文件交给测试；flow 只写组合 `{ "use": "步骤名" }`。
@@ -191,6 +209,7 @@ node node_modules/fast-smoke/dist/bin/run.cjs --url https://test-env.example.com
 ```
 
 - 跑前自动探可达性（V3 R9）：有限退避重试（共 3 次）再判失败——瞬时抖动不再直接 ENV-ERROR；失败时 `envChecks` 的 `hint` 按错误分类给修复提示（DNS 解析失败 / 连接被拒 / 连接超时 / TLS 证书 / 网关 5xx，附已重试次数）；环境确定没问题想硬跑时加 `--skip-preflight`（报告带跳过标注）。网络不通 / 5xx 重试后仍失败 → 退出码 `2`，不算功能失败。
+- `--url` 不要带 query / fragment：带了会被剥离只留 origin+path 做拼接基座（避免与 flow 里带 query 的 `path` / `url` 拼坏），stderr 有一行「已剥离」提示（只显示剥离后 URL，不回显原始 query）。
 - 请求头注入鉴权（V3 R8）：`--header "Authorization: Bearer xxx"`（可多次）注入浏览器 context；值只走命令行与 Playwright，报告 / 日志只记头名。
 - `--dry-run` / `mock` / `--trace` / `--repeat` / `--report` 全部可用。
 
@@ -264,7 +283,7 @@ node node_modules/fast-smoke/dist/bin/flows-migrate.cjs [--apply]
 
 功能清单格式：`{ "kind":"smoke-feature", "version":1, "name":"A功能", "description":"本功能冒烟验证什么（显示在功能详情标题下）", "points":[ { "file":"<flow名>", "title":"功能点", "desc":"测什么 / 验证点（写清楚，报告表直接展示）", "fix":"标注修复", "pending":"待确认项" } ], "pending":[], "issues":[] , "fixes":[] }`（`description` 与功能点 `fix` / `pending` 为可选字段）。**需求归属 = flows 目录结构**：清单与它的 flow 放同一个需求子目录 `scripts/flows/<slug>/`（slug 用英文，`name` 用中文作报告标题），功能报告产 `smoke-out/<slug>/<slug>.feature.html` 并与各 flow 产物文件夹同层（详情链接同层相对路径）；flows 根目录 flow = 临时冒烟（产物落 `smoke-out/tmp/`）。验收表格列含「预期结果 / 冒烟问题 / 修复情况 / 待确定项」（预期结果 = flow expected 目标文本 + 检查 N/N 摘要，无目标给「—」；冒烟问题自动提取 + 清单注记，不用滚到底部板块），点功能点行切换下方该点的步骤明细 / 检查项面板；「查看详情」进单报告页并带 `?from=` 返回本功能详情。**冒烟详情必须说清楚**：flow 顶层写 `description`（测哪个页面/功能 + 操作 + 验证什么），有目标写 `expected` + 多条 `expectedChecks`，功能清单写 `description` 与各 `points[].desc`。
 
-**报告列表服务**：`npx smoke-report [--cwd <项目根>] [--port N]` 起只绑 `127.0.0.1` 的只读静态服务挂载 `<cwd>/smoke-out/`，打印地址后浏览器打开就是看板式报告列表（`/`，含每条 flow 的 `expected` 用例说明与单份报告 / 截图 / 视频链接）；Ctrl+C 退出。与 MCP 的 `pageBaseUrl` 共用同一实现（`src/mcp/reportServer.cts`）。
+**报告列表服务**：`npx smoke-report [--cwd <项目根>] [--port N]` 起只绑 `127.0.0.1` 的只读静态服务挂载 `<cwd>/smoke-out/`，打印地址后浏览器打开就是看板式报告列表（`/`，含每条 flow 的「内容介绍」列——`description` → `expected` → 首条 `log` / 步骤摘要自动回退——与单份报告 / 截图 / 视频链接）；Ctrl+C 退出。与 MCP 的 `pageBaseUrl` 共用同一实现（`src/mcp/reportServer.cts`）。不想起服务时用静态看板 `node node_modules/fast-smoke/dist/bin/dashboard.cjs --out smoke-out/dashboard` 后直接打开 `dashboard.html`，或单份 `smoke-out/<flow>/<name>.report.html`。
 
 **数据表导出（交付 / 汇总）**：`npm run smoke -- <flow> --report --report-style data-table` 产单张干净数据表（同名 `.report.html`）——「复制」按钮弹**选列弹窗**（勾列 + 拖拽排序 → 确定 → 表格 HTML 直接进剪贴板，粘贴即现成表格；只影响本次复制，不动页面视图与记忆），「列 ▾」列管理器（显隐 / ↑↓ 调序 / 显示名改名，状态记忆重开保持）与浏览器全选复制两条路仍在。**双产物互链**（V2）：跑完数据表页有「完整报告」按钮、完整报告页 topbar 有「▦ 数据表」按钮，互相跳转（`--report` 总是两种版式各落一份）。行粒度 `--report-rows detail|summary`；列默认集 `--report-columns flow,pass,durationMs` 或项目 `scripts/report-export.json`：
 

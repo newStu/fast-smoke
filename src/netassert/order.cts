@@ -19,6 +19,8 @@ export interface RequestEntry {
   seq?: number
   mockHit?: boolean
   mockPattern?: string | null
+  /** paramDep 经 trafficBySeq 回查体文本用（流量捕获层写入；order 函数本身不读） */
+  trafficSeq?: number | null
 }
 
 export interface OrderSpec {

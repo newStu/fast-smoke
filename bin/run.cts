@@ -6,12 +6,13 @@
  * 远程线（V2）：没写 --adapter 时 --url / flow.baseUrl 任一存在即用内置远程适配器直连测试环境（零项目文件）。
  */
 
+import { errorMessageOf } from '../src/errors.cjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isAdapterShape } from '../src/executor.cjs'
 import { runFlow } from '../src/engine.cjs'
 import { createRemoteAdapter } from '../src/remoteAdapter.cjs'
-import { mergeStepLibraries, expandFlowSteps, describeStepLibrary } from '../src/lib/stepLibrary.cjs'
+import { mergeStepLibraries, expandFlowSteps, describeStepLibrary, discoverStepLibraries } from '../src/lib/stepLibrary.cjs'
 import { FlowValidationError } from '../src/errors.cjs'
 import { formatValidationErrors } from '../src/flowSchema.cjs'
 import { parseHeaderPair, type HeaderEntry } from '../src/lib/headers.cjs'
@@ -21,28 +22,14 @@ import { stripBaseUrlQuery } from '../src/lib/navigation.cjs'
 import { groupOfFlowPath } from '../src/lib/flowGroup.cjs'
 import { autoFeatureReportForRun } from '../src/lib/featureAggregate.cjs'
 
-const STEPS_DIR = 'scripts/steps'
-
-/** 自动发现项目 scripts/steps/*.steps.json（按文件名排序，相对 cwd 的 POSIX 路径）。 */
-function discoverStepLibraries(cwd: string): string[] {
-  try {
-    return fs.readdirSync(path.join(cwd, STEPS_DIR))
-      .filter((name) => name.endsWith('.steps.json'))
-      .sort()
-      .map((name) => STEPS_DIR + '/' + name)
-  } catch (_err) {
-    return []
-  }
-}
-
 /** 读取并合并步骤库文件；返回 { ok, library, message }。 */
 function loadStepLibraryFiles(cwd: string, files: string[]): { ok: boolean; library?: any; message?: string } {
   const inputs: Array<{ path: string; lib: any }> = []
   for (const file of files) {
     try {
       inputs.push({ path: file, lib: JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8')) })
-    } catch (err: any) {
-      return { ok: false, message: '读取步骤库失败 (' + file + '): ' + (err && err.message ? err.message : String(err)) }
+    } catch (err: unknown) {
+      return { ok: false, message: '读取步骤库失败 (' + file + '): ' + errorMessageOf(err) }
     }
   }
   if (!inputs.length) return { ok: true, library: null }
@@ -298,8 +285,8 @@ function loadAdapter(adapterPath: string): any {
   let mod: any
   try {
     mod = require(adapterPath)
-  } catch (err: any) {
-    throw new Error('加载适配器失败: ' + (err && err.message ? err.message : String(err)))
+  } catch (err: unknown) {
+    throw new Error('加载适配器失败: ' + errorMessageOf(err))
   }
   const candidate = mod && typeof mod.launch === 'function' ? mod : (mod && mod.default)
   if (!isAdapterShape(candidate)) {
@@ -354,8 +341,8 @@ async function main(argv: string[]): Promise<number> {
     groupOf = checked
     try {
       flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'))
-    } catch (err: any) {
-      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+    } catch (err: unknown) {
+      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.flow + '): ' + errorMessageOf(err) + '\n')
       return 1
     }
   }
@@ -412,8 +399,8 @@ async function main(argv: string[]): Promise<number> {
     let probeFlow: any
     try {
       probeFlow = JSON.parse(fs.readFileSync(path.resolve(cwd, parsed.probeFlow), 'utf8'))
-    } catch (err: any) {
-      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.probeFlow + '): ' + (err && err.message ? err.message : String(err)) + '\n')
+    } catch (err: unknown) {
+      process.stderr.write('[smoke-run] 读取 flow 失败 (' + parsed.probeFlow + '): ' + errorMessageOf(err) + '\n')
       return 1
     }
     const remoteBase = cliUrl || envConfig.baseUrl || probeFlow.baseUrl
@@ -561,8 +548,8 @@ async function main(argv: string[]): Promise<number> {
       if (cliUrl || profileBase) flow.baseUrl = remoteBase
       adapter = createRemoteAdapter({ baseUrl: remoteBase })
     }
-  } catch (err: any) {
-    process.stderr.write('[smoke-run] ' + (err && err.message ? err.message : String(err)) + '\n')
+  } catch (err: unknown) {
+    process.stderr.write('[smoke-run] ' + errorMessageOf(err) + '\n')
     return 1
   }
   // 导出模板方案 P1：报告版式与列默认值（优先级 CLI > scripts/report-export.json > 缺省）
@@ -574,8 +561,8 @@ async function main(argv: string[]): Promise<number> {
     let data: any
     try {
       data = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-    } catch (err: any) {
-      process.stderr.write('[smoke-run] 读取 scripts/report-export.json 失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+    } catch (err: unknown) {
+      process.stderr.write('[smoke-run] 读取 scripts/report-export.json 失败: ' + errorMessageOf(err) + '\n')
       return 1
     }
     const { validateExportConfig } = require('../src/lib/reportExport.cjs')
@@ -646,12 +633,12 @@ async function main(argv: string[]): Promise<number> {
         )
       },
     })
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof FlowValidationError) {
       process.stderr.write('[smoke-run] flow 校验失败 (' + (flowPath || parsed.flow) + '):\n' + formatValidationErrors(err.errors) + '\n')
       return 1
     }
-    process.stderr.write('[smoke-run] 运行失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+    process.stderr.write('[smoke-run] 运行失败: ' + errorMessageOf(err) + '\n')
     return 1
   }
   const { report, exitCode, reportPath } = result
@@ -690,9 +677,9 @@ async function main(argv: string[]): Promise<number> {
       if (auto.triggered && auto.message) {
         process.stderr.write('[smoke-run] ' + auto.message + '\n')
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       process.stderr.write('[smoke-run] 功能报告自动聚合失败（不影响本次冒烟结论）: '
-        + (err && err.message ? err.message : String(err)) + '\n')
+        + errorMessageOf(err) + '\n')
     }
   }
   if (parsed.keep) {

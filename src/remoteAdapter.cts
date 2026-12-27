@@ -15,6 +15,9 @@ import { chromium } from './executors/playwright.cjs'
 import { resolvePlaywrightFfmpeg } from './lib/ffmpeg.cjs'
 import { probeWithRetry, type ProbeCheckResult, type ProbeOptions } from './lib/preflight.cjs'
 import { headersToObject } from './lib/headers.cjs'
+import { errorMessageOf } from './errors.cjs'
+import type { Browser, BrowserContext, Page } from 'playwright-core'
+import type { AdapterLaunchOptions, FlowDefinition } from './types/internal.cjs'
 
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 }
 
@@ -31,7 +34,7 @@ interface RemoteAdapterOptions {
   probeOptions?: ProbeOptions
 }
 
-function createRemoteAdapter({ baseUrl, extraHTTPHeaders, probeOptions }: RemoteAdapterOptions = {}): any {
+function createRemoteAdapter({ baseUrl, extraHTTPHeaders, probeOptions }: RemoteAdapterOptions = {}) {
   if (typeof baseUrl !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\//i.test(baseUrl)) {
     throw new Error('createRemoteAdapter: baseUrl 必须是带协议的绝对 URL（如 https://test-env.example.com）')
   }
@@ -44,12 +47,14 @@ function createRemoteAdapter({ baseUrl, extraHTTPHeaders, probeOptions }: Remote
     async preflight() {
       return [await probeReachable(resolvedBaseUrl, probeOptions || {})]
     },
-    async launch(opts: any = {}) {
-      const flow = opts.flow || {}
+    // 签名统一 Record<string, unknown>（RunFlowSharedContext.adapter.launch 契约面），内部一次窄断言取 AdapterLaunchOptions
+    async launch(opts: Record<string, unknown> = {}): Promise<{ page: Page; close: () => Promise<void>; baseUrl?: string }> {
+      const o = opts as Partial<AdapterLaunchOptions>
+      const flow = (o.flow && typeof o.flow === 'object' ? o.flow : {}) as Partial<FlowDefinition>
       const viewport = flow.viewport && flow.viewport.width > 0 && flow.viewport.height > 0
         ? { width: flow.viewport.width, height: flow.viewport.height }
         : DEFAULT_VIEWPORT
-      let videoDir: string | null = opts.video && opts.outDir ? path.join(opts.outDir, 'video-tmp') : null
+      let videoDir: string | null = o.video && o.outDir ? path.join(o.outDir, 'video-tmp') : null
       if (videoDir) {
         const ffmpegCheck = resolvePlaywrightFfmpeg()
         if (!ffmpegCheck.ok) {
@@ -77,53 +82,56 @@ function createRemoteAdapter({ baseUrl, extraHTTPHeaders, probeOptions }: Remote
       }
       // 登录态（V2）：--storage-state 注入已有登录态（Playwright storageState JSON；V3 R8 也可是
       // 环境变量解析后的对象，见 runFlow）；--save-state 在 close 前存出当前登录态。
-      const storageStateRaw: any = opts.storageState
+      const storageStateRaw: unknown = o.storageState
       const storageState: string | null = typeof storageStateRaw === 'string' && storageStateRaw ? storageStateRaw : null
-      const storageStateObject: any = storageStateRaw && typeof storageStateRaw === 'object' ? storageStateRaw : null
-      const saveState: string | null = typeof opts.saveState === 'string' && opts.saveState ? opts.saveState : null
+      const storageStateObject = storageStateRaw && typeof storageStateRaw === 'object' ? storageStateRaw as Record<string, unknown> : null
+      const saveState: string | null = typeof o.saveState === 'string' && o.saveState ? o.saveState : null
       if (storageState && !fs.existsSync(storageState)) {
         throw new Error('--storage-state 文件不存在: ' + storageState + '（先跑一遍登录 flow 配合 --save-state 生成）')
       }
       // V3 R8：--header 注入 context 级请求头（适配器创建时给的 + runFlow 透传的合并）
-      const mergedHeaders = { ...(extraHTTPHeaders || {}), ...headersToObject(opts.extraHTTPHeaders) }
+      const mergedHeaders = { ...(extraHTTPHeaders || {}), ...headersToObject(o.extraHTTPHeaders) }
       const hasHeaders = Object.keys(mergedHeaders).length > 0
       const storageStateValue = storageState || storageStateObject
-      let browser: any = null
-      let context: any = null
+      let browser: Browser | null = null
+      let context: BrowserContext | null = null
       try {
         browser = await chromium.launch({
           channel: process.env.SMOKE_RUNNER_CHANNEL || 'msedge',
           headless: true,
         })
         try {
-          const contextOptions: any = { viewport }
-          if (storageStateValue) contextOptions.storageState = storageStateValue
+          const contextOptions: Parameters<Browser['newContext']>[0] = { viewport }
+          if (storageStateValue) contextOptions.storageState = storageStateValue as typeof contextOptions.storageState
           if (hasHeaders) contextOptions.extraHTTPHeaders = mergedHeaders
           if (videoDir) contextOptions.recordVideo = { dir: videoDir, size: viewport }
           context = await browser.newContext(contextOptions)
-        } catch (err: any) {
+        } catch (err) {
           if (!videoDir) throw err
-          console.error('[smoke] --video 录制初始化失败，已降级不录制：' + (err && err.message ? err.message : String(err)) + '；' + resolvePlaywrightFfmpeg().hint)
-          const fallbackOptions: any = { viewport }
-          if (storageStateValue) fallbackOptions.storageState = storageStateValue
+          console.error('[smoke] --video 录制初始化失败，已降级不录制：' + errorMessageOf(err) + '；' + resolvePlaywrightFfmpeg().hint)
+          const fallbackOptions: Parameters<Browser['newContext']>[0] = { viewport }
+          if (storageStateValue) fallbackOptions.storageState = storageStateValue as typeof fallbackOptions.storageState
           if (hasHeaders) fallbackOptions.extraHTTPHeaders = mergedHeaders
           context = await browser.newContext(fallbackOptions)
         }
         const page = await context.newPage()
         let closed = false
+        // close() 闭包里 TS 不保留赋值后的非空收窄，先固引用（close 只在 launch 成功后被调用，均非 null）
+        const contextRef = context
+        const browserRef = browser
         const close = async () => {
           if (closed) return
           closed = true
           if (saveState) {
             try {
               fs.mkdirSync(path.dirname(saveState), { recursive: true })
-              await context.storageState({ path: saveState })
-            } catch (err: any) {
-              console.error('[smoke] --save-state 保存失败: ' + (err && err.message ? err.message : String(err)))
+              await contextRef.storageState({ path: saveState })
+            } catch (err) {
+              console.error('[smoke] --save-state 保存失败: ' + errorMessageOf(err))
             }
           }
-          try { await context.close() } catch (_err) { /* ignore */ }
-          try { await browser.close() } catch (_err) { /* ignore */ }
+          try { await contextRef.close() } catch (_err) { /* ignore */ }
+          try { await browserRef.close() } catch (_err) { /* ignore */ }
           finalizeVideo()
         }
         // 不在 launch 里 goto：首页导航交给 flow 第一步（远程环境的入口路径由 flow 自己定义）

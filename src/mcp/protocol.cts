@@ -6,6 +6,8 @@
  * 其他抛错 → 同样回 isError 但文案带「内部」（协议面不外泄堆栈）。
  */
 
+import type { McpCtx } from '../types/internal.cjs'
+
 const JSONRPC_VERSION = '2.0'
 /** 默认协议版本（客户端 initialize 带 protocolVersion 时原样回显，兼容任意客户端版本） */
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05'
@@ -15,6 +17,14 @@ const ERROR_INVALID_REQUEST = -32600
 const ERROR_METHOD_NOT_FOUND = -32601
 const ERROR_INVALID_PARAMS = -32602
 const ERROR_INTERNAL = -32603
+
+/** JSON-RPC 消息面（handleMessage 解析后使用）。 */
+interface McpMessage {
+  jsonrpc: string
+  id?: unknown
+  method: string
+  params?: unknown
+}
 
 /** 工具级业务失败（如 flow 不存在、报告缺失）：tools/call 回 isError 结果而非协议错误。 */
 class McpToolError extends Error {
@@ -27,25 +37,25 @@ class McpToolError extends Error {
   }
 }
 
-function errorResponse(id: unknown, code: number, message: string): any {
+function errorResponse(id: unknown, code: number, message: string): Record<string, unknown> {
   return { jsonrpc: JSONRPC_VERSION, id: id === undefined ? null : id, error: { code, message } }
 }
 
-function resultResponse(id: unknown, result: unknown): any {
+function resultResponse(id: unknown, result: unknown): Record<string, unknown> {
   return { jsonrpc: JSONRPC_VERSION, id, result }
 }
 
 interface McpTool {
   name: string
   description?: string
-  inputSchema?: any
+  inputSchema?: Record<string, unknown>
   /** MCP tool annotations（readOnlyHint / destructiveHint / idempotentHint / openWorldHint），原样透传 tools/list */
   annotations?: Record<string, boolean>
-  handler: (args: any, ctx: any) => Promise<any> | any
+  handler: (args: Record<string, unknown>, ctx: McpCtx) => unknown
 }
 
 /** 工具目录的对外形状：handler 不外泄；annotations 可选透传。 */
-function publicToolShape(tool: McpTool): any {
+function publicToolShape(tool: McpTool): Record<string, unknown> {
   return {
     name: tool.name,
     description: tool.description || '',
@@ -57,7 +67,7 @@ function publicToolShape(tool: McpTool): any {
 interface CreateMcpServerArgs {
   tools?: McpTool[]
   serverInfo?: { name: string; version: string }
-  ctx?: any
+  ctx?: McpCtx
 }
 
 /**
@@ -65,11 +75,11 @@ interface CreateMcpServerArgs {
  * ctx 原样透传给 handler（bin/mcp.cjs 传 { cwd }，测试可传假上下文）。
  * 返回 { handleMessage(text) → Promise<string|null>, onShutdown(fn), shutdown() }。
  */
-function createMcpServer({ tools, serverInfo, ctx }: CreateMcpServerArgs): { handleMessage: (text: unknown) => Promise<string | null>; onShutdown: (fn: any) => void; shutdown: () => Promise<void> } {
+function createMcpServer({ tools, serverInfo, ctx }: CreateMcpServerArgs): { handleMessage: (text: unknown) => Promise<string | null>; onShutdown: (fn: () => unknown) => void; shutdown: () => Promise<void> } {
   const toolList: McpTool[] = Array.isArray(tools) ? tools : []
-  const shutdownHooks: Array<() => any> = []
+  const shutdownHooks: Array<() => unknown> = []
   function onShutdown(fn: unknown): void {
-    if (typeof fn === 'function') shutdownHooks.push(fn as () => any)
+    if (typeof fn === 'function') shutdownHooks.push(fn as () => unknown)
   }
   async function shutdown(): Promise<void> {
     for (const fn of shutdownHooks) {
@@ -77,28 +87,29 @@ function createMcpServer({ tools, serverInfo, ctx }: CreateMcpServerArgs): { han
     }
   }
 
-  async function callTool(message: any): Promise<string> {
-    const params = message.params && typeof message.params === 'object' && !Array.isArray(message.params)
+  async function callTool(message: McpMessage): Promise<string> {
+    const params = (message.params && typeof message.params === 'object' && !Array.isArray(message.params)
       ? message.params
-      : {}
+      : {}) as Record<string, unknown>
     const tool = toolList.find((t) => t && t.name === params.name)
     if (!tool) {
       return JSON.stringify(errorResponse(message.id, ERROR_INVALID_PARAMS, 'Unknown tool: ' + String(params.name)))
     }
-    const args = params.arguments === undefined ? {} : params.arguments
+    const args = (params.arguments === undefined ? {} : params.arguments) as Record<string, unknown>
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       return JSON.stringify(errorResponse(message.id, ERROR_INVALID_PARAMS, 'arguments 必须是对象'))
     }
-    let result: any
+    let result: unknown
     try {
-      result = await tool.handler(args, ctx)
+      result = await tool.handler(args, ctx as McpCtx)
       return JSON.stringify(resultResponse(message.id, {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       }))
-    } catch (err: any) {
-      const text = err && err.isToolError
-        ? err.message
-        : '工具执行失败（内部错误）: ' + (err && err.message ? err.message : String(err))
+    } catch (err: unknown) {
+      const e = err as { message?: string; isToolError?: boolean }
+      const text = e && e.isToolError
+        ? (e.message || '')
+        : '工具执行失败（内部错误）: ' + (e && e.message ? e.message : String(err))
       return JSON.stringify(resultResponse(message.id, {
         content: [{ type: 'text', text }],
         isError: true,
@@ -106,12 +117,12 @@ function createMcpServer({ tools, serverInfo, ctx }: CreateMcpServerArgs): { han
     }
   }
 
-  async function dispatch(message: any): Promise<string | null> {
+  async function dispatch(message: McpMessage): Promise<string | null> {
     const isNotification = message.id === undefined
     switch (message.method) {
       case 'initialize': {
         if (isNotification) return null
-        const params = message.params && typeof message.params === 'object' ? message.params : {}
+        const params = (message.params && typeof message.params === 'object' ? message.params : {}) as { protocolVersion?: unknown }
         const requested = typeof params.protocolVersion === 'string' && params.protocolVersion
           ? params.protocolVersion
           : DEFAULT_PROTOCOL_VERSION
@@ -144,23 +155,25 @@ function createMcpServer({ tools, serverInfo, ctx }: CreateMcpServerArgs): { han
     if (typeof text !== 'string') return null
     const trimmed = text.trim()
     if (!trimmed) return null
-    let message: any
+    let message: unknown
     try {
       message = JSON.parse(trimmed)
     } catch (_err) {
       return JSON.stringify(errorResponse(null, ERROR_PARSE, 'Parse error'))
     }
-    if (!message || typeof message !== 'object' || Array.isArray(message)
-      || message.jsonrpc !== JSONRPC_VERSION || typeof message.method !== 'string') {
-      const id = message && typeof message === 'object' && !Array.isArray(message) ? message.id : undefined
+    const candidate = message as Record<string, unknown> | null
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
+      || candidate.jsonrpc !== JSONRPC_VERSION || typeof candidate.method !== 'string') {
+      const id = candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate.id : undefined
       return JSON.stringify(errorResponse(id, ERROR_INVALID_REQUEST, 'Invalid Request'))
     }
     try {
-      return await dispatch(message)
-    } catch (err: any) {
-      if (message.id === undefined) return null
-      return JSON.stringify(errorResponse(message.id, ERROR_INTERNAL,
-        'Internal error: ' + (err && err.message ? err.message : String(err))))
+      return await dispatch(message as McpMessage)
+    } catch (err: unknown) {
+      const e = err as { message?: string }
+      if ((message as McpMessage).id === undefined) return null
+      return JSON.stringify(errorResponse((message as McpMessage).id, ERROR_INTERNAL,
+        'Internal error: ' + (e && e.message ? e.message : String(err))))
     }
   }
 
@@ -178,4 +191,4 @@ export {
   McpToolError,
   createMcpServer,
 }
-export type { McpTool, CreateMcpServerArgs }
+export type { McpTool, CreateMcpServerArgs, McpMessage }

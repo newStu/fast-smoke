@@ -10,6 +10,7 @@
  */
 
 import { createReportState } from './reportServer.cjs'
+import type { McpRunState, McpToolArgs, McpToolDef, McpReportState as ReportStateLike } from '../types/internal.cjs'
 import {
   RUN_BIN,
   FEATURE_BIN,
@@ -28,12 +29,12 @@ import { probeNow } from './probeTools.cjs'
 
 // ---------- 工具目录 ----------
 
-function defineMcpTools(ctx: any): any {
-  const runState = makeRunState()
+function defineMcpTools(ctx: { cwd: string }): McpToolDef[] {
+  const runState: McpRunState = makeRunState()
   // 本机报告页服务：首次用到地址时懒启动（只绑 127.0.0.1，挂载 <cwd>/smoke-out/）
-  const reportState = createReportState({ cwd: ctx.cwd })
+  const reportState = createReportState({ cwd: ctx.cwd }) as unknown as ReportStateLike
   // V3 补齐：run_flow / dry_run 共用的 CLI 新能力入参（params / headers / url / envLabel / envProfile / envFiles / skipPreflight / storageState）
-  const commonProps: Record<string, any> = {
+  const commonProps: Record<string, unknown> = {
     params: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] }, description: '可选：运行时参数 k=v（映射 --param 多次；inline flow 的 ${var} 与步骤库参数都生效；值里的 env:<名> 由 CLI 按环境配置解析）' },
     headers: { type: 'object', additionalProperties: { type: 'string' }, description: '可选：注入 context 级请求头 { 头名: 值 }（映射 --header；报告只记头名、值打码 ***；值可写 env:<名>）' },
     url: { type: 'string', description: '可选：远程线目标 URL（映射 --url；http(s) 绝对 URL 或 env:<名>）；给 url 时不传 --adapter（与 adapter 互斥）' },
@@ -43,13 +44,13 @@ function defineMcpTools(ctx: any): any {
     skipPreflight: { type: 'boolean', description: '可选：--skip-preflight 跳过启动前预检（报告 envChecks 带跳过标注）' },
     storageState: { type: 'string', description: '可选：登录态（cwd 内相对路径或 env:<变量名>；映射 --storage-state）' },
   }
-  const tools: any[] = [
+  const tools: McpToolDef[] = [
     {
       name: 'smoke_list_flows',
       description: '列出当前项目 scripts/flows/ 下的冒烟 flow 与功能级清单（kind: smoke-feature；V2 需求子目录 <组名>/ 里的条目 file 名带 <组名>/ 前缀），每条 flow 附最近一次报告摘要（pass / mode / failedStep / 耗时 / 场景类型）；同时返回 stepLibraries（scripts/steps/*.steps.json 的步骤库与可用步骤名/参数/requires，写 flow 前先看有哪些可复用节点）。写 flow 前先定场景类型（flow 顶层 scenarioType，如 request-order / api-assert / content / interaction / navigation / error-empty / condition / visual / parameterized），报告按类型渲染对应字段。返回 pageBaseUrl 为报告页服务首页（只读挂载 smoke-out/，浏览器可直接打开）。无参数。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      handler: (args: any, c: any) => listFlows(args, c, reportState),
+      handler: (args: McpToolArgs, c) => listFlows(args, c, reportState),
     },
     {
       name: 'smoke_dry_run',
@@ -68,7 +69,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-      handler: (args: any, c: any) => dryRunFlow(args, c, reportState),
+      handler: (args: McpToolArgs, c) => dryRunFlow(args, c, reportState),
     },
     {
       name: 'smoke_read_report',
@@ -82,7 +83,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      handler: (args: any, c: any) => readReport(args, c, runState, reportState),
+      handler: (args: McpToolArgs, c) => readReport(args, c, runState, reportState),
     },
     {
       name: 'smoke_read_events',
@@ -98,7 +99,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      handler: (args: any, c: any) => readEvents(args, c, runState),
+      handler: (args: McpToolArgs, c) => readEvents(args, c, runState),
     },
     {
       name: 'smoke_run_flow',
@@ -125,7 +126,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-      handler: (args: any, c: any) => startRun(args, c, runState, reportState),
+      handler: (args: McpToolArgs, c) => startRun(args, c, runState, reportState),
     },
     {
       name: 'smoke_wait_flow',
@@ -142,7 +143,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      handler: (args: any, c: any) => waitFlow(args, c, runState, reportState),
+      handler: (args: McpToolArgs, c) => waitFlow(args, c, runState, reportState),
     },
     {
       name: 'smoke_feature_report',
@@ -157,7 +158,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      handler: (args: any, c: any) => aggregateFeature(args, c, reportState),
+      handler: (args: McpToolArgs, c) => aggregateFeature(args, c, reportState),
     },
     {
       name: 'smoke_probe',
@@ -175,7 +176,7 @@ function defineMcpTools(ctx: any): any {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-      handler: (args: any, c: any) => probeNow(args, c, reportState),
+      handler: (args: McpToolArgs, c) => probeNow(args, c, reportState),
     },
   ]
   // 非枚举方法：bin/mcp.cjs 在 server.shutdown 时调用，关停报告页服务（不进 JSON 工具目录）

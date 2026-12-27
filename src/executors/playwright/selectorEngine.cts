@@ -61,7 +61,7 @@ export function ensureSelectorEngines(): Promise<void> {
     registrationPromise = (async () => {
       await selectors.register(TEXT_ENGINE, { content: buildTextSelectorEngineSource(false) })
       await selectors.register(TEXT_CONTAINS_ENGINE, { content: buildTextSelectorEngineSource(true) })
-    })().catch((err: any) => {
+    })().catch((err: unknown) => {
       registrationPromise = null
       throw err
     })

@@ -7,42 +7,43 @@
 
 import C from '../constants.cjs'
 import { captureSnapshot } from './diagnostics.cjs'
+import type { FlowStep, SmokeExecutor, StepContext, StepPhase, EventWriterLike, LiveControllerLike, StallRecord, ProgressProbeResult, NetworkStateSnapshot } from '../types/internal.cjs'
 
 interface StallMonitorArgs {
-  executor: any
-  ctx: any
-  writer: { emit: (payload: Record<string, unknown>) => void }
+  executor: SmokeExecutor
+  ctx: StepContext
+  writer: EventWriterLike
   index: number
-  phase: string
+  phase: StepPhase
   totalSteps: number
   opName: string
   targetField: Record<string, unknown>
   stallAfter: number
-  live: any
+  live: LiveControllerLike | null
   startedAt: number
-  op?: any
+  op?: FlowStep
   vars?: Record<string, unknown>
 }
 
-function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, opName, targetField, stallAfter, live, startedAt, op, vars }: StallMonitorArgs): { stop: () => Promise<void>; records: () => any[] } {
+function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, opName, targetField, stallAfter, live, startedAt, op, vars }: StallMonitorArgs): { stop: () => Promise<void>; records: () => StallRecord[] } {
   if (!(stallAfter > 0)) {
     return { stop: async () => {}, records: () => [] }
   }
   let stopped = false
   let stallReported = false
   let lastProgressAt = Date.now()
-  let lastUrl: any = null
-  let lastMutations: any = null
-  let lastNetActivity: any = null
+  let lastUrl: string | null = null
+  let lastMutations: number | null = null
+  let lastNetActivity: number | null = null
   let tickPromise: Promise<void> | null = null
-  const records: any[] = []
+  const records: StallRecord[] = []
   const pollMs = Math.max(C.STALL_POLL_MIN_MS, Math.min(C.STALL_POLL_MAX_MS, Math.floor(stallAfter / 3) || C.STALL_POLL_MIN_MS))
 
-  const readProbe = async (): Promise<any> => {
+  const readProbe = async (): Promise<ProgressProbeResult | null> => {
     if (typeof executor.progressProbe !== 'function') return null
     try { return await executor.progressProbe() } catch (_err) { return null }
   }
-  const readNet = async (): Promise<any> => {
+  const readNet = async (): Promise<NetworkStateSnapshot | null> => {
     if (typeof executor.getNetworkState !== 'function') return null
     try { return await executor.getNetworkState() } catch (_err) { return null }
   }
@@ -95,7 +96,7 @@ function createStallMonitor({ executor, ctx, writer, index, phase, totalSteps, o
           stallReported = true
           const snapshot = await captureSnapshot(executor, ctx, index, 'stall-step' + index + '.png', op, vars)
           if (stopped) return
-          const record = {
+          const record: StallRecord = {
             stepIndex: index,
             op: opName,
             phase,

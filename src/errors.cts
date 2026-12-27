@@ -53,7 +53,7 @@ class SmokeError extends Error {
     this.name = 'SmokeError'
     this.kind = kind
     for (const key of ['expected', 'actual', 'target', 'retried'] as const) {
-      if (info[key] !== undefined) (this as any)[key] = info[key]
+      if (info[key] !== undefined) (this as unknown as Record<string, unknown>)[key] = info[key]
     }
   }
 }
@@ -77,6 +77,16 @@ class FlowValidationError extends Error {
 /** 去掉 Playwright 错误信息里的 ANSI 颜色码（events / report 里不该带控制字符）。 */
 function stripAnsi(text: unknown): string {
   return String(text == null ? '' : text).replace(/\u001b\[[0-9;]*m/g, '')
+}
+
+/**
+ * duck-typed 错误消息取值（catch err: unknown 后统一走这里；与 engine/runFlow 的本地 errorMessageOf
+ * 同语义——带 message 属性的对象取 message，否则 String(err)。F2 第二批收口 live / remoteAdapter /
+ * electronVideo 的 catch 块）。
+ */
+function errorMessageOf(e: unknown): string {
+  const x = e as { message?: string }
+  return x && x.message ? x.message : String(e)
 }
 
 interface ClassifyOptions {
@@ -115,5 +125,6 @@ export {
   FlowValidationError,
   classifyPlaywrightError,
   stripAnsi,
+  errorMessageOf,
 }
 export type { SmokeErrorInfo, FlowValidationIssue, ClassifyOptions }

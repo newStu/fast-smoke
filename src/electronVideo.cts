@@ -23,6 +23,9 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { toRelPosix } from './engine/util.cjs'
 import { resolvePlaywrightFfmpeg } from './lib/ffmpeg.cjs'
+import { errorMessageOf } from './errors.cjs'
+import type { CDPSession, Page } from 'playwright-core'
+import type { ElectronAppLike, ElectronWindowLike } from './types/internal.cjs'
 
 const DEFAULT_QUALITY = 70
 const DEFAULT_SAMPLE_INTERVAL_MS = 250
@@ -80,7 +83,7 @@ async function stitchFrameFile(frameFile: string, outFile: string, fps: number):
 
 export interface AttachElectronVideoOptions {
   /** Electron page（_electron 首窗；适配器可传 Proxy 包装后的 page，context 透传） */
-  page: any
+  page: Page
   /** 产物目录（引擎传的 flowOutDir）；video.webm 落这里 */
   outDir: string
   /** screencast jpeg 质量（默认 70；capturePage 兜底同用） */
@@ -88,7 +91,7 @@ export interface AttachElectronVideoOptions {
   /** capturePage 兜底采样间隔 ms（默认 250，对齐 P1 spike 口径） */
   intervalMs?: number
   /** electronApp（capturePage 兜底必需；不传且主路线失败 → video 保持 null） */
-  electronApp?: any
+  electronApp?: ElectronAppLike
   /** 相对路径基准（默认 process.cwd()；测试注入用） */
   cwd?: string
   /** stderr 输出口（默认 process.stderr.write；测试捕获用） */
@@ -121,9 +124,9 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
   const state = {
     mode: 'idle' as 'idle' | 'screencast' | 'sampling' | 'failed',
     reason: '',
-    session: null as any,
-    timer: null as any,
-    keepalive: null as any,
+    session: null as CDPSession | null,
+    timer: null as ReturnType<typeof setInterval> | null,
+    keepalive: null as ReturnType<typeof setInterval> | null,
     ws: null as fs.WriteStream | null,
     frameFile: '',
     meta: [] as FrameMeta[],
@@ -170,9 +173,9 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
     }
     try {
       fs.mkdirSync(outDir, { recursive: true })
-    } catch (err: any) {
+    } catch (err) {
       state.mode = 'failed'
-      state.reason = 'outDir 无法创建: ' + (err && err.message ? err.message : String(err))
+      state.reason = 'outDir 无法创建: ' + errorMessageOf(err)
       return
     }
     state.frameFile = path.join(outDir, '.video-frames.mjpeg')
@@ -183,7 +186,7 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
     // 主路线：CDP screencast
     try {
       const session = await options.page.context().newCDPSession(options.page)
-      session.on('Page.screencastFrame', (ev: any) => {
+      session.on('Page.screencastFrame', (ev) => {
         try {
           const data = Buffer.from(String(ev && ev.data) || '', 'base64')
           if (data.length) pushFrame(data, Date.now())
@@ -197,23 +200,25 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
       state.session = session
       startKeepalive()
       return
-    } catch (err: any) {
+    } catch (err) {
       // 兜底：capturePage 定时采样（需要 electronApp；链路即 hub 适配器截图同款）
       if (!options.electronApp) {
         state.mode = 'failed'
-        state.reason = 'CDP screencast 不可用（' + (err && err.message ? err.message : String(err)) + '），且未提供 electronApp 无法走 capturePage 兜底'
+        state.reason = 'CDP screencast 不可用（' + errorMessageOf(err) + '），且未提供 electronApp 无法走 capturePage 兜底'
         warn('--video 降级不录制：' + state.reason)
         return
       }
       try {
         state.mode = 'sampling'
+        // 闭包里 TS 不保留外层非空收窄，先固引用（上方已判空）
+        const electronApp = options.electronApp
         const shot = async () => {
           const targetUrl = (() => {
             try { return String(options.page.url()) } catch (_err) { return '' }
           })()
-          const b64 = await options.electronApp.evaluate(async ({ BrowserWindow }: any, url: string) => {
+          const b64 = await electronApp.evaluate(async ({ BrowserWindow }: { BrowserWindow: { getAllWindows(): ElectronWindowLike[] } }, url: string) => {
             const wins = BrowserWindow.getAllWindows()
-            const win = wins.find((w: any) => {
+            const win = wins.find((w) => {
               try { return w.webContents.getURL() === url } catch (_err) { return false }
             }) || wins[0]
             if (!win) throw new Error('capturePage: 没有可截取的窗口')
@@ -227,9 +232,9 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
         await shot()
         state.timer = setInterval(() => { shot().catch(() => { /* 单次采样失败计入 dropped 链路外 */ }) }, intervalMs)
         startKeepalive()
-      } catch (err2: any) {
+      } catch (err2) {
         state.mode = 'failed'
-        state.reason = 'capturePage 采样兜底也失败: ' + (err2 && err2.message ? err2.message : String(err2))
+        state.reason = 'capturePage 采样兜底也失败: ' + errorMessageOf(err2)
         warn('--video 降级不录制：' + state.reason)
       }
     }
@@ -292,8 +297,8 @@ function attachElectronVideo(options: AttachElectronVideoOptions): ElectronVideo
       if (state.dropped) warn('--video 录制期间丢帧 ' + state.dropped + ' 帧（背压 / 上限）')
       finalResult = toRelPosix(cwd, outFile)
       return finalResult
-    } catch (err: any) {
-      warn('--video Electron 线录制失败，video 保持 null：' + (err && err.message ? err.message : String(err)))
+    } catch (err) {
+      warn('--video Electron 线录制失败，video 保持 null：' + errorMessageOf(err))
       cleanup()
       finalResult = null
       return finalResult

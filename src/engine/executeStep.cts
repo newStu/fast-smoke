@@ -12,23 +12,24 @@ import { DISPATCH_OPS, dispatchOp, applyAutoVars } from './dispatch.cjs'
 import { normalizeStepError, captureSnapshot } from './diagnostics.cjs'
 import { createStallMonitor } from './stallMonitor.cjs'
 import { dryRunDispatch } from './dryRunDispatch.cjs'
+import type { FlowStep, SmokeExecutor, StepContext, DryRunState, LiveControllerLike, RunMode, StepExecuteResult, StepPhase, EventWriterLike, StallRecord } from '../types/internal.cjs'
 
 interface ExecuteStepArgs {
-  executor: any
-  ctx: any
-  op: any
+  executor: SmokeExecutor
+  ctx: StepContext
+  op: FlowStep
   index: number
-  phase: string
+  phase: StepPhase
   totalSteps: number
-  writer: { emit: (payload: Record<string, unknown>) => void }
+  writer: EventWriterLike
   vars: Record<string, unknown>
   heartbeatMs: number
   retryDelayMs: number
-  mode: string
-  dryRunState: any
+  mode: RunMode
+  dryRunState: DryRunState | null
   settledQuiet: number
   stallAfter: number
-  live: any
+  live: LiveControllerLike | null
 }
 
 async function executeStep({
@@ -47,10 +48,10 @@ async function executeStep({
   settledQuiet,
   stallAfter,
   live,
-}: ExecuteStepArgs): Promise<any> {
+}: ExecuteStepArgs): Promise<StepExecuteResult> {
   const startedAt = Date.now()
   const opName = op.op
-  const targetField: Record<string, unknown> = typeof op.target === 'string' ? { target: op.target } : {}
+  const targetField: Record<string, unknown> = typeof (op as { target?: unknown }).target === 'string' ? { target: (op as { target: string }).target } : {}
   writer.emit({ type: 'step-start', stepIndex: index, totalSteps, op: opName, phase, ...targetField })
 
   let heartbeat: ReturnType<typeof setInterval> | null = null
@@ -61,7 +62,7 @@ async function executeStep({
     if (typeof heartbeat.unref === 'function') heartbeat.unref()
   }
 
-  let monitor: { stop: () => Promise<void>; records: () => any[] } | null = null
+  let monitor: { stop: () => Promise<void>; records: () => StallRecord[] } | null = null
   if (mode !== 'dry-run' && stallAfter > 0) {
     monitor = createStallMonitor({
       executor,
@@ -85,23 +86,23 @@ async function executeStep({
   // 写 index 是准确的（live 控制通道插 op 没有 index，沿用上一步值，罕见场景可接受）
   ctx.stepIndex = index
   try {
-    let resolvedOp: any
+    let resolvedOp: FlowStep
     try {
-      resolvedOp = interpolateStep(op, vars)
+      resolvedOp = interpolateStep(op as unknown as Record<string, unknown>, vars) as unknown as FlowStep
     } catch (err) {
       throw normalizeStepError(err)
     }
     let detail = ''
-    let dryRunMeta: any
+    let dryRunMeta: Record<string, unknown> | null = null
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (mode === 'dry-run' && DISPATCH_OPS.has(resolvedOp.op)) {
-          const dry = await dryRunDispatch({ executor, op: resolvedOp, index, dryRunState, settledQuiet, ctx })
+          const dry = await dryRunDispatch({ executor, op: resolvedOp, index, dryRunState: dryRunState!, settledQuiet, ctx })
           dryRunMeta = dry.dryRun
           // evaluate 不执行：给 save 变量占位，后续 op 的 ${var} 插值不至于炸（占位值明示 dry-run）
           if (resolvedOp.op === 'evaluate' && resolvedOp.save) vars[resolvedOp.save] = '<dry-run>'
           if (!dry.ok) {
-            const err: any = new SmokeError('selector-suspect', dry.detail, { target: resolvedOp.target })
+            const err = new SmokeError('selector-suspect', dry.detail, { target: (resolvedOp as { target?: unknown }).target })
             err.dryRun = dry.dryRun
             throw err
           }
@@ -135,11 +136,11 @@ async function executeStep({
       ms,
       detail,
       retried,
-      dryRun: dryRunMeta,
+      dryRun: dryRunMeta as unknown as Record<string, unknown> | null,
       stalled: monitor ? monitor.records() : [],
     }
   } catch (err) {
-    const se: any = normalizeStepError(err)
+    const se = normalizeStepError(err)
     if (heartbeat) {
       clearInterval(heartbeat)
       heartbeat = null
@@ -147,7 +148,7 @@ async function executeStep({
     if (monitor) await monitor.stop()
     const snapshot = await captureSnapshot(executor, ctx, index, 'fail-step' + index + '.png', op, vars)
     const ms = Date.now() - startedAt
-    const dryRun = se.dryRun || (mode === 'dry-run' ? { classification: 'failed' } : null)
+    const dryRun = (se.dryRun || (mode === 'dry-run' ? { classification: 'failed' } : null)) as unknown as Record<string, unknown> | null
     writer.emit({
       type: 'step-fail',
       stepIndex: index,

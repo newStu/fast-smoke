@@ -15,10 +15,12 @@
  */
 
 import fs from 'node:fs'
+import type { McpReportState } from '../types/internal.cjs'
 import http from 'node:http'
 import path from 'node:path'
 import { aggregateDashboardData, renderDashboardHtml } from '../lib/dashboardHtml.cjs'
 import { featureMapForProject } from '../lib/featureMeta.cjs'
+import { collectDashboardSources, findFeatureReportRel, encodeReportRel, safeReportFile } from '../lib/dashboardSources.cjs'
 
 const REPORT_HOST = '127.0.0.1'
 const DEFAULT_OUT_DIR = 'smoke-out'
@@ -93,6 +95,10 @@ function resolveStaticPath(rootAbs: string, rawPathname: string): StaticPathResu
     if (rel === '') return { ok: true, abs, rel, isDir: true, stat: null }
     return { ok: false, status: 404, error: 'not-found' }
   }
+  try {
+    const physical = path.resolve(fs.realpathSync(root), ...segments)
+    if (fs.realpathSync(abs) !== physical) return { ok: false, status: 403, error: 'outside-root' }
+  } catch (_err) { return { ok: false, status: 404, error: 'not-found' } }
   if (stat.isDirectory()) return { ok: true, abs, rel, isDir: true, stat }
   if (!stat.isFile()) return { ok: false, status: 404, error: 'not-found' }
   return { ok: true, abs, rel, isDir: false, stat }
@@ -152,89 +158,44 @@ function encodeRelPosix(rel: string): string {
   return rel.split('/').map((seg) => encodeURIComponent(seg)).join('/')
 }
 
-/**
- * 看板 entries（MCP 报告页首页 = 报告列表）：三分扫描——smoke-out 根目录散件（V0 平铺，存量只读）、
- * 一层 <flow>/ 子目录（V1 一页一夹，存量只读）与两层 <需求>/<flow>/ 子目录（V2 按需求分组）下的
- * smoke-report JSON；flow 名 V2 带组前缀 `<需求>/<flow>`；「报告↗」指向同文件夹 <base>.report.html。
- */
-function collectDashboardEntries(rootAbs: string, projectName: string): any[] {
-  const entries: any[] = []
-  let names: string[] = []
-  try { names = fs.readdirSync(rootAbs) } catch (_err) { return entries }
-  // 功能归属（scripts/flows/ 根目录与需求子目录下的 *.feature.json）：列表按功能分组并链到功能级报告
-  const projectRoot = path.dirname(rootAbs)
-  const featureMap = featureMapForProject(projectRoot, {
+/** 同 CLI 共用实体身份与相对路径；本地 MCP 服务直接指向原文件且只读。 */
+type DashboardEntry = import('../lib/dashboardHtml.cjs').DashboardEntry
+function collectDashboardEntries(rootAbs: string, projectName: string): DashboardEntry[] {
+  const features = featureMapForProject(path.dirname(rootAbs), {
     hrefFor: (feature, htmlFile) => {
-      const abs = path.join(rootAbs, htmlFile.split('/').join(path.sep))
-      return fs.existsSync(abs) ? encodeRelPosix(htmlFile) : null
+      const rel = findFeatureReportRel(rootAbs, feature, htmlFile)
+      return rel ? encodeReportRel(rel) : null
     },
   })
-  const addReport = (dirAbs: string, dirRel: string, name: string, flowName: string): void => {
-    let stat: fs.Stats
-    try { stat = fs.statSync(path.join(dirAbs, name)) } catch (_err) { return }
-    if (!stat.isFile()) return
-    let report: any
-    try { report = JSON.parse(fs.readFileSync(path.join(dirAbs, name), 'utf8')) } catch (_err) { return }
-    if (!report || report.kind !== 'smoke-report') return
-    const base = name.slice(0, -'.json'.length)
-    const reportFile = base + '.report.html'
-    const reportRel = dirRel ? dirRel + '/' + reportFile : reportFile
-    const reportHref = fs.existsSync(path.join(rootAbs, reportRel.split('/').join(path.sep)))
-      ? encodeRelPosix(reportRel)
-      : null
-    const feature = featureMap.get(flowName) || null
-    entries.push({ project: projectName, report, mtimeMs: stat.mtimeMs, flow: flowName, reportHref, ...(feature ? { feature } : {}) })
-  }
-  // V2 两层：<需求>/<flow>/<flow>.json；V1 一层：<flow>/<flow>.json；V0 根平铺
-  for (const name of names.sort()) {
-    const full = path.join(rootAbs, name)
-    let stat: fs.Stats
-    try { stat = fs.statSync(full) } catch (_err) { continue }
-    if (stat.isDirectory()) {
-      let inner: fs.Dirent[] = []
-      try { inner = fs.readdirSync(full, { withFileTypes: true }) } catch (_err) { continue }
-      for (const innerEntry of inner.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (innerEntry.isDirectory()) {
-          // V2 需求目录：<组>/<flow>/<flow>.json
-          let deepest: string[] = []
-          try { deepest = fs.readdirSync(path.join(full, innerEntry.name)) } catch (_err) { continue }
-          for (const f of deepest.sort()) {
-            if (f.endsWith('.json')) addReport(path.join(full, innerEntry.name), name + '/' + innerEntry.name, f, name + '/' + innerEntry.name.replace(/\.json$/, ''))
-          }
-          continue
-        }
-        if (innerEntry.isFile() && innerEntry.name.endsWith('.json')) addReport(full, name, innerEntry.name, name) // V1 一页一夹
-      }
-      continue
+  return collectDashboardSources(rootAbs).map(source => {
+    const feature = features.get(source.flow)
+    return {
+      project: projectName, flow: source.flow, report: source.report, mtimeMs: source.mtimeMs,
+      reportHref: source.reportRel ? encodeReportRel(source.reportRel) : null,
+      manageable: false, ...(feature ? {feature} : {}),
     }
-    if (name.endsWith('.json')) addReport(rootAbs, '', name, name.replace(/\.json$/, '')) // 存量旧平铺兼容
-  }
-  return entries
+  })
 }
 
-/** 功能级报告入口（<feature>/<feature>.feature.html；兼容旧根平铺 *.feature.html）→ extraHtml。 */
+/** 功能级报告入口，历史根平铺和一层功能目录均保留；不读链接落点。 */
 function buildFeatureSection(rootAbs: string): string {
-  let names: string[] = []
-  try { names = fs.readdirSync(rootAbs) } catch (_err) { return '' }
+  let entries: fs.Dirent[] = []
+  try { entries = fs.readdirSync(rootAbs, {withFileTypes: true}) } catch (_err) { return '' }
   const featureFiles: string[] = []
-  for (const name of names.sort()) {
-    const full = path.join(rootAbs, name)
-    let stat: fs.Stats
-    try { stat = fs.statSync(full) } catch (_err) { continue }
-    if (stat.isDirectory()) {
-      let inner: string[] = []
-      try { inner = fs.readdirSync(full) } catch (_err) { continue }
-      for (const f of inner) {
-        if (f.endsWith('.feature.html')) featureFiles.push(name + '/' + f)
+  for (const entry of entries.sort((a,b) => a.name.localeCompare(b.name))) {
+    if (entry.isDirectory()) {
+      let inner: fs.Dirent[] = []
+      try { inner = fs.readdirSync(path.join(rootAbs, entry.name), {withFileTypes: true}) } catch (_err) { continue }
+      for (const child of inner) {
+        const rel = entry.name + '/' + child.name
+        if (child.isFile() && child.name.endsWith('.feature.html') && safeReportFile(rootAbs, rel)) featureFiles.push(rel)
       }
-    } else if (name.endsWith('.feature.html')) {
-      featureFiles.push(name)
+    } else if (entry.isFile() && entry.name.endsWith('.feature.html') && safeReportFile(rootAbs, entry.name)) {
+      featureFiles.push(entry.name)
     }
   }
   if (!featureFiles.length) return ''
-  const links = featureFiles
-    .map((rel) => '<a href="/' + encodeRelPosix(rel) + '">' + escapeHtml(rel) + '</a>')
-    .join(' · ')
+  const links = featureFiles.map(rel => '<a href="/' + encodeReportRel(rel) + '">' + escapeHtml(rel) + '</a>').join(' · ')
   return '<section><h2>功能级报告 <span class="note">五板块功能报告</span></h2><p>' + links + '</p></section>'
 }
 
@@ -247,6 +208,7 @@ function renderDashboardPage({ rootAbs, projectName }: { rootAbs: string; projec
     sub: '项目 ' + projectName + ' 的冒烟报告列表 · 来源 smoke-out/ · 本机只读（仅 127.0.0.1 可访问）· 点「报告↗」打开单场景报告',
     emptyHint: '暂无冒烟报告——用 smoke_run_flow({ flow, report: true }) 或 npm run smoke -- scripts/flows/<flow>.json --report 跑一条后刷新本页。',
     extraHtml: buildFeatureSection(rootAbs),
+    readOnly: true,
   })
 }
 
@@ -416,7 +378,15 @@ interface StartReportServerOptions {
 }
 
 /** 启动只绑回环的报告静态服务（port 0 = 随机空闲端口）。返回 { host, port, baseUrl, root, close() }。 */
-function startReportServer({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0, host = REPORT_HOST }: StartReportServerOptions = {}): Promise<any> {
+interface StartedReportServer {
+  host: string
+  port: number
+  baseUrl: string
+  root: string
+  close: () => Promise<void>
+}
+
+function startReportServer({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0, host = REPORT_HOST }: StartReportServerOptions = {}): Promise<StartedReportServer> {
   const cwdAbs = path.resolve(cwd as string)
   const rootAbs = path.resolve(cwdAbs, outDirRel)
   const projectName = path.basename(cwdAbs)
@@ -435,7 +405,8 @@ function startReportServer({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0, host = 
         root: rootAbs,
         close: () => new Promise<void>((done) => {
           try {
-            if (typeof (server as any).closeAllConnections === 'function') (server as any).closeAllConnections()
+            const closable = server as unknown as { closeAllConnections?: () => void }
+            if (typeof closable.closeAllConnections === 'function') closable.closeAllConnections()
           } catch (_err) { /* ignore */ }
           server.close(() => done())
         }),
@@ -457,10 +428,10 @@ interface ReportStateOptions {
  * - urlFor(rel): smoke-out 内相对 POSIX 路径 → 编码后的 http 地址（未启动为 null）；
  * - close(): 关停（server.shutdown 钩子调用）。
  */
-function createReportState({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0 }: ReportStateOptions = {}): any {
+function createReportState({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0 }: ReportStateOptions = {}): McpReportState & { urlFor: (rel: string) => string | null } {
   const rootAbs = path.resolve(path.resolve(cwd as string), outDirRel)
-  let info: any = null
-  let starting: Promise<any> | null = null
+  let info: StartedReportServer | null = null
+  let starting: Promise<StartedReportServer | null> | null = null
   let failed = false
 
   async function ensure(): Promise<{ baseUrl: string; port: number } | null> {
@@ -468,7 +439,7 @@ function createReportState({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0 }: Repor
     if (failed) return null
     if (!starting) {
       starting = startReportServer({ cwd, outDirRel, port })
-        .then((started: any) => {
+        .then((started) => {
           info = started
           return started
         })
@@ -502,7 +473,8 @@ function createReportState({ cwd, outDirRel = DEFAULT_OUT_DIR, port = 0 }: Repor
     starting = null
   }
 
-  return { ensure, baseUrl, urlFor, close, rootAbs, outDirRel }
+  // extra 字段（rootAbs / outDirRel）为服务调试面；McpReportState 是工具层消费面
+  return { ensure, baseUrl, urlFor, close, rootAbs, outDirRel } as McpReportState & { urlFor: (rel: string) => string | null; rootAbs: string; outDirRel: string }
 }
 
 export {

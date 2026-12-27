@@ -6,6 +6,7 @@
  * 退出码：0 成功 / 2 环境问题（不可达 / 页面加载失败）/ 1 用法错误。
  */
 
+import { errorMessageOf } from '../src/errors.cjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { runProbe } from '../src/probe/runProbe.cjs'
@@ -116,8 +117,8 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write('[smoke-probe] --probe-setup 文件缺少非空 steps 数组: ' + parsed.setupFile + '\n')
         return 1
       }
-    } catch (err: any) {
-      process.stderr.write('[smoke-probe] 读取 --probe-setup 失败: ' + (err && err.message ? err.message : String(err)) + '\n')
+    } catch (err: unknown) {
+      process.stderr.write('[smoke-probe] 读取 --probe-setup 失败: ' + errorMessageOf(err) + '\n')
       return 1
     }
   }

@@ -23,6 +23,7 @@ import { executeStep } from './executeStep.cjs'
 import { normalizeEnvChecks, createEnvFailureReport } from './envReport.cjs'
 import { flowUsesTrafficCapture, flowUsesNetworkAssertions, flowUsesApiContract } from '../netassert/flowScan.cjs'
 import { buildRequestSequence } from '../netassert/reportSection.cjs'
+import type { RequestSequence } from '../netassert/reportSection.cjs'
 import { buildApiContractDoc, writeApiContractFiles } from '../netassert/apiDoc.cjs'
 import { clearTrafficDir } from '../netassert/traffic.cjs'
 import { SAFE_FILE_NAME_RE } from '../lib/patterns.cjs'
@@ -31,6 +32,13 @@ import { availableKeys as availableColumnKeys } from '../lib/reportExport.cjs'
 import { redactUrl } from '../lib/network.cjs'
 import { resolveScenarioTypes } from '../lib/scenarioTypes.cjs'
 import { redactHeadersForReport, resolveStorageStateArg } from '../lib/headers.cjs'
+import type { Page } from 'playwright-core'
+import type {
+  AddInitScriptStep, ClockInstallStep, ConsoleErrorEntry, DryRunState, EventWriterLike, ExecuteRunResult,
+  FlowDefinition, FlowStep, LiveControlInfo, LiveControllerLike, RequestStep, RequestSummary, RunFlowOptions,
+  RunFlowResult, RunFlowSharedContext, RunMode, RunReport, StepPhase, StepRecord, SmokeExecutor, StepContext,
+  TrafficExchange, TransitionEntry, StallRecord, StepProvenance,
+} from '../types/internal.cjs'
 // 页面加载性能板块（perf 方案 F1/F3 + V2 F-A）：采集素材 → 报告 perf / throttle 字段
 import { flowUsesPerf, perfReportFieldOf, throttleSpecOf } from '../perf/metrics.cjs'
 // SPA 软导航度量（方案 F1/F3）：transition 素材 → 报告 transitions 字段（按需出现）
@@ -40,7 +48,13 @@ import { flowUsesTransitions } from '../transition/metrics.cjs'
  * H4（2026-12-21）：步骤结束后等 in-flight 请求全部收到终态事件（response /
  * requestfailed）再出网络摘要；无 in-flight 立即返回，长连接最多等 timeoutMs。
  */
-async function waitForNetworkSettle(executor: any, timeoutMs?: number): Promise<void> {
+/** duck-typed 错误消息取值（catch err: unknown 后统一走这里）。 */
+function errorMessageOf(e: unknown): string {
+  const x = e as { message?: string }
+  return x && x.message ? x.message : String(e)
+}
+
+async function waitForNetworkSettle(executor: SmokeExecutor, timeoutMs?: number): Promise<void> {
   if (!executor || typeof executor.getNetworkState !== 'function') return
   const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 0
     ? Number(timeoutMs)
@@ -48,7 +62,7 @@ async function waitForNetworkSettle(executor: any, timeoutMs?: number): Promise<
   if (limit <= 0) return
   const deadline = Date.now() + limit
   while (Date.now() < deadline) {
-    let state: any = null
+    let state: { inFlight: number } | null = null
     try { state = await executor.getNetworkState() } catch (_err) { return }
     if (!state || !state.inFlight) return
     await delay(25)
@@ -60,7 +74,7 @@ async function waitForNetworkSettle(executor: any, timeoutMs?: number): Promise<
  * shared 由 runFlow 组装：cwd / outDir / livePath / stream / keep / executorFactory 等。
  * 返回 { report, exitCode, control? }（落盘与 repeat 汇总由 runFlow 负责）。
  */
-async function executeRun(flow: any, shared: any): Promise<any> {
+async function executeRun(flow: FlowDefinition, shared: RunFlowSharedContext): Promise<ExecuteRunResult> {
   const {
     adapter,
     mode,
@@ -71,10 +85,10 @@ async function executeRun(flow: any, shared: any): Promise<any> {
     stream,
     keep,
     heartbeatMs,
-    retryDelayMs,
+    retryDelayMs = 0,
     executorFactory,
-    runIndex,
-    totalRuns,
+    runIndex = 0,
+    totalRuns = 1,
     traceRequested,
     video,
     stepIntervalMs,
@@ -102,10 +116,10 @@ async function executeRun(flow: any, shared: any): Promise<any> {
     ...(envLabel ? { envLabel } : {}),
     ...(authSource ? { authSource } : {}),
   }
-  const expectedChecks: any[] = Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []
+  const expectedChecks = Array.isArray(flow.expectedChecks) ? flow.expectedChecks : []
   const totalSteps = (flow.setup ? flow.setup.length : 0) + flow.steps.length + expectedChecks.length
   // F5 provenance：与 allOps 前缀（setup + steps）逐位对齐；expectedChecks 在后无溯源
-  const provenanceByIndex: any[] = Array.isArray(stepProvenance) ? stepProvenance : []
+  const provenanceByIndex: StepProvenance[] = Array.isArray(stepProvenance) ? stepProvenance : []
   writer.emit({ type: 'started', mode, totalSteps, ...(totalRuns > 1 ? { repeat: totalRuns } : {}) })
 
   const stallAfter = flow.stallAfter !== undefined ? flow.stallAfter : C.DEFAULT_STALL_AFTER_MS
@@ -115,8 +129,8 @@ async function executeRun(flow: any, shared: any): Promise<any> {
     : (flow.stepInterval !== undefined ? flow.stepInterval : 0)
   const traceEnabled = flow.trace === true || traceRequested === true
 
-  let live: any = null
-  let controlInfo: any = null
+  let live: LiveControllerLike | null = null
+  let controlInfo: LiveControlInfo | null = null
   const closeLive = async () => {
     if (!live) return
     const current = live
@@ -127,15 +141,16 @@ async function executeRun(flow: any, shared: any): Promise<any> {
   try {
     if (mode === 'live') {
       try {
-        const { createLiveController } = require('../live.cjs')
-        live = await createLiveController({ flowName, flow, mode, writer, requestedPort: controlPort, cwd })
-        controlInfo = { port: live.port, token: live.token, url: live.url, header: live.tokenHeader }
+        const { createLiveController } = require('../live.cjs') as { createLiveController: (opts: Record<string, unknown>) => Promise<LiveControllerLike> }
+        const controller = await createLiveController({ flowName, flow, mode, writer, requestedPort: controlPort, cwd })
+        live = controller
+        controlInfo = { port: controller.port, token: controller.token, url: controller.url, header: controller.tokenHeader }
         if (typeof onControlReady === 'function') {
           try { onControlReady(controlInfo) } catch (_err) { /* 回调失败不影响执行 */ }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         live = null
-        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'live 控制服务启动失败'
+        const message = stripAnsi(errorMessageOf(err)).trim() || 'live 控制服务启动失败'
         const checks = [{ check: 'live 控制服务启动', ok: false, hint: message }]
         const durationMs = Date.now() - runStart
         const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks: checks, identity: envIdentity })
@@ -145,7 +160,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       }
     }
 
-    const finishEnvFailure = (envChecks: any, message: string, durationMs = Date.now() - runStart) => {
+    const finishEnvFailure = (envChecks: unknown, message: string, durationMs = Date.now() - runStart): ExecuteRunResult => {
       const runReport = createEnvFailureReport({ flow, adapter, mode, durationMs, envChecks, identity: envIdentity })
       writer.emit({ type: 'done', pass: false, env: true, failedStep: null, durationMs: runReport.durationMs, screenshot: null, trace: null, video: null, error: message })
       writer.close()
@@ -166,13 +181,13 @@ async function executeRun(flow: any, shared: any): Promise<any> {
           const message = 'preflight 未通过: ' + failedChecks.map((item) => item.check).join('; ')
           return finishEnvFailure(checks, message)
         }
-      } catch (err: any) {
-        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'preflight 失败'
+      } catch (err: unknown) {
+        const message = stripAnsi(errorMessageOf(err)).trim() || 'preflight 失败'
         return finishEnvFailure([{ check: 'adapter.preflight (' + adapter.name + ')', ok: false, hint: message }], message)
       }
     }
 
-    let handle: any
+    let handle: { page: Page; close: () => Promise<void>; baseUrl?: string } | undefined
     try {
       handle = await adapter.launch({
         flow, keep, mode, video: video === true, outDir: flowOutDir, storageState, saveState,
@@ -181,51 +196,52 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       })
       if (!handle || !handle.page) throw new Error('adapter.launch 未返回 { page, close }')
       if (typeof handle.close !== 'function') throw new Error('adapter.launch 返回值缺少 close()')
-    } catch (err: any) {
-      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '适配器启动失败'
+    } catch (err: unknown) {
+      const message = stripAnsi(errorMessageOf(err)).trim() || '适配器启动失败'
       const envChecks = skipPreflight ? [skipCheck, { check: 'adapter.launch (' + adapter.name + ')', ok: false, hint: message }] : [{ check: 'adapter.launch (' + adapter.name + ')', ok: false, hint: message }]
       return finishEnvFailure(envChecks, message)
     }
 
     let handleClosed = false
     const closeHandle = async () => {
-      if (handleClosed || keep) return
+      if (handleClosed || keep || !handle) return
       handleClosed = true
       const timeoutMs = Number.isFinite(Number(closeTimeoutMs)) && Number(closeTimeoutMs) > 0
         ? Number(closeTimeoutMs)
         : C.DEFAULT_CLOSE_TIMEOUT_MS
       let timer: ReturnType<typeof setTimeout> | null = null
       try {
-        const outcome: any = await Promise.race([
-          Promise.resolve().then(() => handle.close()).then(() => 'ok', (err: any) => ({ err })),
+        const outcome = await Promise.race([
+          Promise.resolve().then(() => handle!.close()).then((): 'ok' | { err: unknown } => 'ok', (err: unknown): { err: unknown } => ({ err })),
           new Promise((resolve) => {
             timer = setTimeout(() => resolve('timeout'), timeoutMs)
           }),
         ])
         if (outcome === 'timeout') {
           process.stderr.write('[smoke-run] adapter close 超过 ' + timeoutMs + 'ms 未完成，已跳过等待\n')
-        } else if (outcome && outcome.err) {
-          process.stderr.write('[smoke-run] adapter close 失败: ' + (outcome.err.message || outcome.err) + '\n')
+        } else if (outcome && typeof outcome === 'object' && 'err' in outcome && outcome.err) {
+          const closeErr = outcome.err as { message?: string }
+          process.stderr.write('[smoke-run] adapter close 失败: ' + (closeErr.message || String(closeErr)) + '\n')
         }
       } catch (_closeErr) { /* ignore */ } finally {
         if (timer) clearTimeout(timer)
       }
     }
 
-    let executor: any
+    let executor: SmokeExecutor
     try {
       executor = executorFactory({
         page: handle.page,
         baseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
-        onEvent: (payload: any) => writer.emit(payload),
+        onEvent: (payload) => writer.emit(payload),
         flow,
         flowOutDir,
         runIndex,
       })
       assertExecutorShape(executor)
-    } catch (err: any) {
+    } catch (err: unknown) {
       await closeHandle()
-      const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '执行器初始化失败'
+      const message = stripAnsi(errorMessageOf(err)).trim() || '执行器初始化失败'
       return finishEnvFailure([{ check: 'executor.init (' + adapter.name + ')', ok: false, hint: message }], message)
     }
 
@@ -247,22 +263,22 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         if (typeof executor.startTracing !== 'function') throw new Error('executor 未实现 startTracing')
         await executor.startTracing()
         tracingStarted = true
-      } catch (err: any) {
+      } catch (err: unknown) {
         try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_e) {}
         await closeHandle()
-        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'trace 启动失败'
+        const message = stripAnsi(errorMessageOf(err)).trim() || 'trace 启动失败'
         return finishEnvFailure([{ check: 'executor.startTracing (' + adapter.name + ')', ok: false, hint: message }], message)
       }
     }
 
     if (flow.locale !== undefined && typeof adapter.castLocale === 'function') {
       try {
-        await adapter.castLocale(handle.page, flow.locale)
-      } catch (err: any) {
+        await adapter.castLocale(handle!.page, flow.locale)
+      } catch (err: unknown) {
         await finishTrace()
         try { if (typeof executor.dispose === 'function') executor.dispose() } catch (_disposeErr) {}
         await closeHandle()
-        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'castLocale 失败'
+        const message = stripAnsi(errorMessageOf(err)).trim() || 'castLocale 失败'
         return finishEnvFailure(
           [{ check: 'adapter.castLocale (' + adapter.name + ', locale=' + flow.locale + ')', ok: false, hint: message }],
           message,
@@ -278,10 +294,10 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         return finishEnvFailure([{ check: 'executor.clockInstall (' + adapter.name + ')', ok: false, hint: '当前执行器不支持假时钟 op（clockInstall）' }], '当前执行器不支持假时钟')
       }
       try {
-        await executor.clockInstall(flow.clock)
-      } catch (err: any) {
+        await executor.clockInstall(flow.clock as ClockInstallStep)
+      } catch (err: unknown) {
         await closeHandle()
-        const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || '假时钟安装失败'
+        const message = stripAnsi(errorMessageOf(err)).trim() || '假时钟安装失败'
         return finishEnvFailure([{ check: 'executor.clockInstall (' + adapter.name + ')', ok: false, hint: message }], message)
       }
     }
@@ -294,7 +310,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       }
     }
     const screenshots: string[] = []
-    const ctx = {
+    const ctx: StepContext = {
       waitTimeout: flow.waitTimeout !== undefined ? flow.waitTimeout : C.DEFAULT_WAIT_TIMEOUT_MS,
       flowBaseUrl: flow.baseUrl,
       adapterBaseUrl: handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl,
@@ -316,31 +332,31 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       for (let i = 0; i < flow.initScripts.length; i += 1) {
         const item = flow.initScripts[i]
         try {
-          await executor.addInitScript(typeof item === 'string' && item.trim().endsWith('.js') ? { file: item } : { js: item }, ctx)
-        } catch (err: any) {
+          await executor.addInitScript!(typeof item === 'string' && item.trim().endsWith('.js') ? ({ file: item } as AddInitScriptStep) : ({ js: item } as AddInitScriptStep), ctx)
+        } catch (err: unknown) {
           await closeHandle()
-          const message = stripAnsi(err && err.message ? err.message : String(err)).trim() || 'initScript 注入失败'
+          const message = stripAnsi(errorMessageOf(err)).trim() || 'initScript 注入失败'
           return finishEnvFailure([{ check: 'initScripts[' + i + '] (' + adapter.name + ')', ok: false, hint: message }], message)
         }
       }
     }
-    const allOps: Array<{ op: any; phase: string }> = []
+    const allOps: Array<{ op: FlowStep; phase: StepPhase }> = []
     for (const op of flow.setup || []) allOps.push({ op, phase: 'setup' })
     for (const op of flow.steps) allOps.push({ op, phase: 'steps' })
     // 用例预期结果检查（expectedChecks）：步骤跑完后自动执行，全部通过才算用例通过
-    for (const op of expectedChecks) allOps.push({ op, phase: 'expected' })
+    for (const op of expectedChecks) allOps.push({ op: op as unknown as FlowStep, phase: 'expected' })
     const stopOnFailure = flow.stopOnFailure !== false
-    const dryRunState: any = mode === 'dry-run' ? { hadZeroMatchDispatch: false, pending: [] } : null
+    const dryRunState: DryRunState | null = mode === 'dry-run' ? { hadZeroMatchDispatch: false, pending: [] } : null
 
     if (live) {
       live.attach({
         executor,
         ctx,
         vars,
-        runOp: async (op: any) => {
-          let resolvedOp: any
+        runOp: async (op: FlowStep) => {
+          let resolvedOp: FlowStep
           try {
-            resolvedOp = interpolateStep(op, vars)
+            resolvedOp = interpolateStep(op as unknown as Record<string, unknown>, vars) as unknown as FlowStep
           } catch (err) {
             throw normalizeStepError(err)
           }
@@ -354,8 +370,8 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       })
     }
 
-    const steps: any[] = []
-    const stalledRecords: any[] = []
+    const steps: StepRecord[] = []
+    const stalledRecords: StallRecord[] = []
     let failedStep: number | null = null
     let envFailed = false
     let aborted = false
@@ -395,9 +411,9 @@ async function executeRun(flow: any, shared: any): Promise<any> {
           live,
         })
         if (live) live.setStepRunning(false)
-        const record: any = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
+        const record: StepRecord = { index, op: op.op, ok: result.ok, ms: result.ms, detail: result.detail, phase }
         // F5 provenance：use 展开产出的步骤带节点溯源（报告数据档分组 / probe 配方标注；判定语义零变化）
-        const prov = provenanceByIndex[index]
+        const prov: StepProvenance | undefined = provenanceByIndex[index]
         if (prov && prov.use) {
           record.use = prov.use
           record.useSeq = prov.seq
@@ -406,8 +422,9 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         }
         // V3 R10：expected 检查项的可读结论随步进记录（label 优先展示，原始 detail 折叠）
         if (phase === 'expected') {
-          if (typeof op.label === 'string' && op.label.trim()) record.label = op.label
-          if (typeof op.message === 'string' && op.message.trim()) record.message = op.message
+          const eop = op as { label?: unknown; message?: unknown }
+          if (typeof eop.label === 'string' && eop.label.trim()) record.label = eop.label
+          if (typeof eop.message === 'string' && eop.message.trim()) record.message = eop.message
         }
         if (result.retried) record.retried = result.retried
         if (result.dryRun) record.dryRun = result.dryRun
@@ -463,8 +480,8 @@ async function executeRun(flow: any, shared: any): Promise<any> {
 
       const traceRel = await finishTrace()
 
-      let network: any = { total: 0, requests: [] }
-      let consoleErrors: any[] = []
+      let network: { total: number; requests: RequestSummary[] } = { total: 0, requests: [] }
+      let consoleErrors: ConsoleErrorEntry[] = []
       try { network = executor.getNetworkSummary() } catch (_err) { /* ignore */ }
       try { consoleErrors = executor.getConsoleErrors() } catch (_err) { /* ignore */ }
 
@@ -472,7 +489,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       // evaluate 不可用）。V2 起 getPerf 收尾统一采一次交互指标（async evaluate），交互超预算时
       // perfReportFieldOf 已把 violations 挂进 perf.interaction——这里据此把 pass 翻失败
       // （交互预算无步骤可归，不占 failedStep，exit 1 不新增退出码）
-      let perfField: any
+      let perfField: ReturnType<typeof perfReportFieldOf>
       if (flowUsesPerf(flow) && typeof executor.getPerf === 'function') {
         try { perfField = perfReportFieldOf(flow, await executor.getPerf()) } catch (_perfErr) { /* perf 报告字段失败不影响运行结论 */ }
       }
@@ -484,7 +501,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       const throttleField = throttleSpecOf(flow)
 
       // SPA 软导航素材（方案 F3）：flow 带 transition 才取；无 transition（全失败在前）报告零变化
-      let transitionsField: any
+      let transitionsField: TransitionEntry[] | undefined
       if (flowUsesTransitions(flow) && typeof executor.getTransitions === 'function') {
         try {
           const rawTransitions = executor.getTransitions()
@@ -513,13 +530,13 @@ async function executeRun(flow: any, shared: any): Promise<any> {
       const scenarioTypes = resolveScenarioTypes(flow)
       const baseUrlForReport = handle.baseUrl !== undefined ? handle.baseUrl : adapter.baseUrl
       // 网络断言板块（V3 R3）：flow 用了网络断言能力才带 requestSequence（旧 flow 报告形状不变）
-      let requestSequence: any = undefined
+      let requestSequence: RequestSequence | undefined = undefined
       if (flowUsesNetworkAssertions(flow) && typeof executor.getRequestSequence === 'function') {
         try {
           const raw = await executor.getRequestSequence()
           if (raw && (raw.entries || raw.mocks)) {
             // 次数断言（count / atMost / not）进网络板块检查表：重试次数要求可和重试时间轴对照看
-            const requestExpectedOf = (op: any): any => ({
+            const requestExpectedOf = (op: RequestStep): Record<string, unknown> => ({
               urlPattern: op.urlPattern,
               ...(op.method !== undefined ? { method: op.method } : {}),
               ...(op.status !== undefined ? { status: op.status } : {}),
@@ -528,17 +545,17 @@ async function executeRun(flow: any, shared: any): Promise<any> {
               ...(op.not === true ? { not: true } : {}),
             })
             const netChecks = steps
-              .filter((s: any) => {
+              .filter((s: StepRecord) => {
                 if (s.phase === 'expected' && ['order', 'forbid', 'paramDep', 'responseOrder'].includes(s.op)) return true
                 if (s.op === 'apiAssert') return true
-                const def = allOps[s.index] ? allOps[s.index].op : null
-                return s.op === 'request' && !!def && (def.count !== undefined || def.atMost !== undefined || def.not === true)
+                const def: FlowStep | null = allOps[s.index] ? allOps[s.index].op : null
+                return s.op === 'request' && !!def && ((def as RequestStep).count !== undefined || (def as RequestStep).atMost !== undefined || (def as RequestStep).not === true)
               })
-              .map((s: any) => {
-                const def = allOps[s.index] ? allOps[s.index].op : null
+              .map((s: StepRecord) => {
+                const def: FlowStep | null = allOps[s.index] ? allOps[s.index].op : null
                 const expected = s.expected !== undefined
                   ? s.expected
-                  : (s.op === 'request' && def ? requestExpectedOf(def) : undefined)
+                  : (s.op === 'request' && def ? requestExpectedOf(def as RequestStep) : undefined)
                 return {
                   op: s.op,
                   ok: s.ok,
@@ -564,7 +581,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
         } catch (_seqErr) { /* 报告字段失败不影响运行结论 */ }
       }
       // 接口契约文档素材（契约方案 P2）：requestSequence 分支已等 capture 落定，这里取回内存 exchanges
-      let trafficExchanges: any[] | undefined
+      let trafficExchanges: TrafficExchange[] | undefined
       try {
         if (typeof executor.getTrafficExchanges === 'function') trafficExchanges = executor.getTrafficExchanges()
       } catch (_trafficErr) { /* 取不到按无契约文档处理 */ }
@@ -637,7 +654,7 @@ async function executeRun(flow: any, shared: any): Promise<any> {
  *            controlPort?, onControlReady?, stream?=process.stdout, executorFactory?（测试注入）}
  * 返回 { report, exitCode, reportPath, livePath, flowOutDir, runs, control? }。
  */
-async function runFlow(flow: any, options: any = {}): Promise<any> {
+async function runFlow(flow: FlowDefinition, options: RunFlowOptions = {}): Promise<RunFlowResult> {
   const adapter = options.adapter
   if (!adapter || typeof adapter.launch !== 'function') {
     throw new Error('runFlow: 缺少 adapter（需传入 defineAdapter 的返回值）')
@@ -651,7 +668,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   })
   if (!validation.ok) throw new FlowValidationError(validation.errors)
 
-  const mode = options.mode || 'batch'
+  const mode: RunMode = options.mode || 'batch'
   if (!['batch', 'dry-run', 'live'].includes(mode)) {
     throw new SmokeError('invalid-mode', '未知运行模式: ' + mode + '（支持 batch / dry-run / live）')
   }
@@ -699,7 +716,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   const retryDelayMs = options.retryDelayMs === undefined ? C.DEFAULT_RETRY_DELAY_MS : Number(options.retryDelayMs)
   const stream = options.stream === undefined ? process.stdout : options.stream
   const customFactory = typeof options.executorFactory === 'function' ? options.executorFactory : null
-  const executorFactory = customFactory || ((args: any) => require('../executors/playwright.cjs').createPlaywrightExecutor(args))
+  const executorFactory = customFactory || ((args: unknown) => (require('../executors/playwright.cjs') as { createPlaywrightExecutor: (a: unknown) => SmokeExecutor }).createPlaywrightExecutor(args))
 
   fs.mkdirSync(flowOutDir, { recursive: true })
   // 网络断言流量落盘（契约方案）：run 开始前清空旧 traffic/ 与旧契约文档，避免混入上次流量；--repeat 每遍独立 run-<n> 子目录
@@ -718,30 +735,31 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   let extraHeaders: Array<{ name: string; value: string }> = []
   if (Array.isArray(options.extraHeaders)) {
     extraHeaders = options.extraHeaders
-      .filter((h: any) => h && typeof h.name === 'string' && h.name.trim())
-      .map((h: any) => ({ name: String(h.name), value: String(h.value == null ? '' : h.value) }))
+      .filter((h: { name?: unknown; value?: unknown }) => h && typeof h.name === 'string' && h.name.trim())
+      .map((h: { name?: unknown; value?: unknown }) => ({ name: String(h.name), value: String(h.value == null ? '' : h.value) }))
   } else if (options.extraHeaders && typeof options.extraHeaders === 'object') {
-    extraHeaders = Object.keys(options.extraHeaders).map((name) => ({ name, value: String(options.extraHeaders[name]) }))
+    const headerRecord = options.extraHeaders as Record<string, string>
+    extraHeaders = Object.keys(headerRecord).map((name) => ({ name, value: String(headerRecord[name]) }))
   }
   // V3 R8：--storage-state 可为文件路径或 `env:<变量名>`（内容来自环境变量，只在内存交给 Playwright）
-  let storageStateOption: any = options.storageState
+  let storageStateOption: unknown = options.storageState
   let authSource: string | undefined
   if (typeof options.storageState === 'string' && options.storageState.startsWith('env:')) {
     const resolved = resolveStorageStateArg(options.storageState, options.env || process.env)
     if (!resolved || !resolved.ok) throw new Error('runFlow: ' + (resolved && resolved.error ? resolved.error : '--storage-state 解析失败'))
-    let parsed: any
+    let parsed: unknown
     try {
       parsed = JSON.parse(resolved.content || '')
-    } catch (err: any) {
-      throw new Error('runFlow: --storage-state 环境变量 ' + resolved.ref + ' 的内容不是合法 JSON: ' + (err && err.message ? err.message : String(err)))
+    } catch (err: unknown) {
+      throw new Error('runFlow: --storage-state 环境变量 ' + resolved.ref + ' 的内容不是合法 JSON: ' + errorMessageOf(err))
     }
     storageStateOption = parsed
     authSource = resolved.authSource
   } else if (options.storageState) {
-    storageStateOption = path.resolve(cwd, options.storageState)
-    authSource = 'storage-state: ' + toRelPosix(cwd, storageStateOption)
+    storageStateOption = path.resolve(cwd, options.storageState as string)
+    authSource = 'storage-state: ' + toRelPosix(cwd, storageStateOption as string)
   }
-  const shared = {
+  const shared: RunFlowSharedContext = {
     adapter,
     mode,
     cwd,
@@ -771,7 +789,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
     extraHeaders,
     skipPreflight: options.skipPreflight === true,
   }
-  const runs: any[] = []
+  const runs: ExecuteRunResult[] = []
   for (let runIndex = 0; runIndex < repeatCount; runIndex += 1) {
     const result = await executeRun(flow, {
       ...shared,
@@ -785,8 +803,8 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
     if (result.report.env) break
   }
 
-  let finalReport: any
-  let exitCode: any
+  let finalReport: RunReport
+  let exitCode: 0 | 1 | 2
   if (repeatCount === 1 && runs.length === 1) {
     finalReport = runs[0].report
     exitCode = runs[0].exitCode
@@ -794,7 +812,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
     const combined = combineRepeatReports(
       runs.map((run) => ({ report: run.report, exitCode: run.exitCode })),
       repeatCount,
-    )
+    ) as { report: RunReport; exitCode: 0 | 1 | 2 }
     finalReport = combined.report
     exitCode = combined.exitCode
   }
@@ -803,7 +821,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   // 导出模板方案 V2 双产物：主文件 <base>.report.html 按 --report-style 渲染，姊妹文件另一版式，页面互链跳转
   // （P1 原契约「版式替换不新增文件」随之更新：--report 现在产出主报告 + 姊妹报告两个 HTML）
   const resolveExportColumns = (rowMode: 'detail' | 'summary') => {
-    const { resolveColumns } = require('../lib/reportExport.cjs')
+    const { resolveColumns } = require('../lib/reportExport.cjs') as { resolveColumns: (keys: unknown, rowMode: 'detail' | 'summary') => { ok: boolean; error?: string; columns?: unknown[] } }
     if (options.reportColumns !== undefined && options.reportColumns !== null) {
       const resolved = resolveColumns(options.reportColumns, rowMode)
       if (!resolved.ok) throw new Error('列配置无效: ' + resolved.error)
@@ -820,7 +838,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
   if (options.reportHtml === true) {
     try {
       if (options.reportStyle === 'data-table') {
-        const { buildRows } = require('../lib/reportExport.cjs')
+        const { buildRows } = require('../lib/reportExport.cjs') as { buildRows: (report: RunReport, rowMode: 'detail' | 'summary') => unknown[] }
         const { renderDataTableHtml } = require('../lib/exportHtml.cjs')
         const rowMode = options.reportRows === 'summary' ? 'summary' : 'detail'
         const html = renderDataTableHtml(finalReport, {
@@ -845,7 +863,7 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
           tableHref: reportBase + '.report.table.html',
         })
         // 姊妹数据表（localStorage 键用独立 base，与主报告互不覆盖）
-        const { buildRows } = require('../lib/reportExport.cjs')
+        const { buildRows } = require('../lib/reportExport.cjs') as { buildRows: (report: RunReport, rowMode: 'detail' | 'summary') => unknown[] }
         const { renderDataTableHtml } = require('../lib/exportHtml.cjs')
         const rowMode = options.reportRows === 'summary' ? 'summary' : 'detail'
         const html = renderDataTableHtml(finalReport, {
@@ -859,20 +877,20 @@ async function runFlow(flow: any, options: any = {}): Promise<any> {
         })
         fs.writeFileSync(path.join(flowOutDir, reportBase + '.report.table.html'), html, 'utf8')
       }
-    } catch (reportErr: any) {
+    } catch (reportErr: unknown) {
       // 渲染失败不影响运行结论，但不再静默——stderr 一行提示供排查（报告 JSON 照常落盘）
       process.stderr.write('[smoke-run] HTML 报告渲染失败（不影响运行结论，仅缺 .report.html）: '
-        + (reportErr && reportErr.message ? reportErr.message : String(reportErr)) + '\n')
+        + errorMessageOf(reportErr) + '\n')
     }
   }
   // 接口契约文档（契约方案 P2）：flow 含 api op 就生成（失败 / 中止也产；--repeat 以第一遍为主体），
   // 产物 <outDir>/<flow>/<base>.api.json + <base>.api.html（与报告同文件夹，报告服务静态可读）。渲染失败不影响运行结论。
   let apiDocFiles: { jsonPath: string; htmlPath: string } | undefined
-  if (flowUsesApiContract(flow) && runs[0] && Array.isArray((runs[0] as any).trafficExchanges)) {
+  if (flowUsesApiContract(flow) && runs[0] && Array.isArray(runs[0].trafficExchanges)) {
     try {
       const doc = buildApiContractDoc({
         flow,
-        exchanges: (runs[0] as any).trafficExchanges,
+        exchanges: runs[0].trafficExchanges,
         steps: finalReport.steps,
         meta: { runIndex: 1, runTotal: repeatCount },
       })

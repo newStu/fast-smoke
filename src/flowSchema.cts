@@ -86,7 +86,7 @@ const OP_DEFS: Record<string, { fields: string[] }> = {
   streamAssert: { fields: ['urlPattern', 'kind', 'contains', 'json', 'done', 'minEvents', 'timeout'] },
 }
 
-function isPlainObject(value: unknown): value is Record<string, any> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
@@ -129,7 +129,7 @@ function checkNonEmptyString(value: unknown, path: string, errors: ValidationErr
   return true
 }
 
-function checkTargetField(op: any, path: string, errors: ValidationError[], allowPlaceholder = false): void {
+function checkTargetField(op: Record<string, unknown>, path: string, errors: ValidationError[], allowPlaceholder = false): void {
   const target = op.target
   if (target === undefined) {
     pushError(errors, path + '.target', '缺少必填字段 target')
@@ -141,12 +141,12 @@ function checkTargetField(op: any, path: string, errors: ValidationError[], allo
   if (problem) pushError(errors, path + '.target', problem)
 }
 
-function checkIndexField(op: any, path: string, errors: ValidationError[]): void {
+function checkIndexField(op: Record<string, unknown>, path: string, errors: ValidationError[]): void {
   if (op.index !== undefined) checkNonNegativeInteger(op.index, path + '.index', errors, 'index')
 }
 
 /** frame 字段（V3 R1）：非空字符串；move 只允许 target 形式配 frame（x/y 坐标是主 frame 鼠标事件）。 */
-function checkFrameField(op: any, path: string, errors: ValidationError[]): void {
+function checkFrameField(op: Record<string, unknown>, path: string, errors: ValidationError[]): void {
   if (op.frame === undefined) return
   checkNonEmptyString(op.frame, path + '.frame', errors, 'frame')
   if (op.op === 'move' && op.target === undefined) {
@@ -154,7 +154,7 @@ function checkFrameField(op: any, path: string, errors: ValidationError[]): void
   }
 }
 
-function validateOp(op: any, path: string, errors: ValidationError[], extraFields: string[] = [], opts: { allowPlaceholders?: boolean } = {}): void {
+function validateOp(op: unknown, path: string, errors: ValidationError[], extraFields: string[] = [], opts: { allowPlaceholders?: boolean } = {}): void {
   if (!isPlainObject(op)) {
     pushError(errors, path, 'op 必须是对象')
     return
@@ -347,10 +347,10 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
         if (problem) pushError(errors, path + '.urlPattern', problem)
       }
       if (op.method !== undefined) checkNonEmptyString(op.method, path + '.method', errors, 'method')
-      if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || op.status < 0)) {
+      if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || (op.status as number) < 0)) {
         pushError(errors, path + '.status', 'status 必须是非负整数')
       }
-      if (op.atLeast !== undefined && !ph('atLeast') && (!Number.isInteger(op.atLeast) || op.atLeast < 1)) {
+      if (op.atLeast !== undefined && !ph('atLeast') && (!Number.isInteger(op.atLeast) || (op.atLeast as number) < 1)) {
         pushError(errors, path + '.atLeast', 'atLeast 必须是 ≥ 1 的整数')
       }
       if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
@@ -368,7 +368,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       if (op.action !== 'abort' && op.action !== 'fulfill' && op.action !== 'continue' && op.action !== 'hold' && !hasSequence && !ph('action')) {
         pushError(errors, path + '.action', 'action 只能是 abort / fulfill / continue / hold（或用 sequence 按命中次数分支）')
       }
-      if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || op.status < 0)) {
+      if (op.status !== undefined && !ph('status') && (!Number.isInteger(op.status) || (op.status as number) < 0)) {
         pushError(errors, path + '.status', 'status 必须是非负整数')
       }
       if (op.bodyFile !== undefined) checkNonEmptyString(op.bodyFile, path + '.bodyFile', errors, 'bodyFile')
@@ -438,8 +438,8 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
       break
     }
     case 'setViewport': {
-      if (!ph('width') && (!Number.isInteger(op.width) || op.width <= 0)) pushError(errors, path + '.width', 'width 必须是正整数')
-      if (!ph('height') && (!Number.isInteger(op.height) || op.height <= 0)) pushError(errors, path + '.height', 'height 必须是正整数')
+      if (!ph('width') && (!Number.isInteger(op.width) || (op.width as number) <= 0)) pushError(errors, path + '.width', 'width 必须是正整数')
+      if (!ph('height') && (!Number.isInteger(op.height) || (op.height as number) <= 0)) pushError(errors, path + '.height', 'height 必须是正整数')
       break
     }
     case 'log': {
@@ -537,7 +537,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
           }
         }
       }
-      if (op.steps !== undefined && !ph('steps') && (!Number.isInteger(op.steps) || op.steps <= 0)) {
+      if (op.steps !== undefined && !ph('steps') && (!Number.isInteger(op.steps) || (op.steps as number) <= 0)) {
         pushError(errors, path + '.steps', 'steps 必须是正整数')
       }
       if (op.waitTimeout !== undefined) checkPositiveNumber(op.waitTimeout, path + '.waitTimeout', errors, 'waitTimeout', opts.allowPlaceholders === true)
@@ -560,7 +560,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
     }
     case 'expectDialog': {
       if (op.target !== undefined) checkTargetField(op, path, errors, opts.allowPlaceholders === true)
-      if (op.type !== undefined && !ph('type') && !['alert', 'confirm', 'prompt', 'beforeunload'].includes(op.type)) {
+      if (op.type !== undefined && !ph('type') && !['alert', 'confirm', 'prompt', 'beforeunload'].includes(op.type as string)) {
         pushError(errors, path + '.type', 'type 只能是 alert / confirm / prompt / beforeunload')
       }
       if (op.action !== undefined && !ph('action') && op.action !== 'accept' && op.action !== 'dismiss') {
@@ -576,7 +576,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
         const problem = validateUrlPattern(op.urlPattern)
         if (problem) pushError(errors, path + '.urlPattern', problem)
       }
-      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind)) {
+      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind as string)) {
         pushError(errors, path + '.kind', 'kind 只能是 sse / ws / all')
       }
       break
@@ -587,13 +587,13 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
         const problem = validateUrlPattern(op.urlPattern)
         if (problem) pushError(errors, path + '.urlPattern', problem)
       }
-      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind)) {
+      if (op.kind !== undefined && !ph('kind') && !['sse', 'ws', 'all'].includes(op.kind as string)) {
         pushError(errors, path + '.kind', 'kind 只能是 sse / ws / all')
       }
       if (op.contains !== undefined && typeof op.contains !== 'string') pushError(errors, path + '.contains', 'contains 必须是字符串')
       if (op.json !== undefined && !isPlainObject(op.json)) pushError(errors, path + '.json', 'json 必须是对象（子集匹配）')
       if (op.done !== undefined) checkBoolean(op.done, path + '.done', errors, 'done', opts.allowPlaceholders === true)
-      if (op.minEvents !== undefined && !ph('minEvents') && (!Number.isInteger(op.minEvents) || op.minEvents < 1)) {
+      if (op.minEvents !== undefined && !ph('minEvents') && (!Number.isInteger(op.minEvents) || (op.minEvents as number) < 1)) {
         pushError(errors, path + '.minEvents', 'minEvents 必须是 ≥ 1 的整数')
       }
       if (op.timeout !== undefined) checkPositiveNumber(op.timeout, path + '.timeout', errors, 'timeout', opts.allowPlaceholders === true)
@@ -604,7 +604,7 @@ function validateOp(op: any, path: string, errors: ValidationError[], extraField
   }
 }
 
-function validateOps(ops: any, prefix: string, errors: ValidationError[], savedVars: Set<string>, extraFields: string[] = [], opts: { allowPlaceholders?: boolean } = {}): void {
+function validateOps(ops: unknown, prefix: string, errors: ValidationError[], savedVars: Set<string>, extraFields: string[] = [], opts: { allowPlaceholders?: boolean } = {}): void {
   if (ops === undefined) return
   if (!Array.isArray(ops)) {
     pushError(errors, prefix, prefix + ' 必须是 op 数组')
@@ -658,7 +658,7 @@ export interface ValidationResult {
  * options: { adapterName?: string, adapterHasCastLocale?: boolean, paramKeys?: string[] }
  * 返回 { ok, errors: [{ path, message }] }。
  */
-function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationResult {
+function validateFlow(flow: unknown, options: ValidateFlowOptions = {}): ValidationResult {
   const errors: ValidationError[] = []
   if (!isPlainObject(flow)) {
     pushError(errors, '', 'flow 必须是 JSON 对象')
@@ -695,8 +695,8 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
       for (const key of Object.keys(flow.viewport)) {
         if (key !== 'width' && key !== 'height') pushError(errors, 'viewport.' + key, 'viewport 不支持未知字段 ' + key)
       }
-      if (!Number.isInteger(flow.viewport.width) || flow.viewport.width <= 0) pushError(errors, 'viewport.width', 'viewport.width 必须是正整数')
-      if (!Number.isInteger(flow.viewport.height) || flow.viewport.height <= 0) pushError(errors, 'viewport.height', 'viewport.height 必须是正整数')
+      if (!Number.isInteger(flow.viewport.width) || (flow.viewport.width as number) <= 0) pushError(errors, 'viewport.width', 'viewport.width 必须是正整数')
+      if (!Number.isInteger(flow.viewport.height) || (flow.viewport.height as number) <= 0) pushError(errors, 'viewport.height', 'viewport.height 必须是正整数')
     }
   }
   if (flow.frame !== undefined) checkNonEmptyString(flow.frame, 'frame', errors, 'frame')
@@ -714,10 +714,10 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
     if (!Array.isArray(flow.expectedChecks) || flow.expectedChecks.length === 0) {
       pushError(errors, 'expectedChecks', 'expectedChecks 必须是非空检查 op 数组（assert / evaluate / request）')
     } else {
-      flow.expectedChecks.forEach((check: any, index: number) => {
+      flow.expectedChecks.forEach((check: unknown, index: number) => {
         if (!isPlainObject(check)) {
           pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 每项必须是检查 op 对象')
-        } else if (!EXPECTED_CHECK_OPS.includes(check.op)) {
+        } else if (!EXPECTED_CHECK_OPS.includes(check.op as string)) {
           pushError(errors, 'expectedChecks[' + index + ']', 'expectedChecks 只允许只读检查 op（assert / evaluate / request）')
         }
       })
@@ -744,7 +744,7 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
     if (!Array.isArray(flow.initScripts) || flow.initScripts.length === 0) {
       pushError(errors, 'initScripts', 'initScripts 必须是非空字符串数组（内联 js 或 .js 文件路径，相对 cwd）')
     } else {
-      flow.initScripts.forEach((item: any, i: number) => {
+      flow.initScripts.forEach((item: unknown, i: number) => {
         if (typeof item !== 'string' || !item.trim()) {
           pushError(errors, 'initScripts[' + i + ']', 'initScripts[' + i + '] 必须是非空字符串（内联 js 或 .js 文件路径）')
           return
@@ -782,7 +782,7 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
           }
         }
       }
-      if (flow.perf.slowestTopN !== undefined && (!Number.isInteger(flow.perf.slowestTopN) || flow.perf.slowestTopN <= 0)) {
+      if (flow.perf.slowestTopN !== undefined && (!Number.isInteger(flow.perf.slowestTopN) || (flow.perf.slowestTopN as number) <= 0)) {
         pushError(errors, 'perf.slowestTopN', 'slowestTopN 必须是正整数')
       }
     }
@@ -842,7 +842,7 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
   if (Array.isArray(flow.expectedChecks)) {
     // V3 R10：expectedChecks 条目额外允许 label / message（可读结论），steps / setup 不允许
     for (let i = 0; i < flow.expectedChecks.length; i += 1) {
-      const check: any = flow.expectedChecks[i]
+      const check: unknown = flow.expectedChecks[i]
       if (!isPlainObject(check)) continue
       for (const field of EXPECTED_CHECK_EXTRA_FIELDS) {
         if (check[field] !== undefined) checkNonEmptyString(check[field], 'expectedChecks[' + i + '].' + field, errors, field)
@@ -858,13 +858,13 @@ function validateFlow(flow: any, options: ValidateFlowOptions = {}): ValidationR
  * 校验单个 expectedChecks / 步骤库 checks 条目（V3 R10/R11）：
  * 只读检查 op 白名单 + label / message 额外面；allowPlaceholders 供步骤库参数占位放行。
  */
-function validateExpectedCheckEntry(check: any, pathPrefix = 'check', opts: { allowPlaceholders?: boolean } = {}): ValidationResult {
+function validateExpectedCheckEntry(check: unknown, pathPrefix = 'check', opts: { allowPlaceholders?: boolean } = {}): ValidationResult {
   const errors: ValidationError[] = []
   if (!isPlainObject(check)) {
     pushError(errors, pathPrefix, '检查项必须是 op 对象')
     return { ok: false, errors }
   }
-  if (!EXPECTED_CHECK_OPS.includes(check.op)) {
+  if (!EXPECTED_CHECK_OPS.includes(check.op as string)) {
     pushError(errors, pathPrefix + '.op', '只允许只读检查 op（assert / evaluate / request / order / forbid / paramDep）')
     return { ok: false, errors }
   }
@@ -876,7 +876,7 @@ function validateExpectedCheckEntry(check: any, pathPrefix = 'check', opts: { al
 }
 
 /** 校验单个 op（live 控制通道临时插 op 复用同一份定义；步骤库定义传 allowPlaceholders 放行参数占位）。 */
-function validateSingleOp(op: any, pathPrefix = 'op', opts: { allowPlaceholders?: boolean } = {}): ValidationResult {
+function validateSingleOp(op: unknown, pathPrefix = 'op', opts: { allowPlaceholders?: boolean } = {}): ValidationResult {
   const errors: ValidationError[] = []
   validateOp(op, pathPrefix, errors, [], opts)
   return { ok: errors.length === 0, errors }
